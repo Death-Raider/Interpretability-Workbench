@@ -1,0 +1,84 @@
+"""SQLite store: datasets, artifacts (activations, SAEs, vectors, ...) and the run log.
+Large payloads live as files under data/; the DB holds metadata and paths."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+DATA = ROOT / "data"
+for sub in ("datasets", "artifacts", "runs", "models", "uploads"):
+    (DATA / sub).mkdir(parents=True, exist_ok=True)
+
+_lock = threading.Lock()
+_conn = sqlite3.connect(DATA / "workbench.db", check_same_thread=False)
+_conn.row_factory = sqlite3.Row
+_conn.executescript("""
+CREATE TABLE IF NOT EXISTS datasets(
+  id INTEGER PRIMARY KEY, name TEXT UNIQUE, kind TEXT, source TEXT, spec TEXT,
+  path TEXT, n_rows INTEGER, created REAL);
+CREATE TABLE IF NOT EXISTS artifacts(
+  id INTEGER PRIMARY KEY, name TEXT, type TEXT, model TEXT, meta TEXT, path TEXT, created REAL);
+CREATE TABLE IF NOT EXISTS runs(
+  id INTEGER PRIMARY KEY, tool TEXT, inputs TEXT, stack TEXT, model TEXT,
+  status TEXT, summary TEXT, result_path TEXT, started REAL, seconds REAL);
+""")
+_conn.commit()
+
+
+def q(sql: str, args=(), one=False):
+    with _lock:
+        cur = _conn.execute(sql, args)
+        rows = [dict(r) for r in cur.fetchall()]
+        _conn.commit()
+        return (rows[0] if rows else None) if one else rows
+
+
+def insert(sql: str, args=()) -> int:
+    with _lock:
+        cur = _conn.execute(sql, args)
+        _conn.commit()
+        return cur.lastrowid
+
+
+# ---------- artifacts ----------
+def add_artifact(name: str, type_: str, model: str | None, meta: dict, path: str) -> int:
+    return insert("INSERT INTO artifacts(name,type,model,meta,path,created) VALUES(?,?,?,?,?,?)",
+                  (name, type_, model, json.dumps(meta), path, time.time()))
+
+
+def get_artifact(aid: int) -> dict:
+    a = q("SELECT * FROM artifacts WHERE id=?", (aid,), one=True)
+    if not a:
+        raise KeyError(f"artifact {aid} not found")
+    a["meta"] = json.loads(a["meta"] or "{}")
+    return a
+
+
+def list_artifacts(type_: str | None = None) -> list[dict]:
+    rows = q("SELECT * FROM artifacts" + (" WHERE type=?" if type_ else "") + " ORDER BY id DESC",
+             (type_,) if type_ else ())
+    for r in rows:
+        r["meta"] = json.loads(r["meta"] or "{}")
+    return rows
+
+
+def delete_artifact(aid: int) -> None:
+    """Remove an artifact's files and its row (permanent)."""
+    import shutil
+    a = get_artifact(aid)
+    p = Path(a["path"]) if a.get("path") else None
+    if p and p.is_dir():
+        shutil.rmtree(p)
+    elif p and p.exists():
+        p.unlink()
+    q("DELETE FROM artifacts WHERE id=?", (aid,))
+
+
+def artifact_dir(type_: str) -> Path:
+    d = DATA / "artifacts" / type_
+    d.mkdir(parents=True, exist_ok=True)
+    return d

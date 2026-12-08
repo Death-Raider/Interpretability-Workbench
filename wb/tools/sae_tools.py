@@ -1,0 +1,730 @@
+"""SAE tools: collect activations -> train SAE -> load external SAE -> overview -> browse features -> search.
+
+Ported from the SmolLM3 notebook (ActivationCollector, SparseAutoencoder/TopKSAE, SAETrainer incl. dead-feature
+resampling, MaxActivatingExamples, SAEViz). Stored format is wb.core.sae.SAE (cfg.json + sae_weights.safetensors).
+
+Scale trick: acts are stored raw (model space, fp16). Training multiplies them by input_scale = sqrt(d)/mean_norm
+and the SAE class re-applies that scale inside encode(), so every consumer feeds raw residual vectors.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+import shutil
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+from typing import Literal
+
+import torch
+from pydantic import BaseModel, Field
+from safetensors.torch import load_file, save_file
+from torch import nn
+
+from ..core import datasets as D
+from ..core import db
+from ..core import plots as P
+from ..core.gen import forward
+from ..core.hooks import STACK
+from ..core.registry import tool
+from ..core.sae import SAE, load_artifact
+from ..core.session import SESSION, parse_hf_ref
+
+Site = Literal["resid_post", "resid_pre", "attn_out", "mlp_out"]
+SITES = ("resid_post", "resid_pre", "attn_out", "mlp_out")
+SAE_GROUP = "SAE"
+
+
+def _dev() -> str:
+    return SESSION.device if SESSION.model is not None else ("cuda" if torch.cuda.is_available() else "cpu")
+
+
+def _new_artifact_dir(type_: str, name: str, meta: dict, model: str | None):
+    aid = db.add_artifact(name, type_, model, meta, "")
+    folder = db.artifact_dir(type_) / str(aid)
+    folder.mkdir(parents=True, exist_ok=True)
+    db.q("UPDATE artifacts SET path=? WHERE id=?", (str(folder), aid))
+    return aid, folder
+
+
+# =====================================================================================
+# 1. collect_activations
+# =====================================================================================
+class CollectIn(BaseModel):
+    dataset: str = Field(..., description="corpus dataset", json_schema_extra={"choices": "datasets:corpus"})
+    layer: int = 14
+    site: Site = "resid_post"
+    max_texts: int = 2000
+    max_length: int = 64
+    batch_size: int = 16
+    skip_first_token: bool = Field(True, description="drop position 0 (attention-sink / BOS outliers)")
+    use_stack: bool = Field(False, description="collect with the current intervention stack applied")
+    name: str = ""
+
+
+@tool("collect_activations", SAE_GROUP, "Collect activations",
+      "Run a corpus through the model and store per-token activations at (layer, site) as an 'acts' artifact.",
+      CollectIn, long=True)
+def collect_activations(inp: CollectIn, ctx):
+    SESSION.require()
+    if not 0 <= inp.layer < SESSION.n_layers:
+        raise ValueError(f"layer {inp.layer} out of range 0..{SESSION.n_layers - 1}")
+    texts = [t for t in D.texts(inp.dataset, inp.max_texts) if t and t.strip()]
+    if not texts:
+        raise ValueError("dataset has no texts")
+    tok = SESSION.tok
+    old_side = tok.padding_side
+    tok.padding_side = "right"
+    chunks, ridx, tidx, tid = [], [], [], []
+    ids_per_text: list[list[int]] = []
+    n_batches = math.ceil(len(texts) / inp.batch_size)
+    try:
+        for b in ctx.progress(range(n_batches), total=n_batches, desc="collect"):
+            batch = texts[b * inp.batch_size:(b + 1) * inp.batch_size]
+            enc = tok(batch, return_tensors="pt", padding=True, truncation=True,
+                      max_length=inp.max_length).to(SESSION.device)
+            with torch.no_grad(), STACK.run(use_stack=inp.use_stack, capture=[(inp.layer, inp.site)]) as cap:
+                SESSION.model(**enc)
+            out = cap[(inp.layer, inp.site)][-1]                     # (B, T, d) float cpu
+            mask = enc["attention_mask"].bool().cpu()
+            ids = enc["input_ids"].cpu()
+            for j in range(len(batch)):
+                t_i = b * inp.batch_size + j
+                m = mask[j]
+                ids_per_text.append(ids[j][m].tolist())
+                pos = m.nonzero().squeeze(-1)
+                if inp.skip_first_token:
+                    pos = pos[pos != 0]
+                if len(pos) == 0:
+                    continue
+                chunks.append(out[j, pos].clamp(-65000, 65000).half())
+                ridx.append(torch.full((len(pos),), t_i, dtype=torch.int32))
+                tidx.append(pos.to(torch.int32))
+                tid.append(ids[j, pos].to(torch.int32))
+    finally:
+        tok.padding_side = old_side
+    acts = torch.cat(chunks)
+    mean_norm = float(acts.float().norm(dim=-1).mean())
+    meta = {"layer": inp.layer, "site": inp.site, "model": SESSION.source, "dataset": inp.dataset,
+            "n_rows": int(acts.shape[0]), "n_texts": len(texts), "d": int(acts.shape[1]), "mean_norm": mean_norm,
+            "skip_first_token": inp.skip_first_token, "max_length": inp.max_length, "use_stack": inp.use_stack}
+    name = inp.name or f"acts_L{inp.layer}_{inp.site}_{inp.dataset}"
+    aid, folder = _new_artifact_dir("acts", name, meta, SESSION.source)
+    save_file({"acts": acts.contiguous(), "text_idx": torch.cat(ridx), "token_idx": torch.cat(tidx),
+               "token_id": torch.cat(tid)}, str(folder / "acts.safetensors"))
+    (folder / "texts.json").write_text(json.dumps({"ids": ids_per_text}))
+    (folder / "meta.json").write_text(json.dumps(meta, indent=2))
+    return {"text": f"acts artifact {aid}: {acts.shape[0]} tokens x {acts.shape[1]} from {len(texts)} texts "
+                    f"(layer {inp.layer} {inp.site}, mean norm {mean_norm:.1f}, {acts.numel() * 2 / 1e6:.1f} MB)",
+            "data": meta, "artifacts": [aid]}
+
+
+_ACTS_CACHE: dict[int, dict] = {}
+
+
+def load_acts(aid: int) -> dict:
+    """Cached: {'acts' (N,d) fp16, 'text_idx','token_idx','token_id' int tensors, 'ids' list[list[int]], 'meta'}."""
+    if aid not in _ACTS_CACHE:
+        a = db.get_artifact(aid)
+        if a["type"] != "acts":
+            raise ValueError(f"artifact {aid} is type {a['type']!r}, not 'acts'")
+        folder = Path(a["path"])
+        t = load_file(str(folder / "acts.safetensors"))
+        t["ids"] = json.loads((folder / "texts.json").read_text())["ids"]
+        t["meta"] = a["meta"]
+        while len(_ACTS_CACHE) >= 2:
+            _ACTS_CACHE.pop(next(iter(_ACTS_CACHE)))
+        _ACTS_CACHE[aid] = t
+    return _ACTS_CACHE[aid]
+
+
+# =====================================================================================
+# 2. train_sae  (SparseAutoencoder / TopKSAE / SAETrainer from the notebook)
+# =====================================================================================
+class _Net(nn.Module):
+    """Notebook SAE: encoder Linear(d,n), decoder Linear(n,d,bias=False), b_pre; relu(+L1) or topk."""
+
+    def __init__(self, d: int, n: int, activation: str, k: int):
+        super().__init__()
+        self.activation, self.k = activation, k
+        self.encoder = nn.Linear(d, n)
+        self.decoder = nn.Linear(n, d, bias=False)
+        self.b_pre = nn.Parameter(torch.zeros(d))
+        self.normalize_decoder()
+
+    def forward(self, x):
+        pre = self.encoder(x - self.b_pre)
+        if self.activation == "topk":
+            vals, idx = pre.topk(self.k, dim=-1)
+            z = torch.zeros_like(pre).scatter_(-1, idx, torch.relu(vals))
+        else:
+            z = torch.relu(pre)
+        return self.decoder(z) + self.b_pre, z
+
+    def loss(self, x, x_hat, z, l1):
+        recon = (x_hat - x).pow(2).sum(-1).mean()
+        if self.activation == "topk":
+            return recon, recon
+        return recon + l1 * z.abs().sum(-1).mean(), recon
+
+    @torch.no_grad()
+    def normalize_decoder(self):
+        W = self.decoder.weight                       # (d, n)
+        W /= W.norm(dim=0, keepdim=True).clamp(min=1e-8)
+
+    @torch.no_grad()
+    def remove_parallel_grad(self):
+        W, g = self.decoder.weight, self.decoder.weight.grad
+        if g is not None:
+            g -= (g * W).sum(dim=0, keepdim=True) * W
+
+
+class _Trainer:
+    def __init__(self, net, acts, lr, batch, l1, device, val_frac=0.05):
+        self.net, self.device, self.batch, self.l1 = net.to(device), device, batch, l1
+        perm = torch.randperm(len(acts))
+        n_val = max(1, int(len(acts) * val_frac))
+        # keep the data on the GPU when it is small enough, else stream batches from CPU
+        self.on_dev = acts.numel() * 4 < 1.2e9 and device != "cpu"
+        mv = (lambda t: t.to(device)) if self.on_dev else (lambda t: t)
+        self.val = mv(acts[perm[:n_val]])
+        self.trn = mv(acts[perm[n_val:]])
+        with torch.no_grad():                         # centre the pre-bias on the data
+            net.b_pre.data = self.trn.float().mean(0).to(device)
+            net.normalize_decoder()
+        self.opt = torch.optim.Adam(net.parameters(), lr=lr)
+        self.fired = torch.zeros(net.decoder.weight.shape[1], dtype=torch.bool, device=device)
+
+    def _b(self, t):
+        return t if self.on_dev else t.to(self.device, non_blocking=True)
+
+    def epoch(self):
+        net = self.net
+        rec_sum = l0_sum = n = 0.0
+        order = torch.randperm(len(self.trn), device=self.trn.device)
+        for idx in order.split(self.batch):
+            x = self._b(self.trn[idx])
+            x_hat, z = net(x)
+            loss, recon = net.loss(x, x_hat, z, self.l1)
+            self.opt.zero_grad(set_to_none=True)
+            loss.backward()
+            net.remove_parallel_grad()
+            self.opt.step()
+            net.normalize_decoder()
+            nz = z > 0
+            self.fired |= nz.any(0)
+            rec_sum += recon.item() * len(x)
+            l0_sum += nz.float().sum().item()
+            n += len(x)
+        return rec_sum / n, l0_sum / n
+
+    @torch.no_grad()
+    def resample(self, max_frac=0.05, noise=0.1):
+        net = self.net
+        dead = (~self.fired).nonzero().squeeze(-1)
+        if not len(dead):
+            return 0
+        n_feat, d = net.decoder.weight.shape[1], net.decoder.weight.shape[0]
+        cap = int(n_feat * max_frac)
+        sel = torch.randperm(len(self.trn), device=self.trn.device)[:8192]
+        pool = self._b(self.trn[sel])
+        dead = dead[torch.randperm(len(dead), device=dead.device)[:min(cap, len(pool))]]
+        if not len(dead):
+            return 0
+        x_hat, _ = net(pool)
+        w = (pool - x_hat).norm(dim=-1).pow(2)
+        pick = pool[torch.multinomial(w, len(dead), replacement=False)]
+        dirs = pick - net.b_pre
+        dirs = dirs + noise * torch.randn_like(dirs) * dirs.norm(dim=-1, keepdim=True) / (d ** 0.5)
+        dirs /= dirs.norm(dim=-1, keepdim=True).clamp(min=1e-8)
+        net.decoder.weight[:, dead] = dirs.T
+        net.encoder.weight[dead] = dirs * 0.2
+        net.encoder.bias[dead] = 0.
+        for p in (net.decoder.weight, net.encoder.weight, net.encoder.bias):
+            st = self.opt.state.get(p)
+            if not st:
+                continue
+            if p is net.decoder.weight:
+                st["exp_avg"][:, dead] = 0
+                st["exp_avg_sq"][:, dead] = 0
+            else:
+                st["exp_avg"][dead] = 0
+                st["exp_avg_sq"][dead] = 0
+        return len(dead)
+
+    @torch.no_grad()
+    def val_metrics(self):
+        x = self._b(self.val)
+        x_hat, z = self.net(x)
+        fvu = ((x - x_hat).var(0).sum() / x.var(0).sum()).item()
+        return fvu, (z > 0).float().sum(-1).mean().item()
+
+
+class TrainIn(BaseModel):
+    acts: int = Field(..., description="acts artifact", json_schema_extra={"choices": "artifacts:acts"})
+    activation: Literal["relu", "topk"] = "topk"
+    expansion: int = Field(8, description="dictionary size = d_model * expansion")
+    k: int = Field(32, description="topk: active features per token")
+    l1: float = Field(1e-3, description="relu: L1 coefficient (on input-scaled activations)")
+    epochs: int = 20
+    lr: float = 1e-3
+    batch: int = 256
+    device: Literal["auto", "cuda", "cpu"] = "auto"
+    resample_dead: bool = True
+    resample_every: int = Field(5, description="epochs between dead-feature resamples (first window skipped)")
+    name: str = ""
+
+
+@tool("train_sae", SAE_GROUP, "Train SAE",
+      "Train a relu(L1) or TopK sparse autoencoder on a stored acts artifact (does not need the model).",
+      TrainIn, long=True, needs_model=False)
+def train_sae(inp: TrainIn, ctx):
+    t0 = time.time()
+    A = load_acts(inp.acts)
+    meta = A["meta"]
+    raw = A["acts"].float()
+    d = raw.shape[1]
+    n_feat = d * inp.expansion
+    scale = (d ** 0.5) / float(raw.norm(dim=-1).mean())
+    x = raw * scale
+    device = inp.device if inp.device != "auto" else ("cuda" if torch.cuda.is_available() else "cpu")
+    ctx.log(f"{len(x)} tokens, d={d}, dict={n_feat}, input_scale={scale:.5f}, device={device}")
+    net = _Net(d, n_feat, inp.activation, inp.k)
+    tr = _Trainer(net, x, inp.lr, inp.batch, inp.l1, device)
+    hist = {"recon": [], "L0": [], "val_EV": [], "alive_pct": []}
+    n_resampled = 0
+    for e in ctx.progress(range(inp.epochs), total=inp.epochs, desc="train SAE"):
+        recon, l0 = tr.epoch()
+        fvu, v_l0 = tr.val_metrics()
+        alive = tr.fired.float().mean().item()
+        hist["recon"].append(recon); hist["L0"].append(l0)
+        hist["val_EV"].append(1 - fvu); hist["alive_pct"].append(100 * alive)
+        ctx.log(f"ep {e:3d} recon {recon:9.3f} L0 {l0:6.1f} valEV {1 - fvu:.4f} alive {alive:.1%}")
+        if inp.resample_dead and inp.resample_every and (e + 1) % inp.resample_every == 0:
+            if e + 1 >= inp.resample_every + 3 and e + 1 < inp.epochs:
+                r = tr.resample()
+                n_resampled += r
+                ctx.log(f"    resampled {r} dead features")
+            tr.fired.zero_()
+    # ---- final metrics over all data ----
+    net.eval()
+    with torch.no_grad():
+        fvu, v_l0 = tr.val_metrics()
+        cnt = torch.zeros(n_feat, device=device)
+        total = 0
+        for i in range(0, len(x), 4096):
+            xb = x[i:i + 4096].to(device)
+            _, z = net(xb)
+            cnt += (z > 0).float().sum(0)
+            total += len(xb)
+    dens = (cnt / total).cpu()
+    dead = float((dens == 0).float().mean())
+    dense = int((dens > 1e-2).sum())
+    cfg = {"layer": meta["layer"], "site": meta["site"], "model": meta["model"], "activation": inp.activation,
+           "k": inp.k if inp.activation == "topk" else None, "input_scale": scale, "d_in": d, "d_sae": n_feat,
+           "dataset": meta.get("dataset"), "acts_artifact": inp.acts, "l1": inp.l1 if inp.activation == "relu" else None,
+           "expansion": inp.expansion, "epochs": inp.epochs, "n_tokens": int(len(x))}
+    sae = SAE.from_notebook_state({k: v.detach().cpu() for k, v in net.state_dict().items()}, cfg)
+    name = inp.name or f"sae_L{meta['layer']}_{meta['site']}_{inp.activation}{n_feat}"
+    sae.cfg["name"] = name
+    smeta = dict(cfg, name=name, val_explained_variance=1 - fvu, val_L0=v_l0, dead_frac=dead, dense_count=dense,
+                 train_seconds=time.time() - t0)
+    aid, folder = _new_artifact_dir("sae", name, smeta, meta["model"])
+    sae.save(folder)
+    ep = list(range(1, inp.epochs + 1))
+    plots = [P.lines({"train recon (sum sq / token)": hist["recon"]}, ep, "Reconstruction loss", "epoch"),
+             P.lines({"L0 (train)": hist["L0"]}, ep, "L0 per epoch", "epoch"),
+             P.lines({"val explained variance": hist["val_EV"], "alive features (frac)": [a / 100 for a in hist["alive_pct"]]},
+                     ep, "Val explained variance / alive features", "epoch")]
+    text = (f"SAE artifact {aid} '{name}': val explained variance {1 - fvu:.4f}, val L0 {v_l0:.1f}, "
+            f"dead {dead:.1%} ({int(dead * n_feat)}/{n_feat}), dense(>1e-2) {dense}, resampled {n_resampled}, "
+            f"{time.time() - t0:.0f}s.\nUse features with direction 'sae:{aid}:<feature>'.")
+    return {"text": text, "plots": plots, "data": smeta | {"history": hist}, "artifacts": [aid]}
+
+
+# =====================================================================================
+# 3. load_sae
+# =====================================================================================
+class LoadSAEIn(BaseModel):
+    source: str = Field("", description="HF repo id or huggingface.co link (blank if using an upload)")
+    subfolder: str = Field("", description="path of the SAE folder inside the HF repo")
+    file: str = Field("", description="uploaded .pt/.pth state dict, .safetensors, or .zip of a SAELens-style folder",
+                      json_schema_extra={"choices": "uploads"})
+    layer: int = Field(-1, description="-1 = read from the SAE config if present")
+    site: Literal["auto", "resid_post", "resid_pre", "attn_out", "mlp_out"] = "auto"
+    activation: Literal["auto", "relu", "topk", "jumprelu"] = "auto"
+    k: int = Field(0, description="topk: k (0 = from config)")
+    input_scale: float = Field(0.0, description="0 = from config or 1.0. Notebook state dicts: the sqrt(d)/mean_norm scale used in training")
+    name: str = ""
+
+
+def _find_sae_dir(root: Path) -> Path:
+    for p in [root, *sorted(root.rglob("*"))]:
+        if p.is_dir() and ((p / "cfg.json").exists() or (p / "ae.pt").exists() or list(p.glob("*.safetensors"))
+                           or list(p.glob("*.npz"))):
+            return p
+    raise FileNotFoundError(f"no SAE weights found under {root}")
+
+
+@tool("load_sae", SAE_GROUP, "Load SAE",
+      "Import an SAE from a HF repo (+subfolder) or an uploaded .pt/.safetensors/.zip; validates d_in against the model.",
+      LoadSAEIn)
+def load_sae(inp: LoadSAEIn, ctx):
+    SESSION.require()
+    tmp = None
+    try:
+        if inp.file:
+            up = db.DATA / "uploads" / inp.file
+            if not up.exists():
+                raise FileNotFoundError(f"upload {inp.file!r} not found")
+            suf = up.suffix.lower()
+            if suf in (".pt", ".pth"):
+                sd = torch.load(up, map_location="cpu", weights_only=True)
+                if "state_dict" in sd:
+                    sd = sd["state_dict"]
+                sae = SAE.from_state(sd, {})
+            elif suf == ".safetensors":
+                sae = SAE.from_state(load_file(str(up)), {})
+            elif suf == ".zip":
+                tmp = Path(tempfile.mkdtemp(prefix="wb_sae_"))
+                with zipfile.ZipFile(up) as z:
+                    z.extractall(tmp)
+                sae = SAE.load(_find_sae_dir(tmp))
+            else:
+                raise ValueError("upload must be .pt/.pth, .safetensors or .zip")
+            origin = f"upload:{inp.file}"
+        elif inp.source.strip():
+            from huggingface_hub import snapshot_download
+            repo = parse_hf_ref(inp.source)
+            sub = inp.subfolder.strip().strip("/")
+            pats = [f"{sub}/*"] if sub else ["*.json", "*.safetensors", "*.pt", "*.npz"]
+            ctx.log(f"downloading {repo} {sub or '(root)'} ...")
+            local = Path(snapshot_download(repo, allow_patterns=pats))
+            sae = SAE.load(_find_sae_dir(local / sub if sub else local))
+            origin = f"hf:{repo}/{sub}"
+        else:
+            raise ValueError("give an HF repo (source) or an uploaded file")
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+    cfg = sae.cfg
+    # layer / site: explicit input wins, then config, then SAELens hook_name
+    m = re.search(r"blocks\.(\d+)\.(?:hook_)?(resid_post|resid_pre|mlp_out|attn_out)", str(cfg.get("hook_name", "")))
+    if not m and inp.source.strip():          # sparsify folders are named layers.<i> (residual stream output)
+        m = re.search(r"(?:^|/)layers\.(\d+)()$", inp.subfolder.strip().strip("/"))
+        if m and inp.site == "auto":
+            cfg.setdefault("site", "resid_post")
+    layer = inp.layer if inp.layer >= 0 else cfg.get("layer", int(m.group(1)) if m else None)
+    site = inp.site if inp.site != "auto" else cfg.get("site", m.group(2) if m else None)
+    if layer is None or site not in SITES:
+        raise ValueError("could not determine layer/site from the SAE config; set 'layer' and 'site'")
+    if not 0 <= int(layer) < SESSION.n_layers:
+        raise ValueError(f"layer {layer} out of range for this model (0..{SESSION.n_layers - 1})")
+    if inp.activation != "auto":
+        cfg["activation"] = inp.activation
+    if inp.k:
+        cfg["k"] = inp.k
+    if cfg["activation"] == "topk" and not cfg.get("k"):
+        raise ValueError("topk SAE needs k (set the 'k' input)")
+    if cfg["activation"] == "jumprelu" and sae.threshold is None:
+        raise ValueError("jumprelu SAE has no threshold tensor")
+    if inp.input_scale > 0:
+        cfg["input_scale"] = inp.input_scale
+    d_in = sae.W_enc.shape[0]
+    if d_in != SESSION.d_model:
+        raise ValueError(f"SAE d_in={d_in} but the loaded model has d_model={SESSION.d_model}")
+    norm = cfg.get("normalize_activations")
+    cfg.update(layer=int(layer), site=site, model=SESSION.source, origin=origin)
+    name = inp.name or f"{origin.split('/')[-1] or origin}_L{layer}_{site}"
+    cfg["name"] = name
+    aid, folder = _new_artifact_dir("sae", name, dict(cfg), SESSION.source)
+    sae.save(folder)
+    warn = ""
+    if norm not in (None, "none"):
+        warn = f"\nWARNING: config has normalize_activations={norm!r}; set input_scale if activations were normalised."
+    check = _validate_sae(sae.to(SESSION.device), int(layer), site)
+    cfg["validation"] = check
+    db.q("UPDATE artifacts SET meta=? WHERE id=?", (json.dumps(cfg, default=str), aid))
+    return {"text": f"SAE artifact {aid} '{name}': d_in {d_in}, d_sae {sae.W_enc.shape[1]}, "
+                    f"{cfg['activation']}, layer {layer} {site} (from {origin}).{warn}\n{check['summary']}",
+            "data": cfg, "artifacts": [aid]}
+
+
+VALIDATION_TEXTS = ["The capital of France is Paris, and the capital of Japan is Tokyo.",
+                    "def add(a, b):\n    return a + b\n\nprint(add(2, 3))",
+                    "Tom had 12 apples and gave away 5. How many are left? He has 7 apples.",
+                    "I love this movie! The acting was wonderful and the story moved me.",
+                    "Photosynthesis converts sunlight, water and carbon dioxide into glucose and oxygen."]
+
+
+@torch.no_grad()
+def _validate_sae(sae: SAE, layer: int, site: str) -> dict:
+    """Run a few texts and check the SAE on live activations: explained variance, L0, and
+    'massive activation' outlier tokens (attention sinks) that SAEs are often trained without."""
+    X = []
+    for t in VALIDATION_TEXTS:
+        _, cap, _ = forward(t, use_stack=False, capture=[(layer, site)])
+        X.append(cap[(layer, site)])
+    X = torch.cat(X).to(sae.W_enc.device)
+    xh, z = sae(X)
+    norms = X.norm(dim=-1)
+    out_mask = norms > 10 * norms.median()
+    def ev(m):
+        A, B = X[m], xh[m]
+        return float(1 - ((A - B) ** 2).sum() / ((A - A.mean(0)) ** 2).sum().clamp(min=1e-9)) if m.sum() > 1 else None
+    res = {"tokens": int(len(X)), "ev_all": ev(torch.ones_like(out_mask)), "ev_normal_tokens": ev(~out_mask),
+           "l0_median": float((z > 0).float().sum(-1).median()), "outlier_tokens": int(out_mask.sum()),
+           "outlier_l0": [int(v) for v in (z[out_mask] > 0).sum(-1).tolist()][:5]}
+    s = (f"Validation on {res['tokens']} live tokens: EV {res['ev_all']:.3f} (all), "
+         f"{res['ev_normal_tokens']:.3f} (excluding {res['outlier_tokens']} massive-norm tokens), median L0 {res['l0_median']:.0f}.")
+    if res["ev_normal_tokens"] is not None and res["ev_normal_tokens"] < 0.5:
+        s += " ** LOW: wrong layer/site, input_scale, or format? **"
+    if res["outlier_tokens"] and (res["ev_all"] or 0) < (res["ev_normal_tokens"] or 0) - 0.2:
+        s += (f" ** Outlier tokens break this SAE (L0 {res['outlier_l0']}): it was likely trained without "
+              "attention-sink tokens; avoid editing at position 0 / skip_first_token in analyses. **")
+    res["summary"] = s
+    return res
+
+
+# =====================================================================================
+# shared: sparse feature index over (sae, acts)   (MaxActivatingExamples / ZViz core)
+# =====================================================================================
+_INDEX: dict[tuple[int, int], dict] = {}
+
+
+def get_index(sae_id: int, acts_id: int, ctx=None, batch: int = 4096) -> dict:
+    key = (sae_id, acts_id)
+    if key in _INDEX:
+        return _INDEX[key]
+    sae = load_artifact(sae_id, _dev())
+    A = load_acts(acts_id)
+    acts = A["acts"]
+    N, d = acts.shape
+    if d != sae.cfg["d_in"]:
+        raise ValueError(f"acts d={d} != SAE d_in={sae.cfg['d_in']}")
+    n_feat = sae.cfg["d_sae"]
+    dev = sae.W_enc.device
+    rows, cols, vals = [], [], []
+    sse = 0.0
+    s1 = torch.zeros(d, dtype=torch.float64)
+    s2 = torch.zeros(d, dtype=torch.float64)
+    l0 = 0
+    it = range(0, N, batch)
+    if ctx is not None:
+        it = ctx.progress(it, total=math.ceil(N / batch), desc="index features")
+    with torch.no_grad():
+        for i in it:
+            x = acts[i:i + batch].float().to(dev)
+            z = sae.encode(x)
+            xh = sae.decode(z)
+            sse += (x - xh).pow(2).sum().item()
+            xd = x.double().cpu()
+            s1 += xd.sum(0)
+            s2 += (xd ** 2).sum(0)
+            r, c = z.nonzero(as_tuple=True)
+            rows.append((r + i).int().cpu()); cols.append(c.int().cpu()); vals.append(z[r, c].float().cpu())
+            l0 += len(r)
+    col = torch.cat(cols); order = col.long().argsort()
+    col = col[order]
+    idx = {"col": col, "row": torch.cat(rows)[order], "val": torch.cat(vals)[order]}
+    idx["bounds"] = torch.searchsorted(col.long(), torch.arange(n_feat + 1))
+    var_total = float((s2 - s1 ** 2 / N).sum())
+    idx.update(N=N, n_feat=n_feat, sse=sse, mse=sse / (N * d), fvu=sse / var_total if var_total > 0 else float("nan"),
+               l0=l0 / N)
+    idx["density"] = (idx["bounds"][1:] - idx["bounds"][:-1]).float() / N
+    while len(_INDEX) >= 2:
+        _INDEX.pop(next(iter(_INDEX)))
+    _INDEX[key] = idx
+    return idx
+
+
+def _check_match(sae, acts_meta, notes: list[str]):
+    if (sae.cfg.get("layer"), sae.cfg.get("site")) != (acts_meta.get("layer"), acts_meta.get("site")):
+        notes.append(f"WARNING: SAE is layer {sae.cfg.get('layer')} {sae.cfg.get('site')} but acts are "
+                     f"layer {acts_meta.get('layer')} {acts_meta.get('site')}")
+
+
+# =====================================================================================
+# 4. sae_overview  (SAEViz)
+# =====================================================================================
+class OverviewIn(BaseModel):
+    sae: int = Field(..., json_schema_extra={"choices": "artifacts:sae"})
+    acts: int = Field(..., json_schema_extra={"choices": "artifacts:acts"})
+    cos_sample: int = Field(4000, description="features sampled for cosine / duplicate stats")
+    dup_threshold: float = 0.9
+
+
+@tool("sae_overview", SAE_GROUP, "SAE overview",
+      "Firing density, dead/dense counts, decoder norms & cosine duplicates, reconstruction quality.",
+      OverviewIn, long=True, needs_model=False)
+def sae_overview(inp: OverviewIn, ctx):
+    import numpy as np
+    sae = load_artifact(inp.sae, _dev())
+    A = load_acts(inp.acts)
+    notes: list[str] = []
+    _check_match(sae, A["meta"], notes)
+    ix = get_index(inp.sae, inp.acts, ctx)
+    d, N, n_feat = ix["density"], ix["N"], ix["n_feat"]
+    dead = int((d == 0).sum()); dense = int((d > 1e-2).sum())
+    band = int(((d > 1e-5) & (d <= 1e-2)).sum())
+    W = sae.W_dec.detach().float().cpu()
+    norms = W.norm(dim=1)
+    g = torch.Generator().manual_seed(0)
+    sel = torch.randperm(n_feat, generator=g)[:min(inp.cos_sample, n_feat)]
+    V = torch.nn.functional.normalize(W[sel], dim=1)
+    C = V @ V.T
+    C.fill_diagonal_(0)
+    off = C.abs()
+    i, j = (C > inp.dup_threshold).nonzero(as_tuple=True)
+    m = i < j
+    pairs = sorted([(sel[a].item(), sel[b].item(), C[a, b].item()) for a, b in zip(i[m].tolist(), j[m].tolist())],
+                   key=lambda t: -t[2])
+    live = d[d > 0]
+    plots = [P.hist(np.log10(live.numpy()).tolist(), f"log10 firing density ({dead} dead not shown)", "log10 rate"),
+             P.hist(norms.tolist(), f"decoder row norms (mean {norms.mean():.4f})", "norm", nbins=60)]
+    dense_ids = (d > 1e-2).nonzero().squeeze(-1)
+    dense_ids = dense_ids[d[dense_ids].argsort(descending=True)][:15].tolist()
+    text = "\n".join(notes + [
+        f"SAE {inp.sae} ({sae.cfg.get('name')}) on acts {inp.acts}: {N} tokens, {n_feat} features, "
+        f"{sae.cfg.get('activation')} layer {sae.cfg.get('layer')} {sae.cfg.get('site')}",
+        f"reconstruction: MSE/elem {ix['mse']:.5g}, explained variance {1 - ix['fvu']:.4f}, mean L0 {ix['l0']:.1f}",
+        f"dead {dead} ({dead / n_feat:.1%}) | dense >1e-2: {dense} | interpretable band (1e-5,1e-2]: {band}",
+        f"decoder norms min/mean/max {norms.min():.4f}/{norms.mean():.4f}/{norms.max():.4f}",
+        f"decoder cosine (sample {len(sel)}): mean|cos| {off.mean():.4f}, max {C.max():.3f}, "
+        f"frac>0.5 {(C > 0.5).float().mean():.5f}, near-duplicate pairs (cos>{inp.dup_threshold}): {len(pairs)}"])
+    tables = P.table(["kind", "feature(s)", "value"],
+                     [["dense", f, f"density {d[f].item():.3f}"] for f in dense_ids] +
+                     [["near-dup", f"{a} ~ {b}", f"cos {c:.3f}"] for a, b, c in pairs[:20]])
+    return {"text": text, "plots": plots, "table": tables,
+            "data": {"N": N, "n_feat": n_feat, "dead": dead, "dense": dense, "band": band, "mse": ix["mse"],
+                     "explained_variance": 1 - ix["fvu"], "l0": ix["l0"], "dup_pairs": len(pairs),
+                     "mean_abs_cos": float(off.mean()), "max_cos": float(C.max())}}
+
+
+# =====================================================================================
+# 5. feature_browser  (MaxActivatingExamples + decoder logit lens)
+# =====================================================================================
+class BrowseIn(BaseModel):
+    sae: int = Field(..., json_schema_extra={"choices": "artifacts:sae"})
+    acts: int = Field(..., json_schema_extra={"choices": "artifacts:acts"})
+    feature: str = Field("", description="feature index, or several comma-separated; blank = 3 random interpretable-band features")
+    k: int = Field(10, description="examples per feature")
+    ctx: int = Field(8, description="context tokens on each side")
+    dedupe: bool = Field(True, description="one example per text")
+    n_logit_tokens: int = 12
+
+
+def _clean(s: str) -> str:
+    return s.replace("\n", "\\n").replace("\r", "")
+
+
+def _examples(ix, A, tok, f, k, ctx_n, dedupe):
+    lo, hi = ix["bounds"][f].item(), ix["bounds"][f + 1].item()
+    if lo == hi:
+        return []
+    v, r = ix["val"][lo:hi], ix["row"][lo:hi].long()
+    out, seen = [], set()
+    for j in v.argsort(descending=True).tolist():
+        if len(out) >= k:
+            break
+        row = r[j].item()
+        ti = int(A["text_idx"][row]); pos = int(A["token_idx"][row])
+        if dedupe and ti in seen:
+            continue
+        seen.add(ti)
+        t = A["ids"][ti]
+        s, e = max(0, pos - ctx_n), min(len(t), pos + ctx_n + 1)
+        out.append({"activation": v[j].item(), "text_idx": ti, "pos": pos,
+                    "context": _clean(tok.decode(t[s:pos])) + "[[" + _clean(tok.decode([t[pos]])) + "]]" +
+                               _clean(tok.decode(t[pos + 1:e]))})
+    return out
+
+
+@tool("feature_browser", SAE_GROUP, "Feature browser",
+      "Top activating examples (token in [[ ]]), activation histogram and logit-lens tokens for SAE features.",
+      BrowseIn, long=True)
+def feature_browser(inp: BrowseIn, ctx):
+    SESSION.require()
+    sae = load_artifact(inp.sae, _dev())
+    A = load_acts(inp.acts)
+    notes: list[str] = []
+    _check_match(sae, A["meta"], notes)
+    ix = get_index(inp.sae, inp.acts, ctx)
+    d = ix["density"]
+    if inp.feature.strip():
+        feats = [int(x) for x in re.split(r"[,\s]+", inp.feature.strip()) if x]
+    else:
+        band = ((d > 1e-5) & (d <= 1e-2)).nonzero().squeeze(-1)
+        g = torch.Generator().manual_seed(int(time.time()) % 1000)
+        feats = band[torch.randperm(len(band), generator=g)[:3]].tolist()
+    bad = [f for f in feats if not 0 <= f < ix["n_feat"]]
+    if bad:
+        raise ValueError(f"features {bad} out of range 0..{ix['n_feat'] - 1}")
+    tok = SESSION.tok
+    W_U = SESSION.unembed.weight
+    lines, rows, plots, per = list(notes), [], [], {}
+    for f in feats:
+        ex = _examples(ix, A, tok, f, inp.k, inp.ctx, inp.dedupe)
+        lo, hi = ix["bounds"][f].item(), ix["bounds"][f + 1].item()
+        vals = ix["val"][lo:hi]
+        dec = sae.decoder_dir(f, model_space=True).to(W_U.device, W_U.dtype)
+        with torch.no_grad():
+            lg = (W_U @ dec).float().cpu()
+        top = lg.topk(inp.n_logit_tokens); bot = (-lg).topk(inp.n_logit_tokens)
+        up = [_clean(tok.decode([i])) for i in top.indices.tolist()]
+        dn = [_clean(tok.decode([i])) for i in bot.indices.tolist()]
+        lines.append(f"=== feature {f} | density {d[f]:.2e} ({hi - lo} tokens) | max act "
+                     f"{vals.max().item() if hi > lo else 0:.2f} | use in steering: sae:{inp.sae}:{f}")
+        for n_, e in enumerate(ex):
+            lines.append(f"  [{e['activation']:7.2f}] {e['context']}")
+            rows.append([f, n_ + 1, round(e["activation"], 3), e["context"], e["text_idx"]])
+        lines.append("  promotes: " + " | ".join(up))
+        lines.append("  suppresses: " + " | ".join(dn))
+        if hi > lo:
+            plots.append(P.hist(vals.tolist(), f"feature {f}: activation histogram (nonzero, SAE input scale)", "activation", nbins=40))
+        per[f] = {"density": float(d[f]), "examples": ex, "promotes": up, "suppresses": dn}
+    return {"text": "\n".join(lines), "table": P.table(["feature", "rank", "activation", "context", "text_idx"], rows),
+            "plots": plots, "data": per}
+
+
+# =====================================================================================
+# 6. feature_search
+# =====================================================================================
+class SearchIn(BaseModel):
+    sae: int = Field(..., json_schema_extra={"choices": "artifacts:sae"})
+    prompt: str = Field("Tom had 12 apples and gave away 5.", json_schema_extra={"multiline": True})
+    use_stack: bool = False
+    top_per_token: int = 5
+    top_total: int = Field(20, description="features shown in the heatmap / summed table")
+    skip_first_token: bool = Field(True, description="exclude position 0 from sums and heatmap")
+
+
+@tool("feature_search", SAE_GROUP, "Feature search",
+      "Run a prompt, encode its activations with an SAE: tokens x features heatmap and top features.", SearchIn)
+def feature_search(inp: SearchIn, ctx):
+    sae = load_artifact(inp.sae, _dev())
+    L, S = int(sae.cfg["layer"]), sae.cfg["site"]
+    _, cap, toks = forward(inp.prompt, use_stack=inp.use_stack, capture=[(L, S)])
+    h = cap[(L, S)]                                   # (T, d)
+    with torch.no_grad():
+        z = sae.encode(h.to(sae.W_enc.device)).cpu()   # (T, n_feat)
+    start = 1 if inp.skip_first_token and len(toks) > 1 else 0
+    tot = z[start:].sum(0)
+    top = tot.topk(min(inp.top_total, int((tot > 0).sum()) or 1)).indices.tolist()
+    labels = [f"{i}:{_clean(t)}" for i, t in enumerate(toks)]
+    hm = P.heatmap(z[start:, top].T.tolist(), labels[start:], [f"f{f}" for f in top],
+                   f"SAE {inp.sae} features x tokens (layer {L} {S})", "token", "feature", colorscale="Magma",
+                   height=max(300, 22 * len(top) + 120))
+    rows = []
+    for i, t in enumerate(toks):
+        v, ix_ = z[i].topk(inp.top_per_token)
+        rows.append([i, _clean(t), ", ".join(f"f{f}:{a:.1f}" for f, a in zip(ix_.tolist(), v.tolist()) if a > 0)])
+    sums = P.table(["feature", "summed act", "tokens active", "steer spec"],
+                   [[f, round(tot[f].item(), 2), int((z[start:, f] > 0).sum()), f"sae:{inp.sae}:{f}"] for f in top])
+    text = (f"{len(toks)} tokens, mean L0 {(z > 0).float().sum(-1).mean():.1f}. Top features by summed activation: " +
+            ", ".join(f"f{f} ({tot[f]:.1f})" for f in top[:8]))
+    return {"text": text, "plots": [hm], "table": P.table(["pos", "token", "top features"], rows),
+            "data": {"top_features": top, "summed": {str(f): float(tot[f]) for f in top}, "tokens": toks,
+                     "summed_table": sums}}

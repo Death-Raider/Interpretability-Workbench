@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Interp Workbench</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/static/v2/css/tokens.css">
+<link rel="stylesheet" href="/static/v2/css/shell.css">
+<link rel="stylesheet" href="/static/v2/css/scene.css">
+<link rel="stylesheet" href="/static/v2/css/panels.css">
+<link rel="stylesheet" href="/static/v2/css/inspector.css">
+<link rel="stylesheet" href="/static/v2/css/tutorial.css">
+<script src="/static/plotly.min.js"></script>
+</head>
+<body>
+<div id="app">
+  <header id="top" role="banner">
+    <button class="icon rail-toggle" id="toggle-left" aria-label="Collapse live state" title="Collapse live state (Ctrl+[)">≡</button>
+    <span id="app-name">Interp Workbench</span>
+    <button id="model-name" class="model-btn" aria-label="Model: open model inspector">no model</button>
+    <span id="status-line" class="muted" aria-live="polite"></span>
+    <span class="spacer"></span>
+    <div id="transport" role="group" aria-label="Run controls">
+      <button id="btn-run" class="icon run" aria-label="Run the tool in the focused inspector" title="Run the tool in the focused inspector (Ctrl+Enter)">▶</button>
+      <button id="btn-pause" class="icon pause" aria-label="Pause all stack edits" title="Pause / resume all stack edits">⏸</button>
+      <button id="btn-stop" class="icon stop" aria-label="Cancel all running jobs" title="Cancel all running jobs">■</button>
+    </div>
+    <button id="btn-queue" class="hist-btn" title="Queue tool runs and run them together">Queue (0)</button>
+    <button id="btn-resid" class="hist-btn" aria-pressed="false" title="Show the residual stream after every layer as a matrix above the model; follows the latest run's prompt (logit lens, generate, ...)">Residuals: off</button>
+    <button id="btn-see" class="hist-btn" aria-pressed="false" title="See through: blocks → neuron activity → weights → blocks">See through: blocks</button>
+    <div class="hist-wrap">
+      <button id="btn-history" class="hist-btn" aria-haspopup="true" aria-expanded="false" aria-controls="history-pop" title="Run history">History</button>
+      <div id="history-pop" role="region" aria-label="Run history" tabindex="-1" hidden></div>
+    </div>
+    <a class="classic-link faint" href="/classic" title="The previous form-based interface">classic UI</a>
+    <button class="icon rail-toggle" id="toggle-right" aria-label="Collapse library" title="Collapse library (Ctrl+])">≡</button>
+  </header>
+  <nav id="left" class="rail scroll" aria-label="Live state"></nav>
+  <main id="scene" aria-label="Model workspace"></main>
+  <aside id="right" class="rail scroll" aria-label="Library"></aside>
+  <div id="inspectors" aria-live="polite"></div>
+  <div id="toasts" role="status" aria-live="polite"></div>
+</div>
+<script type="module" src="/static/v2/js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,440 @@
+"""Hook manager: a STACK of interventions applied together in one forward pass,
+plus activation capture. Nothing is baked into the model; hooks attach on
+entry and detach on exit, so no reload is ever needed.
+
+Sites: resid_pre | resid_post | attn_out | mlp_out (per decoder layer).
+
+Positions (absolute token indices, so they stay correct with a KV cache):
+  "all"    every token, prompt and generated
+  "last"   the last token of every forward call (= every generated token)
+  "prompt" only prompt tokens        "gen" only generated tokens
+  [i, j]   explicit absolute indices (negative = from end of prompt)
+
+Kinds and params:
+  add        vector (d,), coef          h += coef * vector
+  set_proj   vector, value              h += (value - h.d) d          (d = unit vector)
+  ablate_dir vector                     h -= (h.d) d
+  scale      factor, dims?              h[..., dims] *= factor
+  zero       dims?                      h[..., dims] = 0
+  set_dims   dims, values               h[..., dims] = values
+  patch      source (T_src, d)          h[pos] = source[pos]  (positions present in source)
+  set_vec    vector (d,)                h[pos] = vector   (REPLACE the state at the positions, e.g. positions=[7] with a vector
+                                        from another model; used by fit_rotation's patch test)
+  sae_clamp  sae (SAE object), feature, value   set one SAE feature to value, edit h by decoder diff
+  ablate_heads heads [h...], mode zero|mean, mean? (d,)   site attn_heads only: per-head slices
+  sae_tap    sae, feature, buf (dict)    read-only: store feature activation in buf["z"]
+  sae_edge   sae (dst), feature (dst), buf (shared with a sae_tap), weight
+                                       dst feature += weight * tapped src activation (an edge edit)
+
+Transcoder kinds (registered on the MLP block, they see its input AND output; layer = the MLP's layer):
+  tc_replace tc (Transcoder)             MLP output := transcoder(MLP input)   (replacement model at that layer)
+  tc_clamp   tc, feature, value          set one transcoder feature to value: out += (value - z_f) * W_dec[f]
+  tc_tap     tc, feature, buf            read-only: store transcoder feature activation in buf["z"]
+  tc_edge    tc (dst), feature, buf, weight   out += weight * tapped activation * W_dec[f]   (an edge edit;
+                                        the tap can be a sae_tap or a tc_tap at an earlier point)
+
+A SPAN transcoder reads (layer, in_site) and writes (out_layer, out_site) (a later layer, or a later site of the same
+layer): its tc_* edits capture the input at the first point and edit the output at the second, in the same forward pass.
+The Intervention's layer/site are the output point (the input point for tc_tap).
+
+Cross-layer transcoder kinds (param "clt" = CLT; layer/site on the Intervention are descriptive: its MLP inputs are read
+at mlp_in of every layer in its range, its outputs written at mlp_out of every layer):
+  clt_replace clt                         MLP output of every layer in the CLT's range := CLT reconstruction
+  clt_clamp   clt, feature, value, source_layer   feature `feature` of source_layer set to value: at every l' >= source_layer
+                                         out += (value - z) * W_dec[source_layer -> l'][feature]
+
+Extra sites: mlp_in (input of the MLP block, after its norm; pre-hook). attn_heads (input of o_proj, n_heads*head_dim wide) and mlp_neurons
+(input of down_proj, d_mlp wide); both are forward PRE-hooks on that projection.
+"""
+from __future__ import annotations
+
+import itertools
+import json
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from typing import Any
+
+import torch
+
+from .session import SESSION, ModelSession
+
+_ids = itertools.count(1)
+TC_KINDS = ("tc_replace", "tc_clamp", "tc_tap", "tc_edge")
+CLT_KINDS = ("clt_replace", "clt_clamp")
+# where each site sits inside a layer (mlp_in = between attn_out and mlp_out)
+SITE_ORDER = {"resid_pre": 0, "attn_out": 2, "mlp_in": 3, "mlp_out": 4, "resid_post": 5}
+
+
+def site_order(layer: int, site: str) -> tuple[int, int]:
+    return (int(layer), SITE_ORDER.get(site, 5))
+
+
+def tc_sites(tc) -> tuple[int, str, int, str]:
+    """(in_layer, in_site, out_layer, out_site) of a transcoder."""
+    c = tc.cfg
+    return int(c["layer"]), c["in_site"], int(c.get("out_layer", c["layer"])), c["out_site"]
+
+
+@dataclass
+class Intervention:
+    kind: str
+    layer: int
+    site: str = "resid_post"
+    positions: Any = "all"
+    params: dict = field(default_factory=dict)   # tensors allowed (vector, source, sae)
+    label: str = ""
+    enabled: bool = True
+    id: int = field(default_factory=lambda: next(_ids))
+
+    def describe(self) -> dict:
+        """JSON-safe description for the run log and the UI."""
+        p = {}
+        for k, v in self.params.items():
+            if isinstance(v, torch.Tensor):
+                p[k] = f"tensor{tuple(v.shape)}"
+            elif hasattr(v, "describe"):
+                p[k] = v.describe()
+            elif k == "buf":
+                p[k] = f"shared buffer #{id(v) % 10000}"      # tap/edge link; holds live tensors
+            else:
+                try:
+                    json.dumps(v)
+                    p[k] = v
+                except (TypeError, ValueError):
+                    p[k] = repr(v)[:80]
+        return {"id": self.id, "kind": self.kind, "layer": self.layer, "site": self.site,
+                "positions": self.positions, "params": p, "label": self.label, "enabled": self.enabled}
+
+
+def _unit(v: torch.Tensor) -> torch.Tensor:
+    return v / v.norm().clamp(min=1e-8)
+
+
+class HookManager:
+    def __init__(self, session: ModelSession):
+        self.s = session
+        self.stack: list[Intervention] = []
+        self._prompt_len = 0
+        self._offset = 0      # absolute index of the first token in the current forward call
+
+    # ---------- stack management ----------
+    def add(self, iv: Intervention) -> Intervention:
+        self.stack.append(iv)
+        return iv
+
+    def remove(self, iv_id: int):
+        self.stack = [i for i in self.stack if i.id != iv_id]
+
+    def toggle(self, iv_id: int, enabled: bool | None = None):
+        for i in self.stack:
+            if i.id == iv_id:
+                i.enabled = (not i.enabled) if enabled is None else enabled
+
+    def clear(self):
+        self.stack = []
+
+    def describe(self) -> list[dict]:
+        return [i.describe() for i in self.stack]
+
+    # ---------- position mask ----------
+    def _positions(self, spec, T: int, device) -> torch.Tensor:
+        absolute = torch.arange(self._offset, self._offset + T, device=device)
+        if spec == "all":
+            return torch.ones(T, dtype=torch.bool, device=device)
+        if spec == "last":
+            m = torch.zeros(T, dtype=torch.bool, device=device)
+            m[-1] = True
+            return m
+        if spec == "prompt":
+            return absolute < self._prompt_len
+        if spec == "gen":
+            return absolute >= self._prompt_len
+        idx = [p if p >= 0 else self._prompt_len + p for p in spec]
+        return torch.isin(absolute, torch.tensor(idx, device=device))
+
+    # ---------- the edit itself ----------
+    def _apply(self, iv: Intervention, h: torch.Tensor) -> torch.Tensor:
+        """h: (B, T, d). Returns edited copy."""
+        B, T, d = h.shape
+        mask = self._positions(iv.positions, T, h.device)
+        if not mask.any():
+            return h
+        h = h.clone()
+        x = h[:, mask].float()                            # (B, t, d)
+        p = iv.params
+        k = iv.kind
+        if k == "add":
+            x = x + float(p.get("coef", 1.0)) * p["vector"].to(x.device, torch.float32)
+        elif k == "set_proj":
+            u = _unit(p["vector"].to(x.device, torch.float32))
+            x = x + (float(p["value"]) - x @ u)[..., None] * u
+        elif k == "ablate_dir":
+            u = _unit(p["vector"].to(x.device, torch.float32))
+            x = x - (x @ u)[..., None] * u
+        elif k == "scale":
+            dims = p.get("dims")
+            if dims:
+                x[..., dims] *= float(p["factor"])
+            else:
+                x = x * float(p["factor"])
+        elif k == "zero":
+            dims = p.get("dims")
+            if dims:
+                x[..., dims] = 0
+            else:
+                x = torch.zeros_like(x)
+        elif k == "set_dims":
+            x[..., p["dims"]] = torch.tensor(p["values"], device=x.device, dtype=x.dtype)
+        elif k == "patch":
+            src = p["source"].to(x.device, torch.float32)  # (T_src, d) absolute positions
+            absolute = torch.arange(self._offset, self._offset + T, device=h.device)[mask]
+            ok = absolute < src.shape[0]
+            x[:, ok] = src[absolute[ok]]
+        elif k == "set_vec":
+            x[:] = p["vector"].to(x.device, torch.float32)          # replace (not add) the state at the selected positions
+        elif k == "sae_clamp":
+            sae, f, val = p["sae"], int(p["feature"]), float(p["value"])
+            z = sae.encode(x)                              # (B, t, n_feat), in model space input
+            delta = (val - z[..., f])[..., None] * sae.decoder_dir(f, model_space=True).to(x.device)
+            x = x + delta
+        elif k == "ablate_heads":
+            hd = self.s.head_dim
+            mean = p.get("mean")
+            for hh in p["heads"]:
+                sl = slice(int(hh) * hd, (int(hh) + 1) * hd)
+                if p.get("mode", "zero") == "mean" and mean is not None:
+                    x[..., sl] = mean.to(x.device, torch.float32)[sl]
+                else:
+                    x[..., sl] = 0
+        elif k == "sae_tap":
+            p["buf"]["z"] = p["sae"].encode(x)[..., int(p["feature"])].detach()
+            return h                                       # read-only
+        elif k == "sae_edge":
+            z_src = p["buf"].get("z")
+            if z_src is None or z_src.shape != x.shape[:-1]:
+                return h                                   # tap didn't fire for this call
+            d = p["sae"].decoder_dir(int(p["feature"]), model_space=True).to(x.device)
+            x = x + (float(p.get("weight", 1.0)) * z_src.to(x.device))[..., None] * d
+        else:
+            raise ValueError(f"unknown intervention kind {k!r}")
+        h[:, mask] = x.to(h.dtype)
+        return h
+
+    def _apply_tc(self, iv: Intervention, x_in: torch.Tensor, h: torch.Tensor) -> torch.Tensor:
+        """Transcoder edits on one MLP: x_in = MLP input, h = MLP output, both (B, T, d)."""
+        T = h.shape[1]
+        mask = self._positions(iv.positions, T, h.device)
+        if not mask.any():
+            return h
+        p, k = iv.params, iv.kind
+        tc = p["tc"]
+        z = tc.encode(x_in[:, mask].float())
+        if k == "tc_tap":
+            p["buf"]["z"] = z[..., int(p["feature"])].detach()
+            return h
+        h = h.clone()
+        y = h[:, mask].float()
+        if k == "tc_replace":
+            y = tc.decode(z, x_in[:, mask].float()).to(y.device)
+        elif k == "tc_clamp":
+            f = int(p["feature"])
+            y = y + ((float(p["value"]) - z[..., f])[..., None] * tc.decoder_dir(f)).to(y.device)
+        elif k == "tc_edge":
+            z_src = p["buf"].get("z")
+            if z_src is None or z_src.shape != y.shape[:-1]:
+                return h
+            d = tc.decoder_dir(int(p["feature"])).to(y.device)
+            y = y + (float(p.get("weight", 1.0)) * z_src.to(y.device))[..., None] * d
+        else:
+            raise ValueError(f"unknown transcoder kind {k!r}")
+        h[:, mask] = y.to(h.dtype)
+        return h
+
+    def _register_mlp_io(self, layer: int, fn) -> torch.utils.hooks.RemovableHandle:
+        mod = self.s.module_for(layer, "mlp_out")
+
+        def hook(module, args, kwargs, out):
+            x_in = args[0] if args else kwargs.get("hidden_states", kwargs.get("x"))
+            h, rebuild = self._split(out)
+            return rebuild(fn(x_in, h))
+        return mod.register_forward_hook(hook, with_kwargs=True)
+
+    def _register_tc(self, iv: Intervention) -> list:
+        li, si, lo, so = tc_sites(iv.params["tc"])
+        if (li, si, lo, so) == (li, "mlp_in", li, "mlp_out"):          # same MLP block: one hook sees both
+            return [self._register_mlp_io(iv.layer, lambda xi, h: self._apply_tc(iv, xi, h))]
+        if iv.kind == "tc_tap":                                          # read-only: the input point is enough
+            return [self._register(li, si, lambda h: self._apply_tc(iv, h, h))]
+        cell: dict = {}
+
+        def grab(h):
+            cell["x"] = h.detach()
+            return None
+
+        def edit(h):
+            x = cell.get("x")
+            return None if x is None or x.shape[:2] != h.shape[:2] else self._apply_tc(iv, x, h)
+        return [self._register(li, si, grab), self._register(lo, so, edit)]
+
+    def _register_clt(self, iv: Intervention) -> list:
+        """CLT edits: capture MLP inputs layer by layer, add the CLT's contribution to each MLP output."""
+        clt = iv.params["clt"]
+        cell: dict = {"x": {}, "z": {}}
+        handles = []
+        for L in clt.layers:
+            def grab(h, L=L):
+                cell["x"][L] = h.detach()
+                return None
+
+            def edit(h, L=L):
+                x = cell["x"].get(L)
+                return None if x is None or x.shape[:2] != h.shape[:2] else self._apply_clt(iv, cell, L, x, h)
+            handles += [self._register(L, "mlp_in", grab), self._register(L, "mlp_out", edit)]
+        return handles
+
+    def _apply_clt(self, iv: Intervention, cell: dict, L: int, x: torch.Tensor, h: torch.Tensor) -> torch.Tensor:
+        p, clt = iv.params, iv.params["clt"]
+        mask = self._positions(iv.positions, h.shape[1], h.device)
+        replace = iv.kind == "clt_replace"
+        src = None if replace else int(p["source_layer"])
+        if not replace and L < src:
+            return h
+        cell["z"][L] = clt.encode(L, x.float())                         # (B, T, n); later layers need the earlier codes
+        if not mask.any():
+            return h
+        y = h.clone()
+        if replace:
+            y[:, mask] = clt.decode_to(L, {l: z[:, mask] for l, z in cell["z"].items()}).to(h.dtype)
+        else:
+            f = int(p["feature"])
+            dz = (float(p["value"]) - cell["z"][src][:, mask, f])[..., None]
+            y[:, mask] = (y[:, mask].float() + dz * clt.decoder_dir(src, f, L).to(h.device)).to(h.dtype)
+        return y
+
+    # ---------- hook factories ----------
+    @staticmethod
+    def _split(out):
+        if isinstance(out, tuple):
+            return out[0], lambda new: (new,) + tuple(out[1:])
+        return out, lambda new: new
+
+    def _post_hook(self, fn):
+        def hook(module, inp, out):
+            h, rebuild = self._split(out)
+            new = fn(h)
+            return None if new is None else rebuild(new)
+        return hook
+
+    def _pre_hook(self, fn):
+        def hook(module, args, kwargs):
+            if args:
+                new = fn(args[0])
+                return None if new is None else ((new,) + tuple(args[1:]), kwargs)
+            if "hidden_states" in kwargs:
+                new = fn(kwargs["hidden_states"])
+                return None if new is None else (args, dict(kwargs, hidden_states=new))
+            return None
+        return hook
+
+    def _register(self, layer: int, site: str, fn) -> torch.utils.hooks.RemovableHandle:
+        mod = self.s.module_for(layer, site)
+        if site in ("resid_pre", "attn_heads", "mlp_neurons", "mlp_in"):
+            return mod.register_forward_pre_hook(self._pre_hook(fn), with_kwargs=True)
+        return mod.register_forward_hook(self._post_hook(fn))
+
+    def _weight_hook(self, iv: Intervention):
+        """weight_edit: W[row, col] += delta for every (row, col, delta) in params['edits'], done as a hook on the Linear module:
+        out[..., row] += delta * x[..., col]. Mathematically the same as editing the weight; the stored weights stay untouched,
+        so the edit can be toggled, saved, diffed and removed like any other stack item."""
+        mod = self.s.model.get_submodule(iv.params["module"])
+        by_row: dict = {}
+        for r, c, d in iv.params["edits"]:
+            by_row.setdefault(int(r), []).append((int(c), float(d)))
+
+        def hook(module, args, output):
+            x = args[0]
+            out = output.clone()
+            for r, cd in by_row.items():
+                cols = torch.tensor([c for c, _ in cd], device=x.device)
+                dl = torch.tensor([d for _, d in cd], device=x.device, dtype=torch.float32)
+                add = (x.index_select(-1, cols).float() * dl).sum(-1)
+                out[..., r] = (out[..., r].float() + add).to(out.dtype)
+            return out
+        return mod.register_forward_hook(hook)
+
+    def _mask_hook(self, iv: Intervention):
+        """weight_mask: zero every weight of a Linear (or of one block of it: rows r0:r1, cols c0:c1) whose |w| is below threshold
+        (invert: at or above it). Done as out -= x @ Wz^T with Wz = the weights to remove, so the stored weights stay untouched."""
+        p = iv.params
+        mod = self.s.model.get_submodule(p["module"])
+        r0, r1, c0, c1, thr, inv = int(p["r0"]), int(p["r1"]), int(p["c0"]), int(p["c1"]), float(p["threshold"]), bool(p.get("invert"))
+        cache = {}
+
+        def hook(module, args, output):
+            x = args[0]
+            if "Wz" not in cache:
+                W = module.weight.detach()[r0:r1, c0:c1].float()
+                a = W.abs()
+                cache["Wz"] = W * ((a >= thr) if inv else (a < thr))
+            d = torch.nn.functional.linear(x[..., c0:c1].float(), cache["Wz"].to(x.device))
+            out = output.clone()
+            out[..., r0:r1] = (out[..., r0:r1].float() - d).to(out.dtype)
+            return out
+        return mod.register_forward_hook(hook)
+
+    def _offset_hook(self):
+        def hook(module, args, kwargs):
+            cp = kwargs.get("cache_position")
+            if cp is not None and cp.numel():
+                self._offset = int(cp[0])
+            else:
+                pkv = kwargs.get("past_key_values")
+                try:
+                    self._offset = int(pkv.get_seq_length()) if pkv is not None else 0
+                except Exception:
+                    self._offset = 0
+            return None
+        return hook
+
+    # ---------- public context managers ----------
+    @contextmanager
+    def run(self, use_stack: bool = True, extra: list[Intervention] | None = None,
+            capture: list[tuple[int, str]] | None = None, prompt_len: int | None = None,
+            capture_last_only: bool = False):
+        """Apply the stack (+extra) and optionally capture activations.
+
+        Yields a dict {(layer, site): [tensor per forward call]}; captures are taken
+        AFTER the interventions at the same site (i.e. what the model actually saw).
+        """
+        self.s.require()
+        ivs = [i for i in (self.stack if use_stack else []) if i.enabled] + list(extra or [])
+        handles = [self.s.model.register_forward_pre_hook(self._offset_hook(), with_kwargs=True)]
+        self._prompt_len = prompt_len if prompt_len is not None else 10 ** 9
+        self._offset = 0
+        captured: dict = {}
+        try:
+            for iv in ivs:
+                if iv.kind in TC_KINDS:
+                    handles += self._register_tc(iv)
+                elif iv.kind in CLT_KINDS:
+                    handles += self._register_clt(iv)
+                elif iv.kind == "weight_edit":
+                    handles.append(self._weight_hook(iv))
+                elif iv.kind == "weight_mask":
+                    handles.append(self._mask_hook(iv))
+                else:
+                    handles.append(self._register(iv.layer, iv.site, lambda h, iv=iv: self._apply(iv, h)))
+            for (layer, site) in (capture or []):
+                captured[(layer, site)] = []
+
+                def grab(h, key=(layer, site)):
+                    captured[key].append((h[:, -1:] if capture_last_only else h).detach().float().cpu())
+                    return None
+                handles.append(self._register(layer, site, grab))
+            yield captured
+        finally:
+            for h in handles:
+                h.remove()
+
+
+STACK = HookManager(SESSION)

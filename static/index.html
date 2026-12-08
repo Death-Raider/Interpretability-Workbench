@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Interp Workbench</title>
+<script src="/static/plotly.min.js"></script>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; display: grid; grid-template-columns: 230px 1fr 340px; height: 100vh; font-size: 14px; }
+  #nav, #side { overflow-y: auto; padding: 10px; background: #f6f6f6; }
+  #main { overflow-y: auto; padding: 14px 20px; }
+  h3 { margin: 12px 0 4px; font-size: 12px; text-transform: uppercase; color: #666; }
+  .tool { display: block; padding: 3px 6px; cursor: pointer; border-radius: 4px; }
+  .tool:hover, .tool.on { background: #dde7ff; }
+  label { display: block; margin-top: 8px; font-weight: 600; }
+  .help { font-weight: normal; color: #777; font-size: 12px; }
+  input[type=text], input[type=number], select, textarea { width: 100%; box-sizing: border-box; padding: 4px; font: inherit; }
+  textarea { height: 70px; font-family: monospace; }
+  button { margin-top: 10px; padding: 5px 12px; cursor: pointer; }
+  pre { background: #f3f3f3; padding: 8px; white-space: pre-wrap; max-height: 400px; overflow: auto; }
+  table { border-collapse: collapse; margin: 8px 0; }
+  td, th { border: 1px solid #ddd; padding: 3px 6px; vertical-align: top; max-width: 600px; }
+  .err { color: #b00; }
+  .card { background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: 6px; margin: 6px 0; font-size: 12px; }
+  .off { opacity: .45; }
+  .bar { height: 6px; background: #ddd; border-radius: 3px; } .bar > div { height: 6px; background: #4a7; border-radius: 3px; }
+  .small { font-size: 12px; color: #555; }
+  .run { cursor: pointer; } .run:hover { background: #eef; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .md { line-height: 1.45; max-width: 900px; } .md code { background: #eee; padding: 0 3px; border-radius: 3px; }
+  .md pre code { background: none; padding: 0; } details.helpbox { background: #f8faff; border: 1px solid #d6e0f5; border-radius: 6px; padding: 6px 12px; margin: 8px 0; }
+  details.helpbox summary { cursor: pointer; font-weight: 600; color: #345; }
+  #guidelink, #learnlink { display: block; margin: 8px 0; font-weight: 600; cursor: pointer; color: #2456c8; }
+  .lesson { border: 1px solid #d6e0f5; border-radius: 8px; padding: 10px 14px; margin: 10px 0; background: #fbfcff; cursor: pointer; }
+  .lesson:hover { background: #f0f5ff; }
+  .step { border-left: 4px solid #2456c8; background: #f8faff; padding: 8px 14px; margin: 12px 0; border-radius: 4px; }
+  .step pre { font-size: 12px; }
+  .prefill { background: #fff7d6; border: 1px solid #e8d48a; border-radius: 6px; padding: 6px 12px; margin: 8px 0; font-size: 13px; }
+</style>
+</head>
+<body>
+<div id="nav"><div id="model" class="small"></div><a id="guidelink" onclick="showGuide()">📖 Guide: how it fits together</a><a id="learnlink" onclick="showLearning()">🎓 Learning: repeat our experiments</a><div id="tools"></div></div>
+<div id="main"><p>Pick a tool on the left.</p></div>
+<div id="side">
+  <h3>Intervention stack</h3><div id="stack"></div><button onclick="api('/api/stack',{method:'DELETE'}).then(refresh)">clear stack</button>
+  <h3>Upload a file</h3><input type="file" id="up"><button onclick="upload()">upload</button><div id="upmsg" class="small"></div>
+  <h3>Jobs <a href="#" style="font-size:12px;font-weight:normal" onclick="api('/api/jobs',{method:'DELETE'});return false">clear finished</a></h3><div id="jobs"></div>
+  <h3>History <span class="help">(tick two to diff)</span></h3><button onclick="diff()">diff ticked</button><div id="runs"></div>
+</div>
+<script>
+let TOOLS = {}, current = null, HELP = null;
+
+// tiny markdown -> html (headings, bold, italics, code, fenced code, lists, tables, paragraphs)
+function md(src) {
+  const inline = t => esc(t).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+                            .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>');
+  const lines = String(src || '').split('\n'); let out = '', i = 0;
+  while (i < lines.length) {
+    let l = lines[i];
+    if (l.startsWith('```')) { let buf = []; i++; while (i < lines.length && !lines[i].startsWith('```')) buf.push(lines[i++]); i++;
+      out += `<pre><code>${esc(buf.join('\n'))}</code></pre>`; continue; }
+    const h = l.match(/^(#{1,4})\s+(.*)/); if (h) { const n = Math.min(4, h[1].length + 1); out += `<h${n}>${inline(h[2])}</h${n}>`; i++; continue; }
+    if (/^\s*\|/.test(l)) { let rows = []; while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(lines[i++]);
+      rows = rows.filter(r => !/^\s*\|[\s:|-]+\|\s*$/.test(r)).map(r => r.trim().replace(/^\||\|$/g, '').split('|'));
+      out += '<table>' + rows.map((r, k) => '<tr>' + r.map(c => k ? `<td>${inline(c.trim())}</td>` : `<th>${inline(c.trim())}</th>`).join('') + '</tr>').join('') + '</table>'; continue; }
+    if (/^\s*([-*]|\d+\.)\s+/.test(l)) { const ol = /^\s*\d+\./.test(l); let items = [];
+      while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) items.push(lines[i++].replace(/^\s*([-*]|\d+\.)\s+/, ''));
+      out += (ol ? '<ol>' : '<ul>') + items.map(x => `<li>${inline(x)}</li>`).join('') + (ol ? '</ol>' : '</ul>'); continue; }
+    if (!l.trim()) { i++; continue; }
+    let buf = []; while (i < lines.length && lines[i].trim() && !/^(#|```|\s*\||\s*([-*]|\d+\.)\s)/.test(lines[i])) buf.push(lines[i++]);
+    if (!buf.length) buf.push(lines[i++]);
+    out += `<p>${inline(buf.join(' '))}</p>`;
+  }
+  return `<div class="md">${out}</div>`;
+}
+
+async function getHelp() { if (!HELP) HELP = await api('/api/help').catch(() => ({tools: {}, guide: ''})); return HELP; }
+
+async function showGuide() {
+  current = null; document.querySelectorAll('.tool').forEach(e => e.classList.remove('on'));
+  HELP = null; const h = await getHelp();
+  $('main').innerHTML = md(h.guide || 'No guide yet.');
+}
+async function showLearning() {
+  current = null; document.querySelectorAll('.tool').forEach(e => e.classList.remove('on'));
+  HELP = null; const h = await getHelp(); const L = h.lessons || [];
+  $('main').innerHTML = `<h2>🎓 Learning: repeat our experiments</h2>
+    <p>Each lesson shows the flow, then every step with the tool and the exact inputs we used.
+    <b>Open with these inputs</b> fills the tool's form for you; check it and press Run.
+    Ids such as <code>stack:30</code> or crosscoder <code>111</code> are from our runs: if you redo an earlier step,
+    use the id that YOUR run printed.</p>` +
+    L.map(l => `<div class="lesson" onclick="showLesson('${l.id}')"><b>${esc(l.title)}</b>
+      <span class="small"> · ${esc(l.time || '')} · ${l.steps.length} steps</span></div>`).join('');
+}
+
+async function showLesson(id) {
+  const h = await getHelp(); const l = (h.lessons || []).find(x => x.id === id); if (!l) return;
+  current = null; document.querySelectorAll('.tool').forEach(e => e.classList.remove('on'));
+  $('main').innerHTML = `<p><a href="#" onclick="showLearning();return false">← all lessons</a></p>
+    <h2>${esc(l.title)}</h2><p class="small">${esc(l.time || '')}</p>${md(l.intro)}
+    ${l.steps.map((s, i) => `<div class="step"><h4>Step ${i + 1}: ${esc(s.title)} <span class="small">(tool <code>${esc(s.tool)}</code>)</span></h4>
+      <p>${esc(s.why || '')}</p>
+      <details><summary>inputs</summary><pre>${esc(JSON.stringify(s.inputs, null, 1))}</pre></details>
+      <p><b>Look for:</b> ${esc(s.look_for || '')}</p>
+      <button onclick="openStep('${l.id}', ${i})">Open with these inputs</button></div>`).join('')}
+    <h3>Takeaways</h3>${md(l.takeaways || '')}`;
+}
+
+async function openStep(id, i) {
+  const h = await getHelp(); const l = (h.lessons || []).find(x => x.id === id); const s = l.steps[i];
+  if (!TOOLS[s.tool]) { alertBox(`Tool ${s.tool} is not loaded.`); return; }
+  await show(s.tool, s.inputs, `Filled from lesson “${l.title}”, step ${i + 1}. Check the values, then press Run. ` +
+    `<a href="#" onclick="showLesson('${l.id}');return false">back to the lesson</a>`);
+}
+
+function alertBox(msg) { $('main').insertAdjacentHTML('afterbegin', `<p class="err">${esc(msg)}</p>`); }
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+
+async function api(url, opts = {}) {
+  const r = await fetch(url, opts); const j = await r.json();
+  if (!r.ok && j.error) throw new Error(j.error); return j;
+}
+
+async function init() {
+  const list = await api('/api/tools');
+  const groups = {};
+  list.forEach(t => { TOOLS[t.name] = t; (groups[t.group] ??= []).push(t); });
+  $('tools').innerHTML = Object.entries(groups).map(([g, ts]) =>
+    `<h3>${g}</h3>` + ts.map(t => `<span class="tool" id="t_${t.name}" onclick="show('${t.name}')">${esc(t.title)}</span>`).join('')).join('');
+  refresh(); setInterval(refresh, 2500);
+}
+
+async function refresh() {
+  const s = await api('/api/status');
+  const m = s.model;
+  $('model').innerHTML = m.loaded ? `<b>${esc(m.source)}</b><br>${m.n_layers} layers · d=${m.d_model} · ${m.device}` : '<b>no model loaded</b>';
+  if (Object.keys(s.tool_load_errors).length) $('model').innerHTML += `<div class="err">tool load errors: ${esc(JSON.stringify(s.tool_load_errors))}</div>`;
+  $('stack').innerHTML = s.stack.length ? s.stack.map(i =>
+    `<div class="card ${i.enabled ? '' : 'off'}"><b>${esc(i.label)}</b> ${i.kind} L${i.layer} ${i.site} pos=${esc(JSON.stringify(i.positions))}<br>
+     <span class="small">${esc(JSON.stringify(i.params))}</span><br>
+     <a href="#" onclick="api('/api/stack/${i.id}/toggle',{method:'POST'}).then(refresh);return false">${i.enabled ? 'disable' : 'enable'}</a> ·
+     <a href="#" onclick="api('/api/stack/${i.id}',{method:'DELETE'}).then(refresh);return false">remove</a></div>`).join('') : '<div class="small">empty — runs use the plain model</div>';
+  const jobs = await api('/api/jobs');
+  $('jobs').innerHTML = jobs.slice(0, 6).map(j => `<div class="card">${j.tool} · ${j.status} ${j.desc ? '· ' + esc(j.desc) : ''}
+     ${j.eta ? '· ETA ' + Math.round(j.eta) + 's' : ''}<div class="bar"><div style="width:${Math.round(j.progress * 100)}%"></div></div>
+     ${j.status === 'running' ? `<a href="#" onclick="api('/api/jobs/${j.id}/cancel',{method:'POST'});return false">cancel</a>` : `<a href="#" onclick="showRun(${j.run_id});return false">result</a>`}</div>`).join('');
+  const runs = await api('/api/runs?limit=40');
+  const ticked = new Set([...document.querySelectorAll('.dchk:checked')].map(c => c.value));
+  $('runs').innerHTML = runs.map(r => `<div class="card run"><input type="checkbox" class="dchk" value="${r.id}" ${ticked.has(String(r.id)) ? 'checked' : ''}>
+     <span onclick="showRun(${r.id})">#${r.id} <b>${r.tool}</b> ${r.status} <span class="small">${esc((r.summary || '').slice(0, 80))}</span></span></div>`).join('');
+}
+
+function field(name, p, choices) {
+  const help = p.description ? `<span class="help"> — ${esc(p.description)}</span>` : '';
+  const def = p.default ?? '';
+  let input;
+  const enumVals = p.enum || (p.anyOf && p.anyOf.find(a => a.enum)?.enum);
+  if (p.type === 'boolean') input = `<input type="checkbox" name="${name}" ${def ? 'checked' : ''}>`;
+  else if (enumVals) input = `<select name="${name}">${enumVals.map(v => `<option ${v === def ? 'selected' : ''}>${v}</option>`).join('')}</select>`;
+  else if (p.multiline) input = `<textarea name="${name}">${esc(def)}</textarea>`;
+  else if (p.type === 'integer' || p.type === 'number') input = `<input type="number" step="any" name="${name}" value="${def}" ${p.choices ? `list="dl_${name}"` : ''}>`;
+  else input = `<input type="text" name="${name}" value="${esc(def)}" ${p.choices ? `list="dl_${name}"` : ''}>`;
+  if (p.choices) input += `<datalist id="dl_${name}" data-kind="${p.choices}"></datalist>`;
+  return `<label>${name}${help}</label>${input}`;
+}
+
+async function show(name, prefill = null, note = '') {
+  current = name; document.querySelectorAll('.tool').forEach(e => e.classList.remove('on')); $('t_' + name).classList.add('on');
+  const t = TOOLS[name], props = t.schema.properties || {};
+  $('main').innerHTML = `<h2>${esc(t.title)}</h2><p class="small">${esc(t.desc)}${t.long ? ' (runs as a background job)' : ''}</p>
+    ${note ? `<div class="prefill">${note}</div>` : ''}<div id="helpslot"></div>
+    <form id="f" onsubmit="go();return false">${Object.entries(props).map(([k, p]) => field(k, p)).join('')}
+    <button type="submit">Run</button></form><div id="out"></div>`;
+  getHelp().then(h => { const txt = h.tools[name]; if (txt && current === name)
+    $('helpslot').innerHTML = `<details class="helpbox"><summary>What is this and how do I read the result?</summary>${md(txt)}</details>`; });
+  for (const dl of document.querySelectorAll('datalist')) {
+    const opts = await api('/api/choices/' + dl.dataset.kind).catch(() => []);
+    dl.innerHTML = opts.map(o => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');
+    const inp = document.querySelector(`[list="${dl.id}"]`);
+    const ids = new Set(opts.map(o => String(o.value)));
+    // pre-fill when empty or when the default isn't a real choice (e.g. artifact id 0)
+    if (inp && opts.length && (!inp.value || (dl.dataset.kind.startsWith('artifacts:') && !ids.has(inp.value)))) inp.value = opts[0].value;
+  }
+  if (prefill && current === name) for (const [k, v] of Object.entries(prefill)) {
+    const el = document.querySelector(`#f [name="${k}"]`); if (!el) continue;
+    if (el.type === 'checkbox') el.checked = !!v; else el.value = v;
+  }
+}
+
+function collect() {
+  const t = TOOLS[current], props = t.schema.properties || {}, out = {};
+  for (const [k, p] of Object.entries(props)) {
+    const el = document.querySelector(`#f [name="${k}"]`); if (!el) continue;
+    if (p.type === 'boolean') out[k] = el.checked;
+    else if (p.type === 'integer') { if (el.value !== '') out[k] = parseInt(el.value); }
+    else if (p.type === 'number') { if (el.value !== '') out[k] = parseFloat(el.value); }
+    else out[k] = el.value;
+  }
+  return out;
+}
+
+async function go() {
+  $('out').innerHTML = '<p>running…</p>';
+  try {
+    const r = await api('/api/run/' + current, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(collect())});
+    if (r.job) return poll(r.job, $('out'));
+    render(r, $('out')); refresh();
+  } catch (e) { $('out').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+
+async function poll(jid, el) {
+  const j = await api('/api/jobs/' + jid);
+  el.innerHTML = `<p>${j.status} · ${esc(j.desc)} ${j.eta ? '· ETA ' + Math.round(j.eta) + 's' : ''}</p><div class="bar"><div style="width:${Math.round(j.progress * 100)}%"></div></div><pre>${esc(j.log.join('\n'))}</pre>`;
+  if (j.status === 'running') return setTimeout(() => poll(jid, el), 1000);
+  const run = await api('/api/runs/' + j.run_id); render(run.result || {}, el); refresh();
+}
+
+function render(r, el) {
+  let h = '';
+  if (r.plots?.length && typeof Plotly === 'undefined') h += '<p class="err">Plotly failed to load (/static/plotly.min.js) — plots skipped.</p>';
+  if (r.run_id) h += `<p class="small">run #${r.run_id} · ${r.status || ''}</p>`;
+  if (r.error) h += `<p class="err">${esc(r.error)}</p><details><summary>trace</summary><pre>${esc(r.trace)}</pre></details>`;
+  if (r.text) h += `<pre>${esc(r.text)}</pre>`;
+  [r.table, r.table2, ...(r.tables || [])].filter(t => t && t.columns).forEach(t =>
+    h += `<table><tr>${t.columns.map(c => `<th>${esc(c)}</th>`).join('')}</tr>${t.rows.map(row => `<tr>${row.map(c => `<td>${esc(typeof c === 'number' ? +c.toFixed(4) : c)}</td>`).join('')}</tr>`).join('')}</table>`);
+  (r.plots || []).forEach((_, i) => h += `<div id="${el.id}_p${i}" style="min-height:380px"></div>`);
+  if (r.data !== undefined) h += `<details><summary>data</summary><pre>${esc(JSON.stringify(r.data, null, 1))}</pre></details>`;
+  el.innerHTML = h;
+  if (typeof Plotly !== 'undefined') (r.plots || []).forEach((p, i) => Plotly.newPlot(`${el.id}_p${i}`, p.data, p.layout, {responsive: true}));
+}
+
+async function showRun(id) {
+  const r = await api('/api/runs/' + id);
+  $('main').innerHTML = `<h2>Run #${r.id} · ${esc(r.tool)}</h2><p class="small">${esc(r.model)} · ${r.status} · ${(r.seconds || 0).toFixed(1)}s</p>
+    <details><summary>inputs</summary><pre>${esc(JSON.stringify(r.inputs, null, 1))}</pre></details>
+    <details><summary>stack at run time (${r.stack.length})</summary><pre>${esc(JSON.stringify(r.stack, null, 1))}</pre></details>
+    <button onclick="replay(${r.id})">replay (same inputs, current stack)</button> <button onclick="show('${r.tool}');setTimeout(()=>fill(${r.id}),400)">open in tool</button><div id="out"></div>`;
+  render(r.result || {}, $('out'));
+}
+
+async function fill(id) {
+  const r = await api('/api/runs/' + id);
+  for (const [k, v] of Object.entries(r.inputs)) { const el = document.querySelector(`#f [name="${k}"]`); if (!el) continue; if (el.type === 'checkbox') el.checked = v; else el.value = v; }
+}
+
+async function replay(id) {
+  const r = await api('/api/runs/' + id + '/replay', {method: 'POST'});
+  if (r.job) return poll(r.job, $('out'));
+  render(r, $('out')); refresh();
+}
+
+async function diff() {
+  const ids = [...document.querySelectorAll('.dchk:checked')].map(c => c.value).slice(0, 2);
+  if (ids.length < 2) return alert('tick two runs');
+  const [a, b] = await Promise.all(ids.map(i => api('/api/runs/' + i)));
+  const keys = [...new Set([...Object.keys(a.inputs), ...Object.keys(b.inputs)])];
+  const changed = keys.filter(k => JSON.stringify(a.inputs[k]) !== JSON.stringify(b.inputs[k]));
+  $('main').innerHTML = `<h2>Diff #${a.id} vs #${b.id}</h2>
+    <table><tr><th>input</th><th>#${a.id} (${a.tool})</th><th>#${b.id} (${b.tool})</th></tr>
+    ${changed.map(k => `<tr><td>${k}</td><td>${esc(JSON.stringify(a.inputs[k]))}</td><td>${esc(JSON.stringify(b.inputs[k]))}</td></tr>`).join('') || '<tr><td colspan=3>same inputs</td></tr>'}
+    <tr><td>stack</td><td>${a.stack.length} edits</td><td>${b.stack.length} edits</td></tr></table>
+    <div class="grid2"><div id="da"></div><div id="db"></div></div>`;
+  render(a.result || {}, $('da')); render(b.result || {}, $('db'));
+}
+
+async function upload() {
+  const f = $('up').files[0]; if (!f) return;
+  const fd = new FormData(); fd.append('file', f);
+  $('upmsg').textContent = 'uploading…';
+  const r = await api('/api/upload', {method: 'POST', body: fd});
+  $('upmsg').textContent = 'saved as ' + r.file + ' — use it in a dataset / SAE / model tool';
+}
+init();
+</script>
+</body>
+</html>

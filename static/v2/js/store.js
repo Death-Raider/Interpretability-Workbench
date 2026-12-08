@@ -1,0 +1,128 @@
+// Single source of truth for the v2 UI + a tiny event bus (UI_SPEC.md "Data contract").
+// Views never keep their own copy of server state: they read store.state and re-render on events.
+import {api, runTool} from './api.js';
+import {toast} from './ui.js';
+
+const listeners = {};
+export const OVERLAY_TYPES = ['trajectory', 'rotation'];       // artifact types drawn above the model, controlled by the overlay list
+const OVER_KEY = 'wb.v2.overlays';
+function loadOverlays() {                  // the "Above the model" list survives a reload (entries whose run / artifact is gone are dropped once the lists are known)
+  try { const j = JSON.parse(localStorage.getItem(OVER_KEY) || '[]'); return Array.isArray(j) ? j.filter(o => o && (o.kind === 'run' || o.kind === 'art') && Number.isFinite(+o.id)).map(o => ({...o, id: +o.id})) : []; }
+  catch { return []; }
+}
+export const store = {
+  state: {
+    model: null, structure: null, stack: [], activeLoras: [], artifacts: {}, tools: {}, help: {tools: {}, guide: '', lessons: []},
+    jobs: [], runs: [], selection: null, view: {level: 'layer', first: 0, span: 4}, shown: new Set(), paused: [],
+    overlays: loadOverlays(),            // drawn above the model: [{kind: 'run' | 'art', id, hidden, view?}] (runs: trajectories / logit lens; art: saved trajectory sets, rotations)
+    rotSel: null,            // {id, layer}: the rotation tile picked in the scene (the inspector shows its detail)
+  },
+  on(evt, fn) { (listeners[evt] ??= []).push(fn); return () => listeners[evt] = listeners[evt].filter(f => f !== fn); },
+  emit(evt, payload) { (listeners[evt] || []).forEach(fn => { try { fn(payload, store.state); } catch (e) { console.error(evt, e); } }); },
+  set(key, value) { store.state[key] = value; store.emit(key, value); },
+  select(id) { store.state.selection = id; store.emit('selection', id); },
+  toggleShown(artId) {
+    if (OVERLAY_TYPES.includes(store.artType(artId))) return store.overlayEye('art', artId);     // trajectory sets / rotations are overlays
+    const s = store.state.shown; s.has(artId) ? s.delete(artId) : s.add(artId);
+    store.emit('shown', s);
+  },
+  artType: id => Object.values(store.state.artifacts || {}).flat().find(a => a.id === id)?.type,
+  isShown: a => OVERLAY_TYPES.includes(a.type) ? !!store.overlayOf('art', a.id) && !store.overlayOf('art', a.id).hidden : store.state.shown.has(a.id),
+  // ---- overlays (lines / tiles drawn above the model; the scene's "Above the model" list is the control for them)
+  overlayOf: (kind, id) => store.state.overlays.find(o => o.kind === kind && o.id === +id),
+  overlayAdd(kind, id, extra = {}) {
+    const o = store.overlayOf(kind, id);
+    if (o) o.hidden = false; else store.state.overlays.push({kind, id: +id, hidden: false, ...extra});
+    store.emit('overlays', store.state.overlays);
+  },
+  overlayRemove(kind, id) { store.state.overlays = store.state.overlays.filter(o => !(o.kind === kind && o.id === +id)); store.emit('overlays', store.state.overlays); },
+  overlayEye(kind, id) { const o = store.overlayOf(kind, id); if (!o) return store.overlayAdd(kind, id); o.hidden = !o.hidden; store.emit('overlays', store.state.overlays); },
+  /** Toggle presence (inspector "Show / Hide in 3D view"). */
+  overlayToggle(kind, id) { store.overlayOf(kind, id) ? store.overlayRemove(kind, id) : store.overlayAdd(kind, id); },
+  /** Copy the drawn data of runs into a saved 'trajectory' artifact; its overlay replaces those runs' overlays. Resolves with the artifact id. */
+  async saveTrajectorySet(runIds, name = '') {
+    const res = await runTool('save_trajectories', {run_ids: runIds.join(','), name});
+    const aid = res.artifacts?.[0];
+    await loadArtifacts();
+    if (aid != null) { runIds.forEach(r => { store.state.overlays = store.state.overlays.filter(o => !(o.kind === 'run' && o.id === +r)); }); store.overlayAdd('art', aid); }
+    toast(`Saved trajectory set #${aid}: it now survives run-log cleanup (library > Trajectories)`, 'ok');
+    return aid;
+  },
+};
+
+store.on('overlays', ov => { try { localStorage.setItem(OVER_KEY, JSON.stringify(ov)); } catch { /* private mode / quota: not critical */ } });
+
+/** Parse a shared object id into its parts: 'mod:10:self_attn.q_proj' -> {kind:'mod', layer:10, path:'self_attn.q_proj'} */
+export function parseId(id) {
+  if (!id) return null;
+  const [kind, a, ...rest] = String(id).split(':');
+  if (kind === 'mod') return {kind, layer: +a, path: rest.join(':')};
+  if (kind === 'resid') return {kind, layer: +a};
+  if (['iv', 'art', 'run'].includes(kind)) return {kind, id: +a};
+  if (kind === 'tool') return {kind, name: a};
+  return {kind};
+}
+
+/** Semantic class for a stack edit kind (one colour meaning everywhere, see tokens.css). */
+export function editClass(iv) {
+  const k = iv.kind;
+  if (['add', 'set_proj'].includes(k)) return 'steer';
+  if (['zero', 'ablate_dir', 'ablate_heads'].includes(k) || (k === 'scale' && (iv.params?.factor ?? 1) < 1)) return 'ablate';
+  if (k === 'sae_edge' || k === 'tc_edge') return (iv.params?.weight ?? 1) === 0 ? 'ablate' : 'modified';
+  return 'modified';      // set_dims, patch, sae_clamp, tc_clamp, tc_replace, scale up, anything else that injects values
+}
+
+const ARTIFACT_TYPES = ['transcoder', 'clt', 'crosscoder', 'sae', 'lora', 'vector', 'acts', 'graph', 'snapshot', 'stack', 'wdir', 'trajectory', 'rotation'];
+
+export async function loadStatic() {
+  const [tools, help] = await Promise.all([api('/api/tools'), api('/api/help').catch(() => null)]);
+  store.set('tools', Object.fromEntries(tools.map(t => [t.name, t])));
+  if (help) store.set('help', help);
+}
+
+export async function loadStructure() {
+  try { store.set('structure', await api('/api/model/structure')); }
+  catch (e) { store.set('structure', null); console.warn('structure:', e.message); }
+}
+
+const SCENE_TYPES = ['transcoder', 'clt', 'sae', 'crosscoder', 'graph'];
+let knownIds = null;
+export async function loadArtifacts() {
+  const all = await api('/api/artifacts');
+  const by = Object.fromEntries(ARTIFACT_TYPES.map(t => [t, []]));
+  for (const a of all) (by[a.type] ??= []).push(a);
+  const knownIds0 = knownIds;
+  const fresh = knownIds ? all.filter(a => !knownIds.has(a.id) && SCENE_TYPES.includes(a.type)) : [];
+  knownIds = new Set(all.map(a => a.id));
+  const gone = store.state.overlays.filter(o => o.kind === 'art' && !knownIds.has(o.id));
+  if (gone.length) { store.state.overlays = store.state.overlays.filter(o => !gone.includes(o)); store.emit('overlays', store.state.overlays); }
+  fresh.forEach(a => store.state.shown.add(a.id));     // a newly built transcoder/SAE/crosscoder/graph appears in the scene by itself
+  const freshRot = knownIds0 ? all.filter(a => !knownIds0.has(a.id) && a.type === 'rotation') : [];     // so does a new rotation (a saved trajectory set is drawn by the code that saved it)
+  freshRot.forEach(a => store.overlayAdd('art', a.id));
+  store.set('artifacts', by);
+  if (fresh.length || freshRot.length) store.emit('newArtifacts', [...fresh, ...freshRot]);
+}
+
+export async function loadDatasets() {
+  return api('/api/choices/datasets');
+}
+
+let lastModelKey = null;
+/** Poll live state (status, jobs, runs). Reloads structure/artifacts when the model or artifact count changes. */
+export async function poll() {
+  try {
+    const s = await api('/api/status');
+    const key = s.model.loaded ? `${s.model.source}|${s.model.n_layers}` : 'none';
+    store.set('model', s.model);
+    if (JSON.stringify(s.stack) !== JSON.stringify(store.state.stack)) store.set('stack', s.stack);
+    if (JSON.stringify(s.active_loras) !== JSON.stringify(store.state.activeLoras)) store.set('activeLoras', s.active_loras);
+    if (key !== lastModelKey) { lastModelKey = key; if (s.model.loaded) await loadStructure(); }
+    const [jobs, runs] = await Promise.all([api('/api/jobs'), api('/api/runs?limit=40')]);
+    if (JSON.stringify(jobs) !== JSON.stringify(store.state.jobs)) {
+      const finished = store.state.jobs.some(j => j.status === 'running' && jobs.find(n => n.id === j.id && n.status !== 'running'));
+      store.set('jobs', jobs);
+      if (finished) await loadArtifacts();          // a finished job may have saved artifacts
+    }
+    if (JSON.stringify(runs.map(r => r.id + r.status)) !== JSON.stringify(store.state.runs.map(r => r.id + r.status))) store.set('runs', runs);
+  } catch (e) { store.emit('offline', e.message); }
+}

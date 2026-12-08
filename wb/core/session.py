@@ -1,0 +1,214 @@
+"""ModelSession: one loaded HF causal LM, shared by every tool.
+
+Load from an HF repo id, an HF URL, or a local folder (an uploaded zip is
+extracted to a folder first). Gives architecture-agnostic access to the
+decoder layers, the final norm and the unembedding so tools never hard-code
+`model.model.layers`.
+"""
+from __future__ import annotations
+
+import os
+import re
+import threading
+from dataclasses import dataclass, field
+
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")  # Xet stalls on this network
+
+
+def parse_hf_ref(src: str) -> str:
+    """'https://huggingface.co/Qwen/Qwen3-0.6B/tree/main' -> 'Qwen/Qwen3-0.6B'."""
+    src = src.strip()
+    m = re.match(r"https?://(?:www\.)?huggingface\.co/(?:datasets/)?([^/]+/[^/?#]+)", src)
+    return m.group(1) if m else src
+
+
+# (layers path, final-norm path, embed path) for common families
+_ARCH_PATHS = [
+    ("model.layers", "model.norm", "model.embed_tokens"),            # llama/qwen/mistral/gemma/smollm
+    ("transformer.h", "transformer.ln_f", "transformer.wte"),        # gpt2
+    ("gpt_neox.layers", "gpt_neox.final_layer_norm", "gpt_neox.embed_in"),  # pythia
+    ("model.decoder.layers", "model.decoder.final_layer_norm", "model.decoder.embed_tokens"),  # opt
+]
+
+
+def _get(obj, path):
+    for p in path.split("."):
+        obj = getattr(obj, p)
+    return obj
+
+
+@dataclass
+class ModelSession:
+    model: torch.nn.Module | None = None
+    tok: object | None = None
+    source: str | None = None
+    device: str = "cpu"
+    dtype: torch.dtype = torch.bfloat16
+    lock: threading.RLock = field(default_factory=threading.RLock)
+    _paths: tuple | None = None
+
+    # ---------- loading ----------
+    def load(self, source: str, device: str | None = None, dtype: str = "bfloat16"):
+        ref = parse_hf_ref(source)
+        device = device or os.environ.get("WB_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
+        with self.lock:
+            self.unload()
+            self.tok = AutoTokenizer.from_pretrained(ref, clean_up_tokenization_spaces=False)
+            if self.tok.pad_token is None:
+                self.tok.pad_token = self.tok.eos_token
+            self.dtype = getattr(torch, dtype)
+            # eager attention so attention weights can be returned
+            self.model = AutoModelForCausalLM.from_pretrained(
+                ref, dtype=self.dtype, attn_implementation="eager"
+            ).to(device).eval()
+            self.device, self.source = device, ref
+            from .conditions import invalidate_original_copy
+            invalidate_original_copy()
+            self._paths = None
+            for paths in _ARCH_PATHS:
+                try:
+                    _get(self.model, paths[0])
+                    self._paths = paths
+                    break
+                except AttributeError:
+                    continue
+            if self._paths is None:
+                raise ValueError(f"Unsupported architecture: {type(self.model).__name__}")
+            self._track_activity()
+        return self.info()
+
+    # ---------- live activity (which layer is computing right now; drives the scene's layer glow) ----------
+    ACT = {"layer": None, "t": 0.0, "forwards": 0}
+
+    def _track_activity(self):
+        """Tiny pre-hooks: remember the layer about to run and count forward passes (layer 0 = a new pass)."""
+        import time
+        act = ModelSession.ACT
+
+        def mk(i):
+            def pre(mod, args):
+                act["layer"], act["t"] = i, time.time()
+                if i == 0:
+                    act["forwards"] += 1
+            return pre
+        for i, L in enumerate(self.layers):
+            L.register_forward_pre_hook(mk(i))
+
+    def activity(self) -> dict:
+        import time
+        a = ModelSession.ACT
+        return {"layer": a["layer"], "age": round(time.time() - a["t"], 3) if a["t"] else None,
+                "forwards": a["forwards"], "n_layers": self.n_layers if self.model is not None else 0}
+
+    def unload(self):
+        self.model = None
+        self.tok = None
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    def require(self):
+        if self.model is None:
+            raise RuntimeError("No model loaded. Run 'load_model' first.")
+
+    # ---------- structure ----------
+    @property
+    def layers(self):
+        self.require()
+        return _get(self.model, self._paths[0])
+
+    @property
+    def final_norm(self):
+        return _get(self.model, self._paths[1])
+
+    @property
+    def embed(self):
+        return _get(self.model, self._paths[2])
+
+    @property
+    def unembed(self):
+        return self.model.get_output_embeddings()
+
+    @property
+    def n_layers(self) -> int:
+        return len(self.layers)
+
+    @property
+    def d_model(self) -> int:
+        return self.model.config.hidden_size
+
+    def info(self) -> dict:
+        if self.model is None:
+            return {"loaded": False}
+        c = self.model.config
+        return {
+            "loaded": True,
+            "source": self.source,
+            "class": type(self.model).__name__,
+            "device": self.device,
+            "dtype": str(self.dtype).replace("torch.", ""),
+            "n_layers": self.n_layers,
+            "d_model": self.d_model,
+            "n_heads": getattr(c, "num_attention_heads", None),
+            "n_kv_heads": getattr(c, "num_key_value_heads", None),
+            "vocab": getattr(c, "vocab_size", None),
+            "params_M": round(sum(p.numel() for p in self.model.parameters()) / 1e6, 1),
+        }
+
+    # ---------- helpers ----------
+    def encode(self, texts: str | list[str], max_length: int | None = None):
+        single = isinstance(texts, str)
+        enc = self.tok([texts] if single else texts, return_tensors="pt", padding=True,
+                       truncation=max_length is not None, max_length=max_length)
+        return enc.to(self.device)
+
+    def tokens(self, text: str) -> list[str]:
+        ids = self.tok(text)["input_ids"]
+        return [self.tok.decode([i]) for i in ids]
+
+    def logits_from_resid(self, h: torch.Tensor) -> torch.Tensor:
+        """Logit lens: final norm + unembedding applied to a residual vector."""
+        return self.unembed(self.final_norm(h))
+
+    def module_for(self, layer: int, site: str) -> torch.nn.Module:
+        """resid_post/resid_pre -> decoder layer; attn_out -> attention block; mlp_out -> MLP block."""
+        L = self.layers[layer]
+
+        def first(obj, names):
+            return next((getattr(obj, n) for n in names if hasattr(obj, n)), None)
+
+        found = None
+        if site in ("resid_post", "resid_pre"):
+            return L
+        if site == "attn_out":
+            found = first(L, ("self_attn", "attn", "attention"))
+        elif site in ("mlp_out", "mlp_in"):     # mlp_in = the MLP's input (after the pre-MLP norm), a pre-hook
+            found = first(L, ("mlp", "feed_forward"))
+        elif site == "attn_heads":     # input of the attention output projection: (.., n_heads*head_dim)
+            found = first(self.module_for(layer, "attn_out"), ("o_proj", "c_proj", "dense", "out_proj"))
+        elif site == "mlp_neurons":    # input of the MLP down projection: (.., d_mlp)
+            found = first(self.module_for(layer, "mlp_out"), ("down_proj", "c_proj", "dense_4h_to_h", "fc2", "w2"))
+        if found is None:
+            raise ValueError(f"Unknown site {site!r} for {type(L).__name__}")
+        return found
+
+    @property
+    def n_heads(self) -> int:
+        return self.model.config.num_attention_heads
+
+    @property
+    def head_dim(self) -> int:
+        c = self.model.config
+        return getattr(c, "head_dim", None) or c.hidden_size // c.num_attention_heads
+
+    def site_dim(self, site: str) -> int:
+        if site == "attn_heads":
+            return self.n_heads * self.head_dim
+        if site == "mlp_neurons":
+            return self.module_for(0, "mlp_neurons").in_features
+        return self.d_model
+
+
+SESSION = ModelSession()

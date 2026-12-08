@@ -1,0 +1,74 @@
+/* Design tokens: the only place colours, spacing, radii and type sizes are defined (UI_SPEC.md). */
+:root {
+  /* surfaces: deep navy / charcoal, near-neutral */
+  --bg: #0b0f17;
+  --surface: #111723;
+  --surface-2: #161e2d;        /* raised: floating inspectors, menus */
+  --surface-3: #1c2638;        /* hover / selected rows */
+  --border: #233047;
+  --border-strong: #34476a;
+  --text: #dbe4f3;
+  --text-2: #93a3bd;
+  --text-3: #66758f;
+
+  /* semantic colours: one meaning everywhere, always paired with a text label */
+  --accent: #3fb8ff;           /* focus, selection, active path, attention signal */
+  --accent-soft: rgba(63, 184, 255, .14);
+  --steer: #a78bfa;            /* steering / direction added */
+  --steer-soft: rgba(167, 139, 250, .16);
+  --modified: #ff6b5e;         /* values replaced or injected, LoRA-modified */
+  --modified-soft: rgba(255, 107, 94, .16);
+  --ablate: #f5a524;           /* removal / suppression / ablation */
+  --ablate-soft: rgba(245, 165, 36, .16);
+  --ok: #3ccf91;               /* verified / done */
+  --ok-soft: rgba(60, 207, 145, .14);
+  --danger: #ff5470;           /* errors */
+
+  /* scene */
+  --stream: #1a2333;           /* residual stream bar */
+  --stream-edge: #2d3c57;
+  --block: #141c2b;
+  --block-edge: #3a4d70;
+  --block-top: #1b2538;
+
+  /* type */
+  --font: "Segoe UI Variable", "Segoe UI", Inter, system-ui, sans-serif;
+  --mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  --fs-xs: 11px; --fs-s: 12px; --fs-m: 13px; --fs-l: 15px; --fs-xl: 18px;
+
+  /* shape + space */
+  --r-s: 4px; --r-m: 6px; --r-l: 10px;
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px;
+  --rail-w: 264px; --rail-collapsed: 44px; --top-h: 48px;
+  --shadow: 0 8px 28px rgba(0, 0, 0, .45);
+  --focus: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
+  --t-fast: 120ms; --t-med: 220ms;
+}
+@media (prefers-reduced-motion: reduce) { :root { --t-fast: 0ms; --t-med: 0ms; } }
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: var(--fs-m)/1.4 var(--font); }
+body { overflow: hidden; }
+.num, code, .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+:focus-visible { outline: none; box-shadow: var(--focus); border-radius: var(--r-s); }
+button { font: inherit; color: var(--text); background: var(--surface-3); border: 1px solid var(--border); border-radius: var(--r-m);
+  padding: 4px 10px; cursor: pointer; transition: background var(--t-fast), border-color var(--t-fast); }
+button:hover { border-color: var(--border-strong); }
+button:active { transform: translateY(1px); }
+button:disabled { opacity: .45; cursor: not-allowed; }
+button.primary { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+button.icon { padding: 4px 7px; line-height: 1; }
+input, select, textarea { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border);
+  border-radius: var(--r-s); padding: 4px 6px; }
+input[type=number] { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.muted { color: var(--text-2); } .faint { color: var(--text-3); }
+.tag { display: inline-block; font-size: var(--fs-xs); padding: 0 6px; border-radius: 999px; border: 1px solid var(--border);
+  color: var(--text-2); white-space: nowrap; }
+.tag.steer { color: var(--steer); border-color: var(--steer); background: var(--steer-soft); }
+.tag.modified { color: var(--modified); border-color: var(--modified); background: var(--modified-soft); }
+.tag.ablate { color: var(--ablate); border-color: var(--ablate); background: var(--ablate-soft); }
+.tag.ok { color: var(--ok); border-color: var(--ok); background: var(--ok-soft); }
+.tag.accent { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+.err { color: var(--danger); }
+.scroll { overflow: auto; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }

@@ -1,0 +1,385 @@
+// Rendering helpers for the inspector: markdown, tool-result rendering (text/tables/Plotly), schema-driven tool forms.
+// Ported from the classic UI (md, field, collect, render, datalist choices) and restyled to tokens.css.
+import {api, runTool} from './api.js';
+import {store, poll} from './store.js';
+import {esc, toast, confirmDialog} from './ui.js';
+
+/** Tiny markdown -> html (headings, bold, italics, code, fenced code, lists, tables, paragraphs). */
+export function md(src) {
+  const inline = t => esc(t).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+                            .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>');
+  const lines = String(src || '').split('\n'); let out = '', i = 0;
+  const isItem = l => /^\s*([-*]|\d+\.)\s+/.test(l);
+  while (i < lines.length) {
+    const l = lines[i];
+    if (l.startsWith('```')) {
+      const buf = []; i++;
+      while (i < lines.length && !lines[i].startsWith('```')) buf.push(lines[i++]);
+      i++; out += `<pre><code>${esc(buf.join('\n'))}</code></pre>`; continue;
+    }
+    const h = l.match(/^(#{1,4})\s+(.*)/);
+    if (h) { const n = Math.min(5, h[1].length + 2); out += `<h${n}>${inline(h[2])}</h${n}>`; i++; continue; }
+    if (/^\s*\|/.test(l)) {
+      let rows = []; while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(lines[i++]);
+      rows = rows.filter(r => !/^\s*\|[\s:|-]+\|\s*$/.test(r)).map(r => r.trim().replace(/^\||\|$/g, '').split('|'));
+      out += '<div class="rx-scroll"><table class="rx">' + rows.map((r, k) => '<tr>' + r.map(c => k ? `<td>${inline(c.trim())}</td>` : `<th>${inline(c.trim())}</th>`).join('') + '</tr>').join('') + '</table></div>';
+      continue;
+    }
+    if (isItem(l)) {
+      const ol = /^\s*\d+\./.test(l), items = [];
+      while (i < lines.length && isItem(lines[i])) items.push(lines[i++].replace(/^\s*([-*]|\d+\.)\s+/, ''));
+      out += (ol ? '<ol>' : '<ul>') + items.map(x => `<li>${inline(x)}</li>`).join('') + (ol ? '</ol>' : '</ul>'); continue;
+    }
+    if (!l.trim()) { i++; continue; }
+    const buf = [];
+    while (i < lines.length && lines[i].trim() && !/^(#|```|\s*\|)/.test(lines[i]) && !isItem(lines[i])) buf.push(lines[i++]);
+    if (!buf.length) buf.push(lines[i++]);
+    out += `<p>${inline(buf.join(' '))}</p>`;
+  }
+  return `<div class="md">${out}</div>`;
+}
+
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+/** Dark layout for a tool's plot: transparent paper, token text colour; the tool's own titles/axes are kept. */
+export function darkLayout(layout = {}) {
+  const grid = css('--border'), line = css('--border-strong');
+  const axis = (a = {}) => ({gridcolor: grid, zerolinecolor: line, linecolor: line, ...a});
+  const out = {...layout, paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
+    font: {color: css('--text'), family: css('--font'), size: 12, ...layout.font},
+    xaxis: axis(layout.xaxis), yaxis: axis(layout.yaxis)};
+  for (const k of Object.keys(layout)) if (/^[xy]axis\d+$/.test(k)) out[k] = axis(layout[k]);
+  if (layout.scene) {
+    const sc = layout.scene;
+    out.scene = {...sc, bgcolor: 'rgba(0,0,0,0)', xaxis: axis(sc.xaxis), yaxis: axis(sc.yaxis), zaxis: axis(sc.zaxis)};
+  }
+  return out;
+}
+
+const cell = c => typeof c === 'number' ? +c.toFixed(4) : c;
+const tableHtml = t => `<div class="rx-scroll"><table class="rx"><tr>${t.columns.map(c => `<th>${esc(c)}</th>`).join('')}</tr>` +
+  t.rows.map(row => `<tr>${row.map(c => `<td>${esc(cell(c))}</td>`).join('')}</tr>`).join('') + '</table></div>';
+
+
+const COLORWAY = ['#4ea1ff', '#ffb347', '#5fd38d', '#e86a92', '#b08cff', '#4dd0e1', '#f2d45c', '#ff7b5c'];
+
+/** Per-plot toolbar: expand to a full-screen overlay, and overlay the same plot from another run of the same tool (traces named "#id", dashed). */
+function plotTools(div, idx, r) {
+  const bar = document.createElement('div'); bar.className = 'rx-ptools';
+  bar.innerHTML = '<button type="button" class="px" title="Expand this plot to fill the window (Esc to close)">⤢ expand</button><select class="po" title="Draw the same plot from another run of this tool on top"><option value="">overlay run…</option></select><button type="button" class="pc" hidden title="Remove the overlaid runs">clear overlay</button>';
+  div.before(bar); div.dataset.h = div.style.height;
+  const mine = (store.state.runs || []).find(x => x.id === r.run_id), tool = r.tool || mine?.tool, sel = bar.querySelector('.po');
+  (store.state.runs || []).filter(x => tool && x.tool === tool && x.id !== r.run_id && x.status === 'done').slice(0, 30)
+    .forEach(x => sel.append(new Option(`#${x.id} ${String(x.summary || '').slice(0, 40)}`, x.id)));
+  if (sel.options.length < 2) sel.hidden = true;
+  const base = div.data?.length || 0; let added = 0;
+  sel.onchange = async () => {
+    const id = sel.value; if (!id) return; sel.value = '';
+    try {
+      const d = await api(`/api/runs/${id}`), pl = d.result?.plots?.[idx];
+      if (!pl) return toast(`run #${id} has no plot ${idx + 1}`, 'err');
+      const tr = pl.data.map(t => ({...t, name: `#${id} ${t.name || ''}`.trim(), line: {...(t.line || {}), dash: 'dot'}, showlegend: true, opacity: 0.6, xaxis: undefined, yaxis: undefined, scene: undefined, coloraxis: undefined}))
+        .filter(t => !['heatmap', 'surface', 'image'].includes(t.type));
+      if (!tr.length) return toast('that plot type cannot be overlaid', 'err');
+      await Plotly.addTraces(div, tr); added += tr.length; bar.querySelector('.pc').hidden = false;
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  bar.querySelector('.pc').onclick = async () => { if (added) await Plotly.deleteTraces(div, [...Array(added).keys()].map(i => base + i)); added = 0; bar.querySelector('.pc').hidden = true; };
+  bar.querySelector('.px').onclick = () => {
+    const on = div.classList.toggle('rx-full'); document.body.classList.toggle('rx-fullbody', on);
+    const esc_ = e => { if (e.key === 'Escape' && div.classList.contains('rx-full')) { div.classList.remove('rx-full'); document.body.classList.remove('rx-fullbody'); document.removeEventListener('keydown', esc_); Plotly.Plots.resize(div); } };
+    if (on) document.addEventListener('keydown', esc_);
+    div.style.height = on ? '' : (div.dataset.h || ''); setTimeout(() => Plotly.Plots.resize(div), 50);
+  };
+}
+
+/** Render a tool result ({text, table, table2, tables[], plots[], data, artifacts[], run_id, error, trace}) into el. */
+export function renderResult(r, el) {
+  let h = '';
+  if (r.run_id) h += `<p class="faint rx-meta">run #${esc(r.run_id)}${r.status ? ` · ${esc(r.status)}` : ''}</p>`;
+  if (r.error) h += `<p class="err">${esc(r.error)}</p>` + (r.trace ? `<details><summary>trace</summary><pre>${esc(r.trace)}</pre></details>` : '');
+  if (r.text) h += `<pre class="rx-text">${esc(r.text)}</pre>`;
+  [r.table, r.table2, ...(r.tables || [])].filter(t => t?.columns).forEach(t => { h += tableHtml(t); });
+  const plots = r.plots || [];
+  if (plots.length && typeof Plotly === 'undefined') h += '<p class="err">Plotly failed to load (/static/plotly.min.js): plots skipped.</p>';
+  else plots.forEach(() => { h += '<div class="rx-plot"></div>'; });
+  if (r.artifacts?.length) h += '<p class="rx-arts">Saved artifacts: ' + r.artifacts.map(a => `<button class="link" data-art="${esc(a)}">#${esc(a)}</button>`).join(' ') + '</p>';
+  if (r.data !== undefined) h += `<details><summary>data</summary><pre>${esc(JSON.stringify(r.data, null, 1))}</pre></details>`;
+  el.innerHTML = h;
+  el.querySelectorAll('[data-art]').forEach(b => { b.onclick = () => store.select(`art:${b.dataset.art}`); });
+  if (typeof Plotly !== 'undefined') {
+    el.querySelectorAll('.rx-plot').forEach((div, i) => {
+      // a plot that asks for a fixed height gets a box that tall, otherwise it spills over the plot below it
+      const h = plots[i].layout?.height; if (h) div.style.height = `${h}px`;
+      const lay = darkLayout(plots[i].layout); if (!lay.colorway) lay.colorway = COLORWAY;
+      Plotly.newPlot(div, plots[i].data, lay, {responsive: true, displaylogo: false});
+      plotTools(div, i, r);
+    });
+  }
+}
+
+// ---- schema-driven tool forms ----
+let formSeq = 0;
+
+function field(name, p, dlId) {
+  const help = p.description ? `<span class="tf-help">${esc(p.description)}</span>` : '';
+  const def = p.default ?? '';
+  const enumVals = p.enum || p.anyOf?.find(a => a.enum)?.enum;
+  const list = p.choices ? ` list="${dlId}"` : '';
+  let input;
+  if (p.type === 'boolean') {
+    return `<div class="tf-row tf-bool" data-tour="field:${esc(name)}"><label><input type="checkbox" name="${esc(name)}" ${def ? 'checked' : ''}> <span class="tf-name">${esc(name)}</span></label>${help}</div>`;
+  }
+  if (enumVals) input = `<select name="${esc(name)}">${enumVals.map(v => `<option ${v === def ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
+  else if (p.multiline) input = `<textarea name="${esc(name)}" rows="3">${esc(def)}</textarea>`;
+  else if (p.type === 'integer' || p.type === 'number') input = `<input type="number" step="any" name="${esc(name)}" value="${esc(def)}"${list}>`;
+  else input = `<input type="text" name="${esc(name)}" value="${esc(def)}"${list}>`;
+  if (p.choices) input += `<datalist id="${dlId}" data-kind="${esc(p.choices)}" data-for="${esc(name)}"></datalist>`;
+  if (p.upload) input += `<span class="tf-upload-row"><button type="button" class="tf-upload" data-for="${esc(name)}">Upload file…</button><input type="file" class="tf-file" hidden><span class="tf-upmsg faint"></span></span>`;
+  if (p.curve_editor) input += `<div class="tf-curve" data-for="${esc(name)}"></div>`;
+  const oh = p.option_help ? `<span class="tf-opthelp" data-for="${esc(name)}"></span>` : '';
+  return `<div class="tf-row" data-tour="field:${esc(name)}"><label><span class="tf-name">${esc(name)}</span>${help}${input}</label>${oh}</div>`;
+}
+
+function setValue(el, v) {
+  if (el.type === 'checkbox') el.checked = !!v;
+  else el.value = v !== null && typeof v === 'object' ? JSON.stringify(v) : v;
+}
+
+/** Build a form element for a tool schema ({name, schema.properties}). prefill = {field: value}; unknown keys are skipped.
+ *  form.ready resolves once the datalist choices are loaded (and the first choice pre-filled where the field has no value). */
+export function toolForm(tool, prefill = {}) {
+  const props = tool.schema?.properties || {}, n = ++formSeq;
+  const f = document.createElement('form');
+  f.className = 'tf'; f.noValidate = true;
+  f.innerHTML = Object.entries(props).map(([k, p]) => field(k, p, `dl${n}_${k}`)).join('') || '<p class="muted">This tool has no inputs.</p>';
+  for (const [k, v] of Object.entries(prefill || {})) { const el = f.elements.namedItem(k); if (el && 'value' in el) setValue(el, v); }
+  wireShowIf(f, props);
+  wireUpload(f);
+  wireCurve(f);
+  if (tool.name === 'stack_add') wireCoefScale(f, prefill || {});
+  f.ready = Promise.all([...f.querySelectorAll('datalist')].map(async dl => {
+    const opts = await api('/api/choices/' + dl.dataset.kind).catch(() => []);
+    dl.innerHTML = opts.map(o => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');
+    const k = dl.dataset.for, inp = f.elements.namedItem(k);
+    const ids = new Set(opts.map(o => String(o.value)));
+    // first choice when empty, or when the default is not a real artifact id (e.g. 0); never over an explicit prefill
+    if (inp && !(k in (prefill || {})) && opts.length && (!inp.value || (dl.dataset.kind.startsWith('artifacts:') && !ids.has(inp.value)))) inp.value = opts[0].value;
+  }));
+  return f;
+}
+
+// Draggable per-layer curve next to a field flagged curve_editor: one point per layer in the `layers` field, drag to paint the values,
+// they are written back into the field as "v1,v2,..." (typing in either field redraws it).
+function wireCurve(f) {
+  f.querySelectorAll('.tf-curve').forEach(box => {
+    const inp = f.elements.namedItem(box.dataset.for), lay = f.elements.namedItem('layers');
+    if (!inp || !lay) return;
+    const W = 460, H = 170, ml = 36, mr = 10, mt = 10, mb = 24, NS = 'http://www.w3.org/2000/svg';
+    const nLay = () => store.state.model?.n_layers || 0;
+    const layers = () => {
+      const t = lay.value.trim().toLowerCase(), n = nLay(), out = [];
+      if (!t || t === 'all') return [...Array(n).keys()];
+      for (const part of t.split(',')) {
+        const m = part.trim().match(/^(\d+)\s*-\s*(\d+)$/);
+        if (m) for (let i = +m[1]; i <= +m[2]; i++) out.push(i); else if (/^-?\d+$/.test(part.trim())) { const v = +part; out.push(v < 0 ? v + n : v); }
+      }
+      return [...new Set(out)].sort((a, b) => a - b);
+    };
+    const vals = L => {
+      const v = inp.value.split(',').map(x => parseFloat(x)).filter(x => !isNaN(x));
+      return L.map((_, i) => v.length === 0 ? 0 : v.length === 1 ? v[0] : (v[i] ?? v[v.length - 1]));
+    };
+    let ymax = 1;
+    box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" class="tf-curve-svg" role="img" aria-label="per-layer curve; drag to edit"></svg>
+      <div class="tf-curve-btns"><span class="faint">drag the curve · </span><button type="button" data-p="flat">flat</button><button type="button" data-p="ramp">ramp</button><button type="button" data-p="bell">bell</button><button type="button" data-p="zero">zero</button></div>`;
+    const svg = box.querySelector('svg');
+    let L = [], V = [];
+    const X = i => ml + (L.length < 2 ? (W - ml - mr) / 2 : i * (W - ml - mr) / (L.length - 1));
+    const Y = v => mt + (H - mt - mb) * (1 - (v + ymax) / (2 * ymax));
+    const write = () => { inp.value = V.map(v => +v.toFixed(3)).join(','); inp.dispatchEvent(new Event('input', {bubbles: true})); };
+    function draw() {
+      L = layers(); V = vals(L);
+      ymax = Math.max(1, ...V.map(Math.abs)) * 1.25;
+      const g = (t, a) => { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, a[k]); return e; };
+      svg.replaceChildren();
+      const st = css('--border-strong') || '#555', tx = css('--text') || '#ddd', ac = css('--accent') || '#4ea1ff';
+      svg.append(g('line', {x1: ml, x2: W - mr, y1: Y(0), y2: Y(0), stroke: st, 'stroke-dasharray': '3 3'}));
+      for (const v of [-ymax, 0, ymax]) { const t = g('text', {x: ml - 4, y: Y(v) + 3, 'text-anchor': 'end', fill: tx, 'font-size': 9}); t.textContent = (+v.toFixed(2)); svg.append(t); }
+      L.forEach((l, i) => { if (L.length <= 14 || i % Math.ceil(L.length / 12) === 0) { const t = g('text', {x: X(i), y: H - 8, 'text-anchor': 'middle', fill: tx, 'font-size': 9}); t.textContent = l; svg.append(t); } });
+      svg.append(g('polyline', {points: V.map((v, i) => `${X(i)},${Y(v)}`).join(' '), fill: 'none', stroke: ac, 'stroke-width': 2}));
+      V.forEach((v, i) => svg.append(g('circle', {cx: X(i), cy: Y(v), r: 4, fill: ac})));
+    }
+    const at = e => {                                  // pointer -> (nearest layer index, value)
+      const r = svg.getBoundingClientRect(), x = (e.clientX - r.left) * W / r.width, y = (e.clientY - r.top) * H / r.height;
+      const i = Math.max(0, Math.min(L.length - 1, Math.round((x - ml) / ((W - ml - mr) / Math.max(L.length - 1, 1)))));
+      const v = Math.max(-ymax, Math.min(ymax, ymax * (1 - 2 * (y - mt) / (H - mt - mb))));
+      return [i, v];
+    };
+    let down = false, last = -1;
+    svg.onpointerdown = e => { down = true; last = -1; svg.setPointerCapture(e.pointerId); svg.onpointermove(e); };
+    svg.onpointermove = e => {
+      if (!down || !L.length) return;
+      const [i, v] = at(e);
+      if (last >= 0 && last !== i) { const a = Math.min(i, last), b = Math.max(i, last); for (let k = a; k <= b; k++) V[k] = V[last] + (v - V[last]) * (k - last) / (i - last); }
+      V[i] = v; last = i; write(); drawKeep();
+    };
+    svg.onpointerup = svg.onpointercancel = () => { down = false; };
+    const drawKeep = () => { const vv = V.slice(); draw(); V = vv; };   // redraw from the dragged values without re-parsing a rounded field
+    box.querySelectorAll('[data-p]').forEach(b => b.onclick = () => {
+      L = layers(); const n = L.length;
+      V = L.map((_, i) => ({flat: 1, ramp: n < 2 ? 1 : i / (n - 1), bell: Math.exp(-Math.pow((i - (n - 1) / 2) / Math.max(n / 4, 1), 2)), zero: 0})[b.dataset.p]) .map(x => x * (Math.max(1, ...vals(L).map(Math.abs))));
+      write(); draw();
+    });
+    // ---- level 2: double-click a layer's point to open that layer's heads (one factor per head, drag the bars, then add to the Stack)
+    const hbox = document.createElement('div'); hbox.className = 'tf-heads'; hbox.hidden = true; box.append(hbox);
+    svg.addEventListener('dblclick', e => { if (L.length) openHeads(L[at(e)[0]]); });
+    function openHeads(layer) {
+      const nh = store.state.structure?.model?.n_heads || 16, F = Array(nh).fill(1), HW = 460, HH = 120, mx = 2;
+      hbox.hidden = false;
+      hbox.innerHTML = `<div><b>L${layer} heads</b> <span class="faint">drag each bar: 1 = unchanged, 0 = head off, 2 = doubled</span> <button type="button" class="hz">all 1</button> <button type="button" class="hadd">Add to Stack</button> <button type="button" class="hx">close</button></div><svg viewBox="0 0 ${HW} ${HH}" class="tf-curve-svg"></svg>`;
+      const hs = hbox.querySelector('svg'), bw = (HW - 20) / nh, Yh = v => 8 + (HH - 28) * (1 - v / mx);
+      const paint = () => {
+        hs.replaceChildren();
+        F.forEach((v, h) => {
+          const r = document.createElementNS(NS, 'rect'); r.setAttribute('x', 10 + h * bw + 2); r.setAttribute('width', bw - 4); r.setAttribute('y', Yh(Math.max(v, 0))); r.setAttribute('height', Math.max(1, Yh(0) - Yh(Math.max(v, 0))));
+          r.setAttribute('fill', Math.abs(v - 1) < 1e-6 ? (css('--border-strong') || '#667') : (css('--accent') || '#4ea1ff')); hs.append(r);
+          const t = document.createElementNS(NS, 'text'); t.setAttribute('x', 10 + h * bw + bw / 2); t.setAttribute('y', HH - 8); t.setAttribute('text-anchor', 'middle'); t.setAttribute('font-size', 8); t.setAttribute('fill', css('--text') || '#ddd'); t.textContent = h; hs.append(t);
+        });
+        const one = document.createElementNS(NS, 'line'); one.setAttribute('x1', 10); one.setAttribute('x2', HW - 10); one.setAttribute('y1', Yh(1)); one.setAttribute('y2', Yh(1)); one.setAttribute('stroke', css('--text-3') || '#888'); one.setAttribute('stroke-dasharray', '3 3'); hs.append(one);
+      };
+      const setAt = e => { const r = hs.getBoundingClientRect(), x = (e.clientX - r.left) * HW / r.width, y = (e.clientY - r.top) * HH / r.height, h = Math.floor((x - 10) / bw); if (h < 0 || h >= nh) return; F[h] = +Math.max(0, Math.min(mx, mx * (1 - (y - 8) / (HH - 28)))).toFixed(2); if (Math.abs(F[h] - 1) < 0.05) F[h] = 1; paint(); };
+      let dn = false; hs.onpointerdown = e => { dn = true; hs.setPointerCapture(e.pointerId); setAt(e); }; hs.onpointermove = e => { if (dn) setAt(e); }; hs.onpointerup = hs.onpointercancel = () => { dn = false; };
+      hbox.querySelector('.hz').onclick = () => { F.fill(1); paint(); };
+      hbox.querySelector('.hx').onclick = () => { hbox.hidden = true; };
+      hbox.querySelector('.hadd').onclick = async () => {
+        if (F.every(v => v === 1)) return toast('every head is still 1, nothing to add', 'err');
+        const ok = await confirmDialog('Confirm head changes', `Add head scales for L${layer} (${F.map((v, h) => v === 1 ? null : `H${h}×${v}`).filter(Boolean).join(', ')}) to the Stack?`, 'Add to stack', false);
+        if (!ok) return;
+        try { await runTool('stack_head_curve', {layer, factors: F.join(',')}); toast(`added head scales for L${layer}`); poll(); } catch (er) { toast(er.message, 'err'); }
+      };
+      paint();
+    }
+    lay.addEventListener('input', draw); inp.addEventListener('change', draw);
+    inp.addEventListener('input', e => { if (!e.isTrusted) return; draw(); });   // typing redraws; our own writes do not loop
+    if (store.on) store.on('model', draw);
+    draw();
+  });
+}
+
+// 'Upload file…' button next to a field flagged upload: send the picked file to /api/upload, then put its stored name in the field.
+function wireUpload(f) {
+  f.querySelectorAll('.tf-upload').forEach(btn => {
+    const row = btn.parentElement, inp = row.querySelector('.tf-file'), msg = row.querySelector('.tf-upmsg');
+    btn.onclick = () => inp.click();
+    inp.onchange = async () => {
+      const file = inp.files[0]; if (!file) return;
+      btn.disabled = true; msg.textContent = ` uploading ${file.name} (${(file.size / 1048576).toFixed(1)} MB)…`;
+      try {
+        const fd = new FormData(); fd.append('file', file);
+        const r = await api('/api/upload', {method: 'POST', body: fd});
+        const field = f.elements.namedItem(btn.dataset.for); field.value = r.file;
+        const nm = f.elements.namedItem('name');      // name the dataset after the file unless the user already typed one
+        if (nm && (!nm.value || nm.value === 'my_dataset')) nm.value = r.file.replace(/\.[^.]+$/, '');
+        const dl = f.querySelector(`datalist[data-for="${btn.dataset.for}"]`);
+        if (dl && ![...dl.options].some(o => o.value === r.file)) dl.insertAdjacentHTML('beforeend', `<option value="${esc(r.file)}"></option>`);
+        msg.textContent = ` uploaded: ${r.file}`;
+      } catch (e) { msg.textContent = ` upload failed: ${e.message}`; }
+      btn.disabled = false; inp.value = '';
+    };
+  });
+}
+
+// show_if (schema extra): a field is shown only while the named inputs match (list = any of; "x*" = prefix match).
+// Fields that do not apply fold into one greyed "not used" line that can be opened; option_help explains the chosen option.
+function wireShowIf(f, props) {
+  const cond = Object.entries(props).filter(([, p]) => p.show_if);
+  const helps = Object.entries(props).filter(([, p]) => p.option_help);
+  if (!cond.length && !helps.length) return;
+  const val = k => { const el = f.elements.namedItem(k); return el ? String(el.type === 'checkbox' ? el.checked : el.value) : ''; };
+  const ok = rule => Object.entries(rule).every(([k, want]) => [].concat(want).some(w => String(w).endsWith('*') ? val(k).startsWith(String(w).slice(0, -1)) : val(k) === String(w)));
+  let foot = null, open = false;
+  if (cond.length) {
+    foot = document.createElement('button'); foot.type = 'button'; foot.className = 'tf-unused';
+    foot.onclick = () => { open = !open; update(); };
+    f.append(foot);
+  }
+  const order = [...f.querySelectorAll(':scope > .tf-row')];     // original field order
+  let sig = null;
+  function update() {
+    const off = [], rule = Object.fromEntries(cond), on_ = [];
+    for (const r of order) {
+      const k = r.dataset.tour.slice(6), p = rule[k], on = !p || ok(p.show_if);
+      r.classList.toggle('tf-off', !on); r.hidden = !on && !open;
+      (on ? on_ : off).push(r);
+    }
+    if (foot) {
+      // only move rows when the used/unused split changed: re-inserting a row under the cursor makes the input lose focus mid-typing
+      const now = on_.map(r => r.dataset.tour).join('|');
+      if (now !== sig) { sig = now; on_.forEach(r => f.insertBefore(r, foot)); f.append(foot, ...off); }
+      const why = Object.keys(cond[0][1].show_if).map(k => `${k} = ${val(k)}`).join(', ');
+      foot.hidden = !off.length;
+      foot.textContent = open ? `▾ hide the ${off.length} field(s) not used for ${why}` : `▸ ${off.length} field(s) not used for ${why} (hidden)`;
+    }
+    for (const [k, p] of helps) { const h = f.querySelector(`.tf-opthelp[data-for="${CSS.escape(k)}"]`); if (h) h.textContent = p.option_help[val(k)] || ''; }
+  }
+  f.addEventListener('input', update); f.addEventListener('change', update);
+  f.showIfUpdate = update;                              // for code that sets values programmatically (tutorial, prefill)
+  update();
+}
+
+// Add intervention, kind add: a coef only means something relative to how big the activations are at that layer (a saved
+// vector is usually unit length). When a vector is picked, fill its layer and coef = 0.5 x the typical activation size there
+// (the steer sweep's "+0.5, units norm" row), and keep a live note "coef = k x typical size". Typed values are never overwritten.
+const normCache = {};
+async function typicalNorm(layer, site) {
+  const k = `${store.state.model?.source}|${site}|${layer}`;
+  if (!(k in normCache)) normCache[k] = api(`/api/resid_norm?layer=${layer}&site=${encodeURIComponent(site)}`).then(r => r.norm).catch(() => null);
+  return normCache[k];
+}
+function wireCoefScale(f, prefill) {
+  const el = k => f.elements.namedItem(k);
+  const coef = el('coef'), layers = el('layers'), site = el('site'), dir = el('direction'), kind = el('kind');
+  if (!coef || !layers || !dir) return;
+  let coefTyped = 'coef' in prefill, layersTyped = 'layers' in prefill, lastDir = null, seq = 0;
+  const note = document.createElement('span'); note.className = 'tf-opthelp tf-coefnote';
+  coef.closest('label').after(note);
+  coef.addEventListener('input', e => { if (e.isTrusted) coefTyped = true; });
+  layers.addEventListener('input', e => { if (e.isTrusted) layersTyped = true; });
+  const firstLayer = () => { const m = String(layers.value).match(/-?\d+/); if (!m) return null; const n = store.state.model?.n_layers || 0, v = +m[0]; return v < 0 && n ? n + v : v; };
+  async function update() {
+    const my = ++seq;
+    if (kind && kind.value !== 'add') { note.textContent = ''; return; }
+    const vm = String(dir.value).match(/^vector:(\d+)$/);
+    if (vm && dir.value !== lastDir) {                       // a new vector was picked: take its layer, then re-suggest the coef
+      const meta = (store.state.artifacts?.vector || []).find(a => a.id === +vm[1])?.meta || {};
+      if (!layersTyped && meta.layer != null) layers.value = String(meta.layer);
+    }
+    const L = firstLayer(), st = site?.value || 'resid_post';
+    if (L == null) { note.textContent = ''; return; }
+    const n = await typicalNorm(L, st); if (my !== seq) return;
+    if (!n) { note.textContent = ''; return; }
+    if (vm && dir.value !== lastDir && !coefTyped) { coef.value = (0.5 * n).toFixed(2); coef.dispatchEvent(new Event('input', {bubbles: true})); }
+    lastDir = dir.value;
+    const c = parseFloat(coef.value);
+    note.textContent = Number.isFinite(c)
+      ? `= ${(c / n).toFixed(2)} x the typical size of ${st} at L${L} (${n.toFixed(2)}). For a unit vector, ${(0.5 * n).toFixed(2)} matches the steer sweep's "+0.5" (units norm).`
+      : `typical size of ${st} at L${L}: ${n.toFixed(2)}`;
+  }
+  ['direction', 'coef', 'layers', 'site', 'kind'].forEach(k => { const x = el(k); if (x) { x.addEventListener('input', update); x.addEventListener('change', update); } });
+  f.ready?.then(update) ?? update();
+  setTimeout(update, 0);
+}
+
+/** Read a tool form back into typed inputs (blank numbers are left out so the server default applies). */
+export function collectForm(f, tool) {
+  const out = {};
+  for (const [k, p] of Object.entries(tool.schema?.properties || {})) {
+    const el = f.elements.namedItem(k); if (!el) continue;
+    if (p.type === 'boolean') out[k] = el.checked;
+    else if (p.type === 'integer') { const v = parseInt(el.value); if (el.value !== '' && !Number.isNaN(v)) out[k] = v; }
+    else if (p.type === 'number') { const v = parseFloat(el.value); if (el.value !== '' && !Number.isNaN(v)) out[k] = v; }
+    else out[k] = el.value;
+  }
+  return out;
+}

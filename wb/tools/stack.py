@@ -1,0 +1,268 @@
+"""Generic intervention-stack tool. Any edit, any layer(s), any site; it stacks
+with everything else. Viewing/removing/toggling is via /api/stack in the page."""
+from __future__ import annotations
+
+import re
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from ..core.clt import load_clt
+from ..core.gen import forward
+from ..core.hooks import Intervention
+from ..core.registry import tool
+from ..core.sae import load_artifact
+from ..core.session import SESSION
+from ..core.vectors import parse_numbers, resolve_direction
+
+Site = Literal["resid_post", "resid_pre", "attn_out", "mlp_out", "attn_heads", "mlp_neurons"]
+
+
+def parse_layers(s: str) -> list[int]:
+    """'20-33' | '3,10,12' | 'all' | '-1' (negative = from the end)."""
+    s = (s or "").strip().lower()
+    n = SESSION.n_layers
+    if s in ("", "all"):
+        return list(range(n))
+    out = []
+    for part in s.split(","):
+        part = part.strip()
+        if "-" in part[1:]:
+            a, b = part.split("-", 1) if not part.startswith("-") else part[1:].split("-", 1)
+            out += list(range(int(a), int(b) + 1))
+        else:
+            v = int(part)
+            out.append(v % n if v < 0 else v)
+    bad = [l for l in out if not 0 <= l < n]
+    if bad:
+        raise ValueError(f"layers {bad} out of range 0..{n - 1}")
+    return out
+
+
+def parse_positions(s: str):
+    s = (s or "all").strip().lower()
+    if s in ("all", "last", "prompt", "gen"):
+        return s
+    return [int(x) for x in s.replace(" ", "").split(",") if x]
+
+
+def parse_curve(s: str, n: int) -> list[float]:
+    """One number (used for every layer) or exactly n numbers."""
+    v = parse_numbers(s).tolist()
+    if len(v) == 1:
+        return v * n
+    if len(v) != n:
+        raise ValueError(f"curve has {len(v)} values for {n} layers")
+    return v
+
+
+class AddIn(BaseModel):
+    # show_if: the form shows a field only when these inputs match (list = any of; "x*" = prefix); the rest fold away
+    kind: Literal["add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "patch", "sae_clamp",
+                  "ablate_heads", "sae_edge", "clt_replace", "clt_clamp"] = Field("add", json_schema_extra={"option_help": {
+        "add": "adds coef x a direction to the activations. Fill: direction (+ coef).",
+        "set_proj": "sets the activations' projection on a direction to a target. Fill: direction + value.",
+        "ablate_dir": "removes the component along a direction. Fill: direction.",
+        "scale": "multiplies the activations (or chosen dims) by a factor. Fill: factor (+ dims).",
+        "zero": "zeroes the activations (or chosen dims). Fill: dims (blank = all).",
+        "set_dims": "sets chosen residual dims to fixed values. Fill: dims + dim_values.",
+        "patch": "copies activations from another (clean) prompt. Fill: patch_prompt.",
+        "sae_clamp": "clamps one SAE feature to a value. Fill: sae + feature + value; set layers + site to where that SAE was trained.",
+        "ablate_heads": "zeroes attention heads (site attn_heads). Fill: heads.",
+        "sae_edge": "adds weight x a source SAE feature into a target SAE feature. Fill: sae/feature (source), sae2/feature2 (target), weight. Layers come from the SAEs.",
+        "clt_replace": "replaces every MLP output in the CLT's range by its reconstruction. Fill: clt.",
+        "clt_clamp": "sets one CLT feature at the source layer. Fill: clt + feature + value, layers = source layer."}})
+    layers: str = Field("14", description="'14' | '20-27' | '3,10' | 'all'",
+                        json_schema_extra={"show_if": {"kind": ["add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "patch",
+                                                                "sae_clamp", "ablate_heads", "clt_clamp"]}})
+    site: Site = Field("resid_post", json_schema_extra={"show_if": {"kind": ["add", "set_proj", "ablate_dir", "scale", "zero", "set_dims",
+                                                                             "patch", "sae_clamp", "ablate_heads"]}})
+    positions: str = Field("all", description="all | last | prompt | gen | 3,4,-1")
+    direction: str = Field("random", description="vector:<id> | sae:<id>:<feature> (an SAE feature's decoder direction) | random[:seed] | dim:<i> | paste",
+                           json_schema_extra={"choices": "directions", "show_if": {"kind": ["add", "set_proj", "ablate_dir"]}})
+    pasted: str = Field("", description="numbers when direction = paste",
+                        json_schema_extra={"multiline": True, "show_if": {"kind": ["add", "set_proj", "ablate_dir"], "direction": ["paste"]}})
+    coef: str = Field("8", description="one value, or one per layer (a curve)", json_schema_extra={"show_if": {"kind": ["add"]}})
+    value: str = Field("0", description="target value (or one per layer)", json_schema_extra={"show_if": {"kind": ["set_proj", "sae_clamp", "clt_clamp"]}})
+    factor: float = Field(0.0, description="multiply by this", json_schema_extra={"show_if": {"kind": ["scale"]}})
+    dims: str = Field("", description="residual dims, e.g. 5,99 (blank = all)", json_schema_extra={"show_if": {"kind": ["scale", "zero", "set_dims"]}})
+    dim_values: str = Field("", description="values for dims", json_schema_extra={"show_if": {"kind": ["set_dims"]}})
+    patch_prompt: str = Field("", description="take activations from this prompt (clean run)", json_schema_extra={"show_if": {"kind": ["patch"]}})
+    sae: int = Field(0, description="SAE artifact id (sae_edge: the source SAE)",
+                     json_schema_extra={"choices": "artifacts:sae", "show_if": {"kind": ["sae_clamp", "sae_edge"]}})
+    feature: int = Field(0, description="feature index (sae_edge: source feature)", json_schema_extra={"show_if": {"kind": ["sae_clamp", "sae_edge", "clt_clamp"]}})
+    heads: str = Field("", description="head indices, e.g. 0,5,11 (site attn_heads)", json_schema_extra={"show_if": {"kind": ["ablate_heads"]}})
+    sae2: int = Field(0, description="target (dst) SAE id",
+                      json_schema_extra={"choices": "artifacts:sae", "show_if": {"kind": ["sae_edge"]}})
+    feature2: int = Field(0, description="target feature", json_schema_extra={"show_if": {"kind": ["sae_edge"]}})
+    weight: float = Field(1.0, description="dst feature += weight * src feature activation (negative cuts)", json_schema_extra={"show_if": {"kind": ["sae_edge"]}})
+    clt: int = Field(0, description="CLT artifact id. clt_replace: the MLP outputs of every layer in its "
+                                    "range := its reconstruction. clt_clamp: 'layers' = the source layer, 'feature' set to 'value' "
+                                    "(its writes to every later layer change by (value - z) * decoder)",
+                     json_schema_extra={"choices": "artifacts:clt", "show_if": {"kind": ["clt_replace", "clt_clamp"]}})
+    label: str = ""
+
+
+@tool("stack_add", "Stack", "Add intervention", "Push an edit onto the stack; every later run uses it until removed.", AddIn)
+def stack_add(inp: AddIn, ctx):
+    layers = parse_layers(inp.layers)
+    pos = parse_positions(inp.positions)
+    dims = [int(x) for x in parse_numbers(inp.dims).tolist()] if inp.dims.strip() else None
+    coefs = parse_curve(inp.coef, len(layers))
+    values = parse_curve(inp.value, len(layers))
+    if inp.kind == "sae_edge":
+        src, dst = load_artifact(inp.sae), load_artifact(inp.sae2)
+        (ls, ss), (ld, sd) = (src.cfg["layer"], src.cfg["site"]), (dst.cfg["layer"], dst.cfg["site"])
+        if (ld, sd) < (ls, ss) and ld < ls:
+            raise ValueError(f"target SAE (L{ld}) is before source SAE (L{ls})")
+        buf = {}
+        lab = inp.label or f"edge s{inp.sae}:{inp.feature}->s{inp.sae2}:{inp.feature2} x{inp.weight}"
+        tap = ctx.stack.add(Intervention("sae_tap", ls, ss, pos, {"sae": src, "feature": inp.feature, "buf": buf}, lab + " (tap)"))
+        edge = ctx.stack.add(Intervention("sae_edge", ld, sd, pos, {"sae": dst, "feature": inp.feature2, "buf": buf,
+                                                                   "weight": inp.weight}, lab))
+        return {"text": "added edge edit (tap + edge)", "data": [tap.describe(), edge.describe()]}
+    if inp.kind in ("clt_replace", "clt_clamp"):
+        clt = load_clt(inp.clt)
+        p = {"clt": clt}
+        if inp.kind == "clt_clamp":
+            src = layers[0]
+            clt._i(src)
+            p |= {"feature": inp.feature, "value": values[0], "source_layer": src}
+        iv = ctx.stack.add(Intervention(inp.kind, layers[0] if inp.kind == "clt_clamp" else clt.layers[0], "mlp_out", pos, p,
+                                        inp.label or (f"{inp.kind} clt{inp.clt}" + (f" L{layers[0]}:{inp.feature}" if p.get("feature") is not None else ""))))
+        return {"text": f"added {inp.kind} (CLT {inp.clt}, layers {clt.layers[0]}-{clt.layers[-1]})", "data": [iv.describe()]}
+    vec = resolve_direction(inp.direction, inp.pasted) if inp.kind in ("add", "set_proj", "ablate_dir") else None
+    added = []
+    for i, L in enumerate(layers):
+        p = {}
+        if inp.kind == "add":
+            p = {"vector": vec, "coef": coefs[i], "direction": inp.direction}
+        elif inp.kind == "set_proj":
+            p = {"vector": vec, "value": values[i], "direction": inp.direction}
+        elif inp.kind == "ablate_dir":
+            p = {"vector": vec, "direction": inp.direction}
+        elif inp.kind == "scale":
+            p = {"factor": inp.factor, "dims": dims}
+        elif inp.kind == "zero":
+            p = {"dims": dims}
+        elif inp.kind == "set_dims":
+            p = {"dims": dims, "values": parse_numbers(inp.dim_values).tolist()}
+        elif inp.kind == "patch":
+            _, cap, _ = forward(inp.patch_prompt, use_stack=False, capture=[(L, inp.site)])
+            p = {"source": cap[(L, inp.site)], "patch_prompt": inp.patch_prompt}
+        elif inp.kind == "sae_clamp":
+            p = {"sae": load_artifact(inp.sae), "feature": inp.feature, "value": values[i]}
+        elif inp.kind == "ablate_heads":
+            if inp.site != "attn_heads":
+                raise ValueError("ablate_heads needs site attn_heads")
+            p = {"heads": [int(x) for x in parse_numbers(inp.heads).tolist()], "mode": "zero"}
+        iv = ctx.stack.add(Intervention(inp.kind, L, inp.site, pos, p, inp.label or f"{inp.kind}@{L}"))
+        added.append(iv.describe())
+    return {"text": f"added {len(added)} intervention(s)", "data": added}
+
+
+class WeightEditIn(BaseModel):
+    param: str = Field(..., description="parameter name, e.g. model.layers.12.self_attn.q_proj.weight")
+    edits: str = Field(..., description='what to change: "row,col,delta; row,col,delta" (the weight at [row, col] changes BY delta)')
+    label: str = ""
+
+
+@tool("stack_weight_edit", "Stack", "Edit weights (as a stack item)",
+      "Change individual weights of one Linear layer. Stored as a stack item (a hook adds delta * input[col] to output[row]), so the model's "
+      "weights stay untouched and the edit can be toggled, saved, diffed and removed like any other stack item.", WeightEditIn)
+def stack_weight_edit(inp: WeightEditIn, ctx):
+    import re
+    if not inp.param.endswith(".weight"):
+        raise ValueError("param must end in .weight")
+    mod_path = inp.param[:-len(".weight")]
+    mod = SESSION.model.get_submodule(mod_path)
+    if not hasattr(mod, "in_features"):
+        raise ValueError(f"{mod_path} is not a Linear layer (weight edits are for Linear weights)")
+    edits = []
+    for part in inp.edits.replace("\n", ";").split(";"):
+        if not part.strip():
+            continue
+        r, c, d = [x.strip() for x in part.split(",")]
+        r, c, d = int(r), int(c), float(d)
+        if not (0 <= r < mod.out_features and 0 <= c < mod.in_features):
+            raise ValueError(f"[{r}, {c}] is outside {mod.out_features} x {mod.in_features}")
+        edits.append([r, c, d])
+    if not edits:
+        raise ValueError("no edits given")
+    m = re.search(r"\.layers?\.(\d+)\.|\.h\.(\d+)\.", inp.param)
+    L = int(next(g for g in m.groups() if g)) if m else 0
+    iv = ctx.stack.add(Intervention("weight_edit", L, "weights", "all", {"module": mod_path, "param": inp.param, "edits": edits},
+                                    inp.label or f"weights {mod_path.split('.', 3)[-1]} x{len(edits)}"))
+    return {"text": f"added a weight edit with {len(edits)} change(s) to {inp.param} (stored weights untouched)", "data": [iv.describe()]}
+
+
+class HeadCurveIn(BaseModel):
+    layer: int = Field(..., description="the layer whose attention heads to scale")
+    factors: str = Field(..., description="one factor per head, e.g. '1,1,0.5,0,...' (1 = unchanged, 0 = off, 2 = doubled). Heads left at 1 add nothing.")
+    positions: str = Field("all", description="all | last | prompt | gen | 3,4,-1")
+    label: str = ""
+
+
+@tool("stack_head_curve", "Stack", "Scale each attention head of one layer",
+      "The second level of the layer curve: one factor per head of one layer (scales that head's output before o_proj). Each head whose factor is not 1 "
+      "becomes one Stack item.", HeadCurveIn)
+def stack_head_curve(inp: HeadCurveIn, ctx):
+    hd, nh = SESSION.head_dim, SESSION.model.config.num_attention_heads
+    f = [float(x) for x in re.split(r"[,\s;]+", inp.factors.strip()) if x]
+    if len(f) != nh:
+        raise ValueError(f"need {nh} factors (one per head), got {len(f)}")
+    if not 0 <= inp.layer < SESSION.n_layers:
+        raise ValueError("layer out of range")
+    pos = parse_positions(inp.positions)
+    added = []
+    for h, v in enumerate(f):
+        if abs(v - 1.0) < 1e-9:
+            continue
+        iv = ctx.stack.add(Intervention("scale", inp.layer, "attn_heads", pos, {"factor": v, "dims": list(range(h * hd, (h + 1) * hd))},
+                                        inp.label or f"head L{inp.layer}.H{h} x{v:g}"))
+        added.append(iv.describe())
+    return {"text": f"added {len(added)} head scale(s) at L{inp.layer}", "data": added}
+
+
+class WeightMaskIn(BaseModel):
+    param: str = Field(..., description="parameter name, e.g. model.layers.23.mlp.down_proj.weight")
+    threshold: float = Field(..., description="absolute weight size |w| the mask is cut at")
+    invert: bool = Field(False, description="off: zero the weights with |w| < threshold (keep the big ones). on: zero the weights with |w| >= threshold (keep only the small ones)")
+    rows: str = Field("", description="optional row range 'a-b' (end exclusive); empty = all rows (e.g. one attention head of q_proj = its 128 rows)")
+    cols: str = Field("", description="optional column range 'a-b' (end exclusive); empty = all columns (one head of o_proj = its 128 columns)")
+    label: str = ""
+
+
+def _rng(txt, n):
+    if not txt.strip():
+        return 0, n
+    a, b = [int(x) for x in txt.replace(":", "-").split("-")]
+    if not 0 <= a < b <= n:
+        raise ValueError(f"range {txt} is outside 0-{n}")
+    return a, b
+
+
+@tool("stack_weight_mask", "Stack", "Prune weights by size (as a stack item)",
+      "Zero every weight of one Linear (or one block of it, e.g. one attention head) below a size threshold, or only keep the small ones. "
+      "Stored as a stack item (a hook subtracts the removed weights' contribution); the stored weights stay untouched.", WeightMaskIn)
+def stack_weight_mask(inp: WeightMaskIn, ctx):
+    import re
+    if not inp.param.endswith(".weight"):
+        raise ValueError("param must end in .weight")
+    mod_path = inp.param[:-len(".weight")]
+    mod = SESSION.model.get_submodule(mod_path)
+    if not hasattr(mod, "in_features"):
+        raise ValueError(f"{mod_path} is not a Linear layer")
+    r0, r1 = _rng(inp.rows, mod.out_features)
+    c0, c1 = _rng(inp.cols, mod.in_features)
+    a = mod.weight.detach()[r0:r1, c0:c1].float().abs()
+    z = (a >= inp.threshold) if inp.invert else (a < inp.threshold)
+    n, tot = int(z.sum()), int(a.numel())
+    m = re.search(r"\.layers?\.(\d+)\.|\.h\.(\d+)\.", inp.param)
+    L = int(next(g for g in m.groups() if g)) if m else 0
+    scope = "" if (r0, r1, c0, c1) == (0, mod.out_features, 0, mod.in_features) else f" [{r0}:{r1},{c0}:{c1}]"
+    iv = ctx.stack.add(Intervention("weight_mask", L, "weights", "all", {"module": mod_path, "param": inp.param, "threshold": inp.threshold, "invert": inp.invert,
+                                                                       "r0": r0, "r1": r1, "c0": c0, "c1": c1, "zeroed": n},
+                                    inp.label or f"prune {mod_path.split('.', 3)[-1]}{scope} |w|{'>=' if inp.invert else '<'}{inp.threshold:.3g}"))
+    return {"text": f"zeroes {n} of {tot} weights ({100 * n / max(tot, 1):.1f}%) in {inp.param}{scope} (stored weights untouched)", "data": [iv.describe()]}

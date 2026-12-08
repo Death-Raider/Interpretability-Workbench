@@ -1,0 +1,715 @@
+// Floating inspectors: one window per selected object (UI_SPEC "Inspector"). Talks to the rest of the UI only via store.js.
+import {addToQueue} from './queue.js';
+import {api, post, del, runTool, toggleEdit, removeEdit} from './api.js';
+import {store, parseId, editClass, loadArtifacts, poll} from './store.js';
+import {esc, toast, confirmDialog} from './ui.js';
+import {md, renderResult, toolForm, collectForm, darkLayout} from './render.js';
+import {mountMatrix, mountSphere} from './rotview.js';
+import {weightView} from './wview.js';
+import {buildTutorialPanel, buildLearnPanel, lessonButtons} from './tutorial.js';
+
+const MAX_WINDOWS = 3, WIDTH = 440, TENSOR_N = 16, TENSOR_BIG = 48;
+const CLASS_LABEL = {steer: 'steering', modified: 'values replaced', ablate: 'removal / suppression'};
+const wins = [];
+let root, focused = null, zTop = 1;
+
+const st = () => store.state;
+const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html !== undefined) e.innerHTML = html; return e; };
+const val = v => v !== null && typeof v === 'object' ? `<code>${esc(JSON.stringify(v))}</code>`
+  : typeof v === 'number' && !Number.isInteger(v) ? esc(+v.toPrecision(6)) : esc(v);
+const kv = rows => `<table class="insp-kv">${rows.filter(r => r[1] !== undefined && r[1] !== null).map(([k, v]) => `<tr><th>${esc(k)}</th><td>${v}</td></tr>`).join('')}</table>`;
+const shapeOf = s => `[${s.join(' × ')}]`;
+const only = (tool, inputs) => Object.fromEntries(Object.entries(inputs || {}).filter(([k]) => k in (st().tools[tool]?.schema?.properties || {})));
+
+// ---------------------------------------------------------------- windows
+
+function makeWin() {
+  const e = el('section', 'insp');
+  e.setAttribute('role', 'dialog'); e.tabIndex = -1;
+  e.innerHTML = `<header class="insp-head" tabindex="0"><span class="insp-title"></span><span class="insp-btns">
+    <button class="icon" data-a="pin" aria-pressed="false" aria-label="Pin inspector" title="Pin: keep this window open">pin</button>
+    <button class="icon" data-a="min" aria-pressed="false" aria-label="Minimise inspector" title="Minimise">–</button>
+    <button class="icon" data-a="big" aria-pressed="false" aria-label="Expand inspector" title="Expand for large plots">⤢</button>
+    <button class="icon" data-a="close" aria-label="Close inspector (Esc)" title="Close (Esc)">×</button></span></header><div class="insp-body scroll"></div>`;
+  const w = {el: e, head: e.firstElementChild, body: e.lastElementChild, title: e.querySelector('.insp-title'), key: null, pinned: false, token: 0, run: null, spec: {}, tensorReload: []};
+  e.addEventListener('pointerdown', () => focusWin(w), true);
+  e.addEventListener('focusin', () => focusWin(w));
+  e.addEventListener('click', ev => {
+    const a = ev.target.closest('[data-a]')?.dataset.a;
+    if (a === 'close') closeWin(w);
+    if (a === 'pin') { w.pinned = !w.pinned; ev.target.setAttribute('aria-pressed', w.pinned); e.classList.toggle('pinned', w.pinned); }
+    if (a === 'min') { const on = e.classList.toggle('min'); ev.target.setAttribute('aria-pressed', on); }
+    if (a === 'big') {
+      const on = e.classList.toggle('big'); ev.target.setAttribute('aria-pressed', on);
+      ev.target.setAttribute('aria-label', on ? 'Restore inspector size' : 'Expand inspector');
+      w.tensorReload.forEach(f => f());
+      requestAnimationFrame(() => e.querySelectorAll('.js-plotly-plot').forEach(p => Plotly.Plots.resize(p)));
+    }
+  });
+  dragSetup(w);
+  root.append(e); wins.push(w);
+  return w;
+}
+
+function dragSetup(w) {
+  const {head, el: e} = w;
+  const moveTo = (l, t) => {
+    e.style.left = Math.max(-WIDTH + 80, Math.min(innerWidth - 80, l)) + 'px';
+    e.style.top = Math.max(0, Math.min(innerHeight - 40, t)) + 'px';
+  };
+  head.addEventListener('pointerdown', ev => {
+    if (ev.target.closest('button') || e.classList.contains('big')) return;
+    const dx = ev.clientX - e.offsetLeft, dy = ev.clientY - e.offsetTop;
+    head.setPointerCapture(ev.pointerId);
+    const move = m => moveTo(m.clientX - dx, m.clientY - dy);
+    const up = () => { head.removeEventListener('pointermove', move); head.removeEventListener('pointerup', up); };
+    head.addEventListener('pointermove', move); head.addEventListener('pointerup', up);
+  });
+  head.addEventListener('keydown', ev => {          // keyboard move: arrows on the focused header
+    const d = {ArrowLeft: [-16, 0], ArrowRight: [16, 0], ArrowUp: [0, -16], ArrowDown: [0, 16]}[ev.key];
+    if (d && ev.target === head) { ev.preventDefault(); moveTo(e.offsetLeft + d[0], e.offsetTop + d[1]); }
+  });
+}
+
+function focusWin(w) {
+  if (focused === w) return;
+  focused = w; w.el.style.zIndex = ++zTop;
+  wins.forEach(x => x.el.classList.toggle('focused', x === w));
+}
+
+function closeWin(w) {
+  w.token++; w.el.remove();
+  wins.splice(wins.indexOf(w), 1);
+  if (focused === w) { focused = null; const next = wins.at(-1); if (next) { focusWin(next); next.el.focus(); } }
+}
+
+/** Place near the object (never covering it when avoidable), else dock at the right of the scene. */
+function place(w) {
+  const sc = document.getElementById('scene')?.getBoundingClientRect() ?? {left: 0, top: 0, right: innerWidth, bottom: innerHeight};
+  const area = {l: sc.left + 4, t: Math.max(sc.top, 0) + 4, r: sc.right - 4, b: Math.min(sc.bottom, innerHeight) - 4};
+  const est = Math.min(380, area.b - area.t), rect = store.anchorOf?.(w.key) ?? null;
+  const clampT = t => Math.max(area.t, Math.min(t, area.b - est));
+  let pos = null;
+  if (rect && !w.el.classList.contains('big')) {       // free space is the top-left / bottom-right corner: take the one farther from the object
+    const top = Math.max(area.t, sc.top + 60), m = 12;
+    const corners = [[area.l + m, top], [area.r - WIDTH - m, Math.max(top, area.b - est - m)]]
+      .map(([l, t]) => ({l, t, ok: l >= area.l && l + WIDTH <= area.r && t + est <= area.b &&
+        (l + WIDTH < rect.left || l > rect.right || t + est < rect.top || t > rect.bottom),
+        d: Math.hypot(l + WIDTH / 2 - (rect.left + rect.right) / 2, t + est / 2 - (rect.top + rect.bottom) / 2)}))
+      .filter(c => c.ok).sort((a, b) => b.d - a.d);
+    if (corners.length) pos = [corners[0].l, corners[0].t, true];
+  }
+  if (!pos && rect) {
+    const cands = [[rect.right + 14, clampT(rect.top - 8), rect.right + 14 + WIDTH <= area.r],
+                   [rect.left - 14 - WIDTH, clampT(rect.top - 8), rect.left - 14 - WIDTH >= area.l],
+                   [Math.max(area.l, Math.min(rect.left, area.r - WIDTH)), rect.bottom + 14, rect.bottom + 14 + est <= area.b],
+                   [Math.max(area.l, Math.min(rect.left, area.r - WIDTH)), rect.top - 14 - est, rect.top - 14 - est >= area.t]];
+    pos = cands.find(c => c[2]);
+  }
+  const [l, t] = pos ?? [area.r - WIDTH - 8, area.t + 8 + 28 * Math.max(0, wins.indexOf(w))];
+  const top = Math.max(area.t, t);
+  w.el.style.left = Math.max(area.l - 4, Math.min(l, innerWidth - WIDTH - 4)) + 'px';
+  w.el.style.top = top + 'px';
+  w.el.style.maxHeight = `${Math.max(220, innerHeight - top - 12)}px`;
+}
+
+/** Open (or reuse) the window for an object key. spec = {inputs, note} for tool forms. */
+function open(key, spec) {
+  let w = wins.find(x => x.key === key);
+  if (w) { if (spec) { w.spec = spec; build(w); } focusWin(w); return w; }
+  w = wins.find(x => !x.pinned);
+  if (!w) { if (wins.length >= MAX_WINDOWS) closeWin(wins[0]); w = makeWin(); }
+  w.key = key; w.spec = spec || {}; w.el.dataset.key = key;
+  w.el.classList.remove('min', 'big');
+  w.el.querySelectorAll('[data-a=min],[data-a=big]').forEach(b => b.setAttribute('aria-pressed', 'false'));
+  place(w); build(w); focusWin(w);
+  return w;
+}
+
+export function runFocused() {
+  const w = wins.includes(focused) ? focused : wins.at(-1);
+  if (!w) return toast('Open an inspector first: click an object in the scene or the library.');
+  if (!w.run) return toast('Pick an action in the focused inspector first.');
+  w.run();
+}
+
+// ---------------------------------------------------------------- content
+
+const setTitle = (w, text, tag = '') => { w.title.innerHTML = `${esc(text)} ${tag}`; w.el.setAttribute('aria-label', text); };
+const section = (w, title, cls = '') => { const s = el('section', `insp-sec ${cls}`, `<h4>${esc(title)}</h4>`); w.body.append(s); return s; };
+
+async function build(w) {
+  const t = ++w.token, key = w.key, p = parseId(key) || {};
+  w.run = null; w.refresh = null; w.tensorReload = []; w.body.replaceChildren();
+  const live = () => w.token === t;
+  try {
+    if (['mod', 'resid', 'embed', 'unembed', 'final_norm'].includes(p.kind)) buildModel(w, p);
+    else if (p.kind === 'iv') buildIv(w, p.id);
+    else if (p.kind === 'art') buildArt(w, p.id);
+    else if (p.kind === 'tool') buildTool(w, p.name);
+    else if (p.kind === 'model') buildModelInfo(w);
+    else if (p.kind === 'run') await buildRun(w, p.id, live);
+    else if (p.kind === 'diff') await buildDiff(w, key, live);
+    else if (p.kind === 'guide') { setTitle(w, 'Guide'); w.body.innerHTML = md(st().help.guide || 'No guide yet.'); }
+    else if (p.kind === 'tutorial') { setTitle(w, 'Tutorial: watch a lesson replay'); buildTutorialPanel(w.body); }
+    else if (p.kind === 'learning') buildLearning(w);
+    else if (p.kind === 'lesson') buildLesson(w, key.slice(7));
+    else if (p.kind === 'dataset') buildDataset(w, key.slice(8));
+    else { setTitle(w, key); w.body.innerHTML = '<p class="muted">Nothing to show for this object.</p>'; }
+  } catch (e) { if (live()) w.body.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+
+// ---- actions + tool forms
+
+function showJob(out, j) {
+  const pct = Math.round((j.progress || 0) * 100);
+  out.innerHTML = `<div class="insp-job"><div><b>${esc(j.status)}</b>${j.desc ? ` · ${esc(j.desc)}` : ''} · ${pct}%${j.eta ? ` · ETA ~${Math.round(j.eta)}s (estimate)` : ''}</div>
+    <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div style="width:${pct}%"></div></div>
+    <pre class="rx-text">${esc((j.log || []).slice(-6).join('\n'))}</pre></div>`;
+}
+
+/** Show a tool's form (+ help, note) inside pane and wire Run. Sets w.run so the transport button / Ctrl+Enter runs it. */
+function openAction(w, pane, {tool: name, inputs, note}) {
+  const tool = st().tools[name], mine = pane._run = (pane._run || 0) + 1;
+  pane.replaceChildren();
+  if (!tool) { pane.innerHTML = `<p class="err">Tool ${esc(name)} is not loaded on the server.</p>`; w.run = null; return; }
+  const form = toolForm(tool, only(name, inputs)), out = el('div', 'insp-out'), status = el('span', 'muted insp-status');
+  out.dataset.tour = 'result';
+  const run = el('button', 'primary', 'Run'); run.type = 'button'; run.dataset.tour = 'run';
+  const helpText = st().help.tools?.[name];
+  pane.append(el('div', 'insp-tool', `<b>${esc(tool.title)}</b> <span class="faint">${esc(tool.group)}</span>
+    <p class="muted">${esc(tool.desc)}${tool.long ? ' (runs as a background job)' : ''}</p>`));
+  if (note) pane.append(el('div', 'insp-note', esc(note)));
+  if (helpText) pane.append(el('details', 'insp-help', `<summary>What is this and how do I read the result?</summary>${md(helpText)}`));
+  const qb = el('button', '', 'Add to queue'); qb.type = 'button'; qb.title = 'Put this run in the queue instead of running it now (top bar: Queue)';
+  qb.onclick = async () => { await form.ready; addToQueue(name, collectForm(form, tool)); };
+  const bar = el('div', 'insp-runbar'); bar.append(run, qb, status);
+  pane.append(form, bar, out);
+
+  const go = async () => {
+    if (run.disabled) return;
+    run.disabled = true; status.textContent = 'running…'; out.replaceChildren();
+    await form.ready;
+    const alive = () => pane._run === mine;
+    try {
+      const res = await runTool(name, collectForm(form, tool), j => { if (alive()) { status.textContent = j.status; showJob(out, j); } });
+      if (!alive()) return;
+      status.textContent = `done${res.run_id ? ` · run #${res.run_id}` : ''}`;
+      renderResult(res, out);
+      if (res.artifacts?.length) loadArtifacts().catch(() => {});
+    } catch (e) {
+      if (!alive()) return;
+      status.textContent = 'failed';
+      renderResult({...(e.result || {}), error: e.message}, out);
+    } finally { run.disabled = false; poll(); }
+  };
+  run.onclick = go;
+  form.onsubmit = ev => { ev.preventDefault(); go(); };
+  w.run = go;
+}
+
+/** Actions section: one button per {tool, inputs, label, note}; picking one opens its form below. */
+function actions(w, list) {
+  const sec = section(w, 'Actions'), row = el('div', 'insp-actions'), pane = el('div', 'insp-pane');
+  const avail = list.filter(a => st().tools[a.tool]);
+  if (!avail.length) { sec.append(el('p', 'muted', 'No tools available for this object.')); return; }
+  for (const a of avail) {
+    const b = el('button', '', esc(a.label || st().tools[a.tool].title)); b.type = 'button'; b.setAttribute('aria-pressed', 'false');
+    b.onclick = () => { row.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); openAction(w, pane, a); pane.querySelector('input,select,textarea,button')?.focus?.(); };
+    row.append(b);
+  }
+  sec.append(row, pane);
+}
+
+function buildTool(w, name) {
+  const tool = st().tools[name];
+  setTitle(w, tool ? tool.title : `Tool ${name}`);
+  if (!tool) { w.body.innerHTML = `<p class="err">Tool ${esc(name)} is not loaded on the server.</p>`; return; }
+  openAction(w, w.body.appendChild(el('div', 'insp-pane')), {tool: name, ...w.spec});
+}
+
+function buildDataset(w, name) {
+  setTitle(w, `Dataset · ${name}`);
+  w.body.innerHTML = '<p class="muted">Preview rows of this dataset. Press Run to load them.</p>';
+  openAction(w, w.body.appendChild(el('div', 'insp-pane')), {tool: 'dataset_preview', inputs: {name}});
+}
+
+// ---- model objects: facts, tensor, actions
+
+function findModule(L, path) {
+  for (const m of st().structure?.layers?.[L]?.modules || []) {
+    if (m.name === path) return m;
+    const c = (m.children || []).find(x => x.name === path);
+    if (c) return {...c, children: []};
+  }
+  return null;
+}
+
+function tensorView(name, shape, w) {
+  const box = el('div', 'insp-tensor');
+  const size = () => w.el.classList.contains('big') ? TENSOR_BIG : TENSOR_N;
+  const rows = shape.length === 2 ? shape[0] : 1, cols = shape.length === 2 ? shape[1] : shape.reduce((a, b) => a * b, 1);
+  box.innerHTML = `<div class="insp-tctl"><label>row offset <input type="number" class="r0" min="0" max="${rows - 1}" step="${TENSOR_N}" value="0"></label>
+    <label>col offset <input type="number" class="c0" min="0" max="${cols - 1}" step="${TENSOR_N}" value="0"></label>
+    <button type="button" class="show">Show slice</button></div>
+    <div class="insp-hm-wrap"></div><div class="insp-readout muted" aria-live="polite">hover or focus a cell for its exact value</div>
+    <div class="insp-stats muted"></div><p class="insp-ro"><span class="tag">read-only</span> stored weights; LoRA/stack not merged. Weights cannot be edited here: change behaviour with stack edits or LoRAs.</p>`;
+  const wrap = box.querySelector('.insp-hm-wrap'), readout = box.querySelector('.insp-readout'), stats = box.querySelector('.insp-stats');
+  const num = c => Math.max(0, Math.min(+box.querySelector(c).value || 0, (c === '.r0' ? rows : cols) - 1));
+  let vals = [], cur = null;
+
+  const show = (r, c) => {
+    cur = [r, c];
+    wrap.querySelectorAll('.cur').forEach(x => x.classList.remove('cur'));
+    const d = wrap.querySelector(`[data-r="${r}"][data-c="${c}"]`); d?.classList.add('cur');
+    readout.textContent = `[row ${box.dataset.r0 * 1 + r}, col ${box.dataset.c0 * 1 + c}] = ${vals[r][c]}`;
+  };
+  async function load() {
+    wrap.innerHTML = '<span class="muted">loading…</span>';
+    try {
+      const q = new URLSearchParams({name, r0: num('.r0'), c0: num('.c0'), rows: size(), cols: size()});
+      const d = await api(`/api/model/tensor?${q}`);
+      vals = d.values; box.dataset.r0 = d.r0; box.dataset.c0 = d.c0;
+      const mx = Math.max(...vals.flat().map(Math.abs)) || 1, n = vals[0]?.length || 1;
+      const g = el('div', 'insp-hm'); g.style.gridTemplateColumns = `repeat(${n}, 1fr)`; g.tabIndex = 0;
+      g.setAttribute('role', 'img'); g.setAttribute('aria-label', `Heatmap of ${vals.length} by ${n} weights of ${name}; arrow keys move, value is read out below`);
+      vals.forEach((row, r) => row.forEach((v, c) => {
+        const a = Math.round(Math.abs(v) / mx * 100), cell = el('i');
+        cell.dataset.r = r; cell.dataset.c = c; cell.title = `[${d.r0 + r}, ${d.c0 + c}] = ${v}`;
+        cell.style.background = `color-mix(in srgb, var(${v >= 0 ? '--accent' : '--text'}) ${a}%, transparent)`;
+        g.append(cell);
+      }));
+      g.onmouseover = ev => { const i = ev.target.closest('i'); if (i) show(+i.dataset.r, +i.dataset.c); };
+      g.onkeydown = ev => {
+        const dd = {ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0]}[ev.key];
+        if (!dd) return; ev.preventDefault();
+        const [r, c] = cur || [0, 0];
+        show(Math.max(0, Math.min(vals.length - 1, r + dd[0])), Math.max(0, Math.min(n - 1, c + dd[1])));
+      };
+      g.onfocus = () => show(...(cur || [0, 0]));
+      wrap.replaceChildren(g, el('p', 'faint insp-legend', `cyan = positive, white = negative; shade = |value| / ${+mx.toPrecision(3)} (max of this slice)`));
+      cur = null; readout.textContent = 'hover or focus a cell for its exact value';
+      const s = d.stats;
+      stats.innerHTML = `whole tensor ${shapeOf(d.shape)} ${esc(d.dtype)}: mean ${s.mean.toPrecision(4)} · std ${s.std.toPrecision(4)} · min ${s.min.toPrecision(4)} · max ${s.max.toPrecision(4)} · norm ${s.norm.toPrecision(4)}`;
+      box.querySelector('.insp-ro').title = d.note; box.querySelector('.show').textContent = `Show ${vals.length}×${n} slice`;
+    } catch (e) { wrap.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  }
+  w.tensorReload.push(load);
+  box.querySelector('.show').onclick = load;
+  box.querySelectorAll('input').forEach(i => i.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); ev.stopPropagation(); load(); } }));
+  load();
+  return box;
+}
+
+const KIND_ACTIONS = L => ({
+  attn: [{tool: 'attention', inputs: {layer: L}}, {tool: 'head_ablation_scan', inputs: {layers: String(L)}},
+         {tool: 'stack_add', label: 'Stack: ablate heads', inputs: {kind: 'ablate_heads', layers: String(L), site: 'attn_heads'}}],
+  mlp: [{tool: 'neuron_attribution', inputs: {layers: String(L)}}, {tool: 'train_transcoder', inputs: {layer: L}},
+        {tool: 'stack_add', label: 'Stack: zero neurons', inputs: {kind: 'zero', layers: String(L), site: 'mlp_neurons'}}],
+});
+
+function buildModel(w, p) {
+  const s = st().structure, L = p.layer;
+  let m = null, title = '';
+  if (p.kind === 'resid') title = `L${L} · residual stream`;
+  else if (p.kind === 'mod') { m = findModule(L, p.path); title = `L${L} · ${p.path}${m ? ` · ${m.type}` : ''}`; }
+  else { m = s?.[p.kind]; title = m ? `${p.kind === 'final_norm' ? 'final norm' : p.kind} · ${m.type}` : p.kind; }
+  setTitle(w, title);
+  if (!s) { w.body.innerHTML = '<p class="muted">No model structure yet: load a model first.</p>'; return; }
+  const facts = section(w, 'Facts');
+  if (p.kind === 'resid') {
+    facts.insertAdjacentHTML('beforeend', kv([['layer', L], ['d_model', s.residual_stream.d_model], ['role', esc(s.residual_stream.note)]]) +
+      '<h5>Sites</h5>' + kv(Object.entries(s.sites).map(([k, v]) => [k, esc(v)])));
+    return actions(w, [{tool: 'logit_lens'}, {tool: 'layer_stats'}, {tool: 'make_direction', inputs: {layer: L}},
+      {tool: 'steer_sweep', inputs: {layers: String(L)}}, {tool: 'collect_activations', inputs: {layer: L}},
+      {tool: 'stack_add', label: 'Stack: add here', inputs: {layers: String(L), site: 'resid_post'}}]);
+  }
+  if (!m) { facts.insertAdjacentHTML('beforeend', `<p class="muted">Module ${esc(p.path)} not found in layer ${L} of the measured structure.</p>`); return; }
+  const full = p.kind === 'mod' ? `model.layers.${L}.${p.path}` : m.name;
+  const heads = m.kind === 'attn' ? [['heads', `${s.model.n_heads} (${s.model.n_kv_heads} KV), head_dim ${s.head_dim}`]] : [];
+  facts.insertAdjacentHTML('beforeend', kv([['module', `<code>${esc(full)}</code>`], ['type', esc(m.type)], ['kind', esc(m.kind)],
+    ['ran in forward pass', m.ran === undefined ? undefined : m.ran ? 'yes' : 'no'], ...heads,
+    ...Object.entries(m.params || {}).map(([k, v]) => [k, shapeOf(v)])]));
+  if (m.children?.length) {
+    const ch = el('div', 'insp-children');
+    for (const c of m.children) {
+      const b = el('button', 'link', `${esc(c.name.slice(c.name.lastIndexOf('.') + 1))} <span class="faint">${esc(Object.values(c.params || {}).map(shapeOf).join(' '))}</span>`);
+      b.type = 'button'; b.onclick = () => store.select(`mod:${L}:${c.name}`); ch.append(b);
+    }
+    section(w, 'Children').append(ch);
+  }
+  for (const [k, shape] of Object.entries(m.params || {})) section(w, `Tensor · ${k}`).append(weightView(`${full}.${k}`, shape, w));
+  if (p.kind !== 'mod') return;
+  actions(w, KIND_ACTIONS(L)[m.kind] || (m.kind === 'proj' || m.kind === 'norm'
+    ? [{tool: 'weight_direction', inputs: {}}, {tool: 'weight_compare', inputs: {layers: String(L)}}] : []));
+}
+
+function buildModelInfo(w) {
+  const m = st().model;
+  setTitle(w, m?.loaded ? `Model · ${m.source}` : 'Model');
+  const f = section(w, 'Facts');
+  f.insertAdjacentHTML('beforeend', m?.loaded
+    ? kv([['source', esc(m.source)], ['class', esc(m.class)], ['device', esc(m.device)], ['dtype', esc(m.dtype)], ['layers', m.n_layers], ['d_model', m.d_model],
+          ['heads', `${m.n_heads} (${m.n_kv_heads} KV)`], ['vocab', m.vocab], ['parameters', `${m.params_M} M`]])
+    : '<p class="muted">No model loaded. Use load_model below.</p>');
+  actions(w, [{tool: 'model_info'}, {tool: 'load_model'}, {tool: 'generate'}, {tool: 'safety_eval'}]);
+}
+
+// ---- stack edits
+
+const TXT = v => Array.isArray(v) ? v.join(',') : v === null || v === undefined ? '' : String(v);
+/** Editable fields per kind, mapped onto stack_add's schema. null = this kind cannot be re-created faithfully. */
+function draftFields(iv) {
+  const p = iv.params || {}, dir = p.direction, okDir = typeof dir === 'string' && dir && dir !== 'random' && dir !== 'paste';
+  const common = [['layers', String(iv.layer)], ['positions', TXT(iv.positions)], ['label', iv.label || '']];
+  const by = {
+    add: okDir && [['direction', dir], ['coef', TXT(p.coef)]],
+    set_proj: okDir && [['direction', dir], ['value', TXT(p.value)]],
+    ablate_dir: okDir && [['direction', dir]],
+    scale: [['factor', TXT(p.factor)], ['dims', TXT(p.dims)]],
+    zero: [['dims', TXT(p.dims)]],
+    set_dims: [['dims', TXT(p.dims)], ['dim_values', TXT(p.values)]],
+    ablate_heads: iv.site === 'attn_heads' && [['heads', TXT(p.heads)]],
+  }[iv.kind];
+  return by ? [...common, ...by] : null;
+}
+
+const summary = iv => ['direction', 'coef', 'value', 'factor', 'dims', 'heads', 'values', 'weight', 'feature']
+  .filter(k => iv.params?.[k] !== undefined && iv.params[k] !== null).map(k => `${k} ${TXT(iv.params[k])}`).join(', ');
+
+function ivIdentity(iv) {
+  const cls = editClass(iv), pos = TXT(iv.positions);
+  return `<p class="insp-ident"><span class="tag ${cls}">${esc(iv.kind)} · ${CLASS_LABEL[cls]}</span> ${esc(summary(iv)) || 'no value params'}
+    <br>where: <b>L${iv.layer} · ${esc(iv.site)} · positions ${esc(pos)}</b> · type: <b>in-place</b> ·
+    <span class="tag ${iv.enabled ? 'ok' : ''}">${iv.enabled ? 'applied' : 'off'}</span></p>`;
+}
+
+function buildIv(w, id) {
+  const iv0 = st().stack.find(i => i.id === id);
+  setTitle(w, `Edit #${id}${iv0 ? ` · ${iv0.label}` : ''}`);
+  const f = section(w, 'Facts'), ident = el('div'), form = el('div', 'insp-draft'), foot = el('div', 'insp-actions');
+  const tog = el('button', '', 'Disable'), rem = el('button', 'danger', 'Remove');
+  const apply = el('button', 'primary', 'Apply draft'), reset = el('button', '', 'Reset');
+  [tog, rem, apply, reset].forEach(b => { b.type = 'button'; });
+  foot.append(tog, rem);
+  f.append(ident, form, foot);
+  const norm = x => String(x).trim().replace(/\s*,\s*/g, ',');
+  const same = (a, b) => norm(a) === norm(b) || (norm(a) !== '' && norm(b) !== '' && Number.isFinite(+a) && Number.isFinite(+b) && +a === +b);
+  const dirty = () => [...form.querySelectorAll('[data-live]')].filter(i => !same(i.value, i.dataset.live));
+  const mark = () => {
+    form.querySelectorAll('[data-live]').forEach(i => { const d = !same(i.value, i.dataset.live); i.classList.toggle('draft', d); i.parentElement.querySelector('.tag').hidden = !d; });
+    apply.disabled = reset.disabled = !dirty().length;
+  };
+  let live = null;
+  const fill = iv => {
+    live = iv; form.replaceChildren();
+    const fields = draftFields(iv);
+    if (!fields) { form.innerHTML = `<p class="muted">Params are shown read-only: this edit (${esc(iv.kind)}${iv.params?.direction === 'random' || iv.params?.direction === 'paste' ? ', direction ' + esc(iv.params.direction) : ''}) cannot be re-created faithfully from its description, so it can only be toggled or removed.</p><div class="rx-scroll">${kv([['params', val(iv.params)]])}</div>`; return; }
+    form.append(el('p', 'faint', 'Values below are the live edit. Changing one makes a draft; nothing changes on the stack until you press Apply.'));
+    for (const [k, v] of fields) {
+      const row = el('label', 'tf-row insp-draft-row', `<span class="tf-name">${esc(k)} <span class="tag modified" hidden>draft</span></span><input type="text" name="${esc(k)}" data-live="${esc(v)}" value="${esc(v)}">`);
+      row.querySelector('input').addEventListener('input', mark); form.append(row);
+    }
+    const bar = el('div', 'insp-actions'); bar.append(apply, reset); form.append(bar);
+    mark();
+  };
+  reset.onclick = () => fill(live);
+  apply.onclick = async () => {
+    const changes = dirty().map(i => `${i.name}: ${i.dataset.live || '(blank)'} → ${i.value || '(blank)'}`);
+    if (!await confirmDialog(`Apply changes to edit #${id}?`, `${changes.join('; ')}. A new edit is added with these values (enabled, at the end of the stack); only after the server confirms it, edit #${id} is removed.`, 'Apply', false)) return;
+    const inputs = {kind: live.kind, site: live.site};
+    form.querySelectorAll('[data-live]').forEach(i => { inputs[i.name] = i.value; });
+    apply.disabled = true;
+    try {
+      const res = await runTool('stack_add', inputs);
+      const added = (res.data || []).map(d => d.id).filter(x => x !== undefined);
+      if (added.length !== 1) throw new Error(`expected exactly one new edit from the server, got ${added.length}; old edit #${id} was kept`);
+      try { await removeEdit(id); } catch (e) { toast(`New edit #${added[0]} added, but removing #${id} failed: ${e.message}`, 'error'); }
+      await poll(); toast(`Edit #${id} replaced by #${added[0]} (server confirmed)`, 'ok');
+      store.select(`iv:${added[0]}`);
+    } catch (e) { toast(`Not applied: ${e.message}`, 'error'); mark(); }
+  };
+  tog.onclick = async () => { try { await toggleEdit(id); await poll(); } catch (e) { toast(e.message, 'error'); } };
+  rem.onclick = async () => {
+    if (!await confirmDialog(`Remove edit #${id}?`, 'It is taken off the intervention stack. Runs after this no longer include it.', 'Remove')) return;
+    try { await removeEdit(id); toast('Edit removed', 'ok'); await poll(); closeWin(w); } catch (e) { toast(e.message, 'error'); }
+  };
+  w.refresh = () => {
+    const iv = st().stack.find(i => i.id === id);
+    foot.hidden = form.hidden = !iv;
+    if (!iv) { ident.innerHTML = '<p class="muted">This edit is no longer on the stack (removed, replaced or the stack was cleared).</p>'; return; }
+    ident.innerHTML = ivIdentity(iv); tog.textContent = iv.enabled ? 'Disable' : 'Enable';
+    if (!live || (!dirty().length && JSON.stringify(iv) !== JSON.stringify(live))) fill(iv);
+  };
+  w.refresh();
+  actions(w, [{tool: 'edit_effect'}, {tool: 'generate', inputs: {compare_base: true}}, {tool: 'stack_save'}]);
+}
+
+// ---- artifacts
+
+const SITE_ORDER = ['resid_pre', 'attn_heads', 'attn_out', 'mlp_in', 'mlp_neurons', 'mlp_out', 'resid_post'];
+/** For feature_graph: the nearest SAE/transcoder that reads LATER than this one (the server requires src before dst). */
+function laterDict(a) {
+  const at = x => { const m = x.meta || {}; return [+m.layer, SITE_ORDER.indexOf(x.type === 'transcoder' ? m.in_site || 'mlp_in' : m.site || 'resid_post')]; };
+  const [L, si] = at(a), arts = store.state.artifacts || {};
+  return [...(arts.sae || []), ...(arts.transcoder || [])].filter(x => x.id !== a.id && x.meta?.layer != null)
+    .filter(x => { const [l2, s2] = at(x); return l2 > L || (l2 === L && s2 > si); })
+    .sort((x, y) => at(x)[0] - at(y)[0] || at(x)[1] - at(y)[1])[0];
+}
+const graphAction = a => { const d = laterDict(a); return d ? {tool: 'feature_graph', inputs: {src_sae: a.id, dst_sae: d.id}}
+  : {tool: 'feature_graph', inputs: {src_sae: a.id}, note: 'No SAE or transcoder exists at a later layer yet: train one after this layer to use as the target.'}; };
+
+const ART_ACTIONS = a => {
+  const id = a.id, m = a.meta || {}, ref = String(id);
+  switch (a.type) {
+    case 'sae': return [{tool: 'feature_browser', inputs: {sae: id, acts: m.acts_artifact}}, {tool: 'feature_search', inputs: {sae: id}},
+                        {tool: 'sae_overview', inputs: {sae: id, acts: m.acts_artifact}}, graphAction(a)];
+    case 'transcoder': return [graphAction(a)];
+    case 'clt': { const ls = a.meta?.layers || [];
+      return [{tool: 'clt_features', inputs: {clt: id}}, {tool: 'clt_graph', inputs: {clt: id, ...(ls.length > 1 ? {src_layer: ls[0], dst_layer: ls.at(-1)} : {})}}]; }
+    case 'crosscoder': return [{tool: 'crosscoder_features', inputs: {crosscoder: id}}];
+    case 'lora': return [{tool: 'lora_apply', label: 'Apply LoRA', inputs: {action: 'apply', lora: id}},
+                         {tool: 'lora_apply', label: 'Remove LoRA', inputs: {action: 'remove', lora: id}},
+                         {tool: 'lora_compare', inputs: {loras: ref}},
+                         {tool: 'weight_compare', inputs: {directions: `lora:${id}\nrandom:0`}}];
+    case 'vector': return [{tool: 'direction_tokens', inputs: {direction: `vector:${id}`}}, {tool: 'steer_sweep', inputs: {direction: `vector:${id}`}},
+                           {tool: 'stack_add', inputs: {direction: `vector:${id}`, layers: m.layer === undefined ? undefined : String(m.layer)}}];
+    case 'acts': return [{tool: 'train_sae', inputs: {acts: id}}, {tool: 'sae_overview', inputs: {acts: id}}];
+    case 'stack': return [{tool: 'stack_load', inputs: {stack: id}}];
+    case 'snapshot': return [{tool: 'compare_snapshots', inputs: {snapshot_a: id}}, {tool: 'activation_pca_3d', inputs: {snapshot: id}}];
+    case 'graph': return [{tool: 'graph_view', inputs: {graph: id}}, {tool: 'graph_edit', inputs: {graph: id}}];
+    case 'wdir': return [{tool: 'weight_compare', inputs: {directions: `wdir:${id}\nrandom:0`}}];
+    default: return [];
+  }
+};
+
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+// ---- rotation artifact: the detail box for one fitted layer (opened by clicking a tile in the scene or picking a layer here)
+function rotationDetail(w, a) {
+  const sec = section(w, 'Rotation detail', 'rot-detail'), layers = (a.meta?.layers || []).map(Number);
+  if (!layers.length) { sec.append(el('p', 'muted', 'This rotation has no fitted layers.')); return; }
+  const ui = el('div', 'rot-ui'), out = el('div', 'rot-out');
+  ui.innerHTML = `<label>layer <select class="rot-layer">${layers.map(l => `<option>${l}</option>`).join('')}</select></label>
+    <label>show <select class="rot-kind"><option value="abs">|R − I|</option><option value="rmi">R − I (signed)</option><option value="r">R (signed)</option></select></label>
+    <label>block <select class="rot-block"><option>16</option><option selected>8</option><option>4</option><option>2</option></select></label>`;
+  const ex = el('div', 'rv-ex');
+  sec.append(ui, ex, out);
+  const selL = ui.querySelector('.rot-layer'), selK = ui.querySelector('.rot-kind'), selB = ui.querySelector('.rot-block');
+  let data = null, seq = 0, offSel = null;
+  // expanded form (the inspector's ⤢ big mode): the full matrix on a zoomable canvas + the sphere view of the selected layer's planes
+  let mat = null, sph = null, sphData = null;
+  const isBig = () => w.el.classList.contains('big');
+  const bigBtn = () => w.el.querySelector('[data-a="big"]');
+  async function expanded() {
+    if (!isBig()) {
+      mat?.destroy(); sph?.destroy(); mat = sph = null;
+      ex.innerHTML = '<p class="muted">The full matrix and the rotation spheres open in the expanded form. <button type="button" class="rv-open">Expand ⤢</button></p>';
+      ex.querySelector('.rv-open').onclick = () => bigBtn().click();
+      return;
+    }
+    if (mat) { mat.setLayer(+selL.value); showSph(); return; }
+    ex.innerHTML = '<div class="rv-grid"><div class="rv-mat"><h5>Full matrix R</h5><div class="rv-mh"></div></div><div class="rv-sph"><h5>Rotation planes (sphere view)</h5><div class="rv-sh"></div></div></div>';
+    mat = mountMatrix(ex.querySelector('.rv-mh'), a.id, layers); mat.setLayer(+selL.value);
+    ex.querySelector('.rv-mh').addEventListener('rv-layer', e => { selL.value = e.detail; store.set('rotSel', {id: a.id, layer: e.detail}); draw(); showSph(); });
+    sph = mountSphere(ex.querySelector('.rv-sh'));
+    try { sphData ??= await api(`/api/artifacts/${a.id}/rotation/spheres`); } catch (e) { sphData = {missing: true}; }
+    showSph();
+  }
+  function showSph() {
+    const host = ex.querySelector('.rv-sh'); if (!host || !sph) return;
+    host.querySelector('.rv-miss')?.remove();
+    const ld = sphData?.layers?.[selL.value];
+    if (ld) { sph.set(ld, {samples: sphData.samples}); return; }
+    sph.set(null);
+    const box = el('div', 'rv-miss', `<p class="muted">${sphData?.missing ? 'The rotation planes of this artifact have not been computed yet.' : `Layer ${selL.value} has no planes.`}</p><button type="button">Compute planes and spheres</button> <span class="faint"></span>`);
+    host.prepend(box);
+    box.querySelector('button').onclick = async ev => {
+      ev.target.disabled = true; const s = box.querySelector('span');
+      try { await runTool('rotation_spheres', {rotation: a.id, recompute: true}, j => { s.textContent = `${j.status} ${j.progress != null ? Math.round(100 * j.progress) + '%' : ''}`; }); sphData = null; sphData = await api(`/api/artifacts/${a.id}/rotation/spheres`); store.emit?.('rotspheres', a.id); showSph(); }
+      catch (e) { s.textContent = e.message; ev.target.disabled = false; }
+    };
+  }
+  new MutationObserver(() => { if (!sec.isConnected) return; expanded(); }).observe(w.el, {attributes: true, attributeFilter: ['class']});
+  const pct = x => `${(100 * x).toFixed(1)}%`, plot = (cls, tr, lay, h = 220) => { const d = el('div', `rot-plot ${cls}`); d.style.height = `${h}px`; return [d, () => typeof Plotly !== 'undefined' && Plotly.newPlot(d, tr, darkLayout({margin: {l: 44, r: 10, t: 24, b: 34}, ...lay}), {responsive: true, displaylogo: false})]; };
+  async function draw() {
+    const l = +selL.value, mine = ++seq;
+    out.innerHTML = '<p class="muted">loading…</p>';
+    let hm;
+    try { data ??= await api(`/api/artifacts/${a.id}/rotation`); hm = await api(`/api/artifacts/${a.id}/rotation/${l}?kind=${selK.value}&block=${selB.value}`); }
+    catch (e) { out.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+    if (mine !== seq) return;
+    const m = data.metrics.layers[l], P = data.metrics.patch?.layers?.[l], row = (n, s) => `<tr><td>${n}</td><td>${pct(s.match)}</td><td>${s.cos.toFixed(3)}</td><td>${(100 * s.rel_err).toFixed(1)}%</td><td>${s.r2.toFixed(3)}</td></tr>`;
+    out.innerHTML = `<table class="rx rot-met"><tr><th>held-out (${m.n_heldout} rows, chance ${pct(m.chance)})</th><th>match</th><th>cosine</th><th>rel. error</th><th>R²</th></tr>
+      ${row('fitted rotation', m.map)}${row('identity (no change)', m.identity)}${row('random rotation', m.random)}</table>
+      <p>‖R − I‖ (0 = identity, 1 = unrelated) <b>${m.dist_identity.toFixed(3)}</b> · mean rotation angle <b>${m.mean_angle_deg.toFixed(1)}°</b> · scale s <b>${m.scale.toFixed(3)}</b> · fitted on ${m.n} rows (rank ${m.rank})${m.diff_next != null ? ` · distance to the next fitted layer's R: <b>${(+m.diff_next).toFixed(2)}</b>` : ''}</p>`;
+    const grid = el('div', 'rot-grid'); out.append(grid);
+    const [hd, hgo] = plot('hm', [{type: 'heatmap', z: hm.z, colorscale: selK.value === 'abs' ? 'Viridis' : 'RdBu', reversescale: selK.value !== 'abs', zmid: selK.value === 'abs' ? undefined : 0, colorbar: {thickness: 10}}],
+      {title: {text: `layer ${l}: ${selK.options[selK.selectedIndex].text}, ${hm.n}×${hm.n} cells of ${selB.value}×${selB.value} (d = ${hm.d})`, font: {size: 12}}, yaxis: {autorange: 'reversed', scaleanchor: 'x'}}, 300);
+    const [ad, ago] = plot('ang', [{type: 'bar', x: m.angle_hist.map((_, i) => (i + .5) * 5), y: m.angle_hist, marker: {color: '#338ced'}}],
+      {title: {text: 'rotation angles (eigenvalues of R, 5° bins)', font: {size: 12}}, xaxis: {title: 'degrees'}, yaxis: {title: 'count'}});
+    const xs = layers, line = (k, c, n) => ({type: 'scatter', mode: 'lines+markers', x: xs, y: xs.map(q => a.meta[k]?.[q]), name: n, line: {color: c}});
+    const [md_, mgo] = plot('mol', [line('match', '#338ced', 'rotation'), line('identity', '#e76624', 'identity'), line('random', '#8a8f98', 'random')],
+      {title: {text: 'held-out match % over layers (this layer marked)', font: {size: 12}}, xaxis: {title: 'layer'}, yaxis: {title: '%', range: [0, 105]}, legend: {orientation: 'h', y: -.3},
+       shapes: [{type: 'line', x0: l, x1: l, y0: 0, y1: 1, yref: 'paper', line: {color: css('--accent'), dash: 'dot'}}]});
+    grid.append(hd, ad, md_); hgo(); ago(); mgo();
+    const dirs = (m.dirs || []).map((d, i) => `<tr><td>${i + 1}</td><td>${d.angle_deg.toFixed(0)}°</td><td>${(d.plus || []).map(t => `<code>${esc(JSON.stringify(t))}</code>`).join(' ')}</td><td>${(d.minus || []).map(t => `<code>${esc(JSON.stringify(t))}</code>`).join(' ')}</td></tr>`).join('');
+    out.insertAdjacentHTML('beforeend', `<h5>Most rotated directions, decoded through the unembedding</h5><div class="rx-scroll"><table class="rx"><tr><th>#</th><th>angle</th><th>+ end tokens</th><th>− end tokens</th></tr>${dirs}</table></div>`);
+    out.insertAdjacentHTML('beforeend', P ? `<h5>Patch test</h5><p>Mapped A's subject-token state into B on a different-subject prompt: B answered with A's answer in <b>${P.mapped_pct.toFixed(1)}%</b> of ${data.metrics.patch.n_pairs} pairs with the fitted map vs <b>${P.identity_pct.toFixed(1)}%</b> with no map (P(answer) ${P.p_mapped.toFixed(3)} vs ${P.p_identity.toFixed(3)}). ${esc(data.metrics.patch_note || '')}</p>` : '<h5>Patch test</h5><p class="muted">not run for this layer.</p>');
+    const cmp = el('div', 'rot-cmp'); cmp.innerHTML = `<h5>Compare two layers</h5><label>R<sub>l</sub>ᵀ R<sub>k</sub>, l = <select class="ca">${layers.map(x => `<option>${x}</option>`).join('')}</select> k = <select class="cb">${layers.map((x, i) => `<option ${i === layers.length - 1 ? 'selected' : ''}>${x}</option>`).join('')}</select></label> <button type="button">Compare</button><div class="cres"></div>`;
+    out.append(cmp);
+    cmp.querySelector('button').onclick = async () => {
+      const A = cmp.querySelector('.ca').value, B = cmp.querySelector('.cb').value, res = cmp.querySelector('.cres'); res.textContent = 'loading…';
+      try {
+        const c = await api(`/api/artifacts/${a.id}/rotation/compare?a=${A}&b=${B}&block=${selB.value}`);
+        res.innerHTML = `<p>‖R<sub>${A}</sub>ᵀR<sub>${B}</sub> − I‖ = <b>${c.dist_identity.toFixed(3)}</b> (0 = the two layers rotate the same way; large = they rotate differently)</p>`;
+        const [cd, cgo] = plot('cmp', [{type: 'heatmap', z: c.z, colorscale: 'RdBu', reversescale: true, zmid: 0, colorbar: {thickness: 10}}], {yaxis: {autorange: 'reversed', scaleanchor: 'x'}}, 300);
+        res.append(cd); cgo();
+      } catch (e) { res.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+    };
+  }
+  const follow = () => {
+    const r = store.state.rotSel;
+    if (r?.id === a.id && layers.includes(r.layer) && +selL.value !== r.layer) { selL.value = r.layer; draw(); if (isBig()) { mat?.setLayer(r.layer); showSph(); } }
+    if (r?.id === a.id && r.expand) { store.state.rotSel = {id: r.id, layer: r.layer}; if (!isBig()) bigBtn()?.click(); }
+  };
+  offSel = store.on('rotSel', () => { if (!sec.isConnected) return offSel(); follow(); });
+  [selL, selK, selB].forEach(s => s.onchange = () => { if (s === selL) { store.set('rotSel', {id: a.id, layer: +selL.value}); if (isBig()) { mat?.setLayer(+selL.value); showSph(); } } draw(); });
+  const r0 = store.state.rotSel; if (r0?.id === a.id && layers.includes(r0.layer)) selL.value = r0.layer;
+  draw(); expanded();
+  if (r0?.id === a.id && r0.expand) setTimeout(follow);         // opened by a click on a sphere in the scene: go straight to the expanded form
+}
+
+function buildArt(w, id) {
+  const a = Object.values(st().artifacts).flat().find(x => x.id === id);
+  if (!a) { setTitle(w, `Artifact #${id}`); w.body.innerHTML = '<p class="muted">Artifact not found (deleted, or the library has not loaded).</p>'; return; }
+  setTitle(w, `#${a.id} ${a.name}`, `<span class="tag accent">${esc(a.type)}</span>`);
+  const f = section(w, 'Facts');
+  f.insertAdjacentHTML('beforeend', kv([['id', a.id], ['type', esc(a.type)], ['name', esc(a.name)], ['model', esc(a.model)],
+    ['created', a.created ? esc(new Date(a.created * 1000).toLocaleString()) : undefined], ['path', `<code>${esc(a.path)}</code>`]]) +
+    '<h5>Metadata</h5>' + kv(Object.entries(a.meta || {}).map(([k, v]) => [k, val(v)])));
+  const bar = el('div', 'insp-actions'), dl = el('a', 'btn', 'Download'), rm = el('button', 'danger', 'Delete');
+  dl.href = `/api/artifacts/${a.id}/download`; dl.setAttribute('download', '');
+  rm.type = 'button';
+  rm.onclick = async () => {
+    if (!await confirmDialog(`Delete artifact #${a.id}?`, `${a.type} "${a.name}" is removed from disk. This cannot be undone.`, 'Delete')) return;
+    try { await del(`/api/artifacts/${a.id}`); await loadArtifacts(); toast(`Artifact #${a.id} deleted`, 'ok'); closeWin(w); } catch (e) { toast(e.message, 'error'); }
+  };
+  bar.append(dl, rm);
+  if (['transcoder', 'sae', 'crosscoder', 'graph', 'trajectory', 'rotation'].includes(a.type)) {       // in the 3D scene or not (same as the library eye)
+    const vis = el('button', '', ''); vis.type = 'button';
+    const label = () => { if (!vis.isConnected && vis.dataset.done) return off(); vis.dataset.done = '1'; vis.textContent = store.isShown(a) ? 'Hide from scene' : 'Show in scene'; };
+    const off = store.on('overlays', label);
+    vis.onclick = () => { store.toggleShown(a.id); label(); };
+    setTimeout(label); bar.prepend(vis);           // after the scene's own selection handler (selecting shows it)
+  }
+  f.append(bar);
+  if (a.type === 'rotation') rotationDetail(w, a);
+  actions(w, ART_ACTIONS(a));
+}
+
+// ---- runs
+
+async function pollJob(id, onJob) {
+  for (;;) {
+    const j = await api(`/api/jobs/${id}`); onJob(j);
+    if (j.status !== 'running') { const run = await api(`/api/runs/${j.run_id}`); return run.result || {}; }
+    await new Promise(ok => setTimeout(ok, 800));
+  }
+}
+
+async function buildRun(w, id, live) {
+  setTitle(w, `Run #${id}`);
+  w.body.innerHTML = '<p class="muted">loading…</p>';
+  const r = await api(`/api/runs/${id}`);
+  if (!live()) return;
+  setTitle(w, `Run #${id} · ${r.tool}`);
+  w.body.replaceChildren();
+  const f = section(w, 'Facts');
+  f.insertAdjacentHTML('beforeend', kv([['tool', esc(r.tool)], ['status', `<span class="tag ${r.status === 'done' ? 'ok' : ''}">${esc(r.status)}</span>`], ['model', esc(r.model)],
+    ['seconds', r.seconds === undefined ? undefined : (+r.seconds).toFixed(1)], ['summary', esc(r.summary)]]) +
+    `<details open><summary>inputs</summary><pre class="rx-text">${esc(JSON.stringify(r.inputs, null, 1))}</pre></details>
+     <details><summary>stack at run time (${r.stack?.length || 0})</summary><pre class="rx-text">${esc(JSON.stringify(r.stack, null, 1))}</pre></details>`);
+  const bar = el('div', 'insp-actions'), rep = el('button', '', 'Replay (same inputs, current stack)'), opn = el('button', '', 'Open in tool');
+  rep.type = opn.type = 'button';
+  opn.onclick = () => store.emit('openTool', {name: r.tool, inputs: r.inputs, note: `Inputs copied from run #${id}.`});
+  bar.append(rep, opn); f.append(bar);
+  const drawable = r.status === 'done' && ((r.tool === 'layer_trajectory_3d' && r.result?.data?.paths) || (r.tool === 'logit_lens' && r.result?.data?.last_top));
+  if (drawable) {      // draw / hide its lines above the layers in the 3D view (the scene's overlay list is the other control for this)
+    const tr = el('button', '', ''), sv = el('button', '', 'Save as trajectory set'); tr.type = sv.type = 'button';
+    const lab = () => { if (!tr.isConnected) return off(); tr.textContent = store.overlayOf('run', +id) ? 'Hide from 3D view' : 'Show in 3D view (above the layers)'; };
+    const off = store.on('overlays', lab);
+    tr.onclick = () => store.overlayToggle('run', +id); lab(); bar.append(tr);
+    sv.title = "Copy this run's lines into a saved trajectory artifact so they survive run-log cleanup";
+    sv.onclick = async () => { sv.disabled = true; try { await store.saveTrajectorySet([+id]); } catch (e) { toast(e.message, 'error'); } finally { sv.disabled = false; } };
+    bar.append(sv);
+  }
+  const out = section(w, 'Result').appendChild(el('div'));
+  renderResult({run_id: r.id, tool: r.tool, ...(r.result || {})}, out);
+  rep.onclick = async () => {
+    rep.disabled = true; out.innerHTML = '<p class="muted">replaying…</p>';
+    try {
+      const res = await post(`/api/runs/${id}/replay`);
+      const result = res.job ? await pollJob(res.job, j => showJob(out, j)) : res;
+      renderResult(result, out);
+    } catch (e) { out.innerHTML = `<p class="err">${esc(e.message)}</p>`; } finally { rep.disabled = false; poll(); }
+  };
+}
+
+async function buildDiff(w, key, live) {
+  const [, a, b] = key.split(':');
+  setTitle(w, `Diff #${a} vs #${b}`);
+  w.body.innerHTML = '<p class="muted">loading…</p>';
+  const [ra, rb] = await Promise.all([api(`/api/runs/${a}`), api(`/api/runs/${b}`)]);
+  if (!live()) return;
+  w.body.replaceChildren();
+  const keys = [...new Set([...Object.keys(ra.inputs), ...Object.keys(rb.inputs)])];
+  const same = k => JSON.stringify(ra.inputs[k]) === JSON.stringify(rb.inputs[k]);
+  const row = k => `<tr class="${same(k) ? '' : 'changed'}"><th>${esc(k)}${same(k) ? '' : ' <span class="tag modified">changed</span>'}</th><td>${val(ra.inputs[k])}</td><td>${val(rb.inputs[k])}</td></tr>`;
+  const f = section(w, 'Inputs');
+  f.innerHTML += `<div class="rx-scroll"><table class="insp-kv insp-diff"><tr><th></th><th>#${ra.id} ${esc(ra.tool)}</th><th>#${rb.id} ${esc(rb.tool)}</th></tr>
+    ${keys.map(row).join('') || '<tr><td colspan="3">no inputs</td></tr>'}
+    <tr><th>stack</th><td>${ra.stack?.length || 0} edit(s)</td><td>${rb.stack?.length || 0} edit(s)</td></tr>
+    <tr><th>summary</th><td>${esc(ra.summary)}</td><td>${esc(rb.summary)}</td></tr></table></div>`;
+  const two = section(w, 'Results').appendChild(el('div', 'insp-two'));
+  for (const r of [ra, rb]) { const c = two.appendChild(el('div')); c.append(el('h5', '', `#${r.id}`)); const o = c.appendChild(el('div')); renderResult(r.result || {}, o); }
+}
+
+// ---- guide / learning
+
+function buildLearning(w) {
+  setTitle(w, 'Learn: do a lesson step by step');
+  buildLearnPanel(w.body);
+}
+
+function buildLesson(w, id) {
+  const l = (st().help.lessons || []).find(x => x.id === id);
+  if (!l) { setTitle(w, `Lesson ${id}`); w.body.innerHTML = '<p class="err">Lesson not found.</p>'; return; }
+  setTitle(w, l.title);
+  const back = el('button', 'link', '← all lessons'); back.type = 'button'; back.onclick = () => store.select('learning');
+  w.body.append(back, el('p', 'faint', esc(l.time || '')), lessonButtons(l.id), el('div', '', md(l.intro)));
+  l.steps.forEach((s, i) => {
+    const d = el('div', 'insp-step', `<h5>Step ${i + 1}: ${esc(s.title)} <span class="faint">(tool <code>${esc(s.tool)}</code>)</span></h5><p>${esc(s.why || '')}</p>
+      <details><summary>inputs</summary><pre class="rx-text">${esc(JSON.stringify(s.inputs, null, 1))}</pre></details>
+      <p><b>Look for:</b> ${esc(s.look_for || '')}</p>${s.fields ? `<details><summary>why these values</summary><table class="insp-kv">${Object.entries(s.fields).map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`).join('')}</table></details>` : ''}`);
+    const b = el('button', 'primary', 'Open with these inputs'); b.type = 'button';
+    b.onclick = () => store.emit('openTool', {name: s.tool, inputs: s.inputs, note: `Filled from lesson "${l.title}", step ${i + 1}. Check the values, then press Run.`});
+    d.append(b); w.body.append(d);
+  });
+  w.body.append(el('h4', '', 'Takeaways'), el('div', '', md(l.takeaways || '')));
+}
+
+// ---------------------------------------------------------------- init
+
+export function initInspector(container) {
+  root = container;
+  store.on('selection', id => { if (id) open(id); });
+  store.on('openTool', ({name, inputs, note}) => open(`tool:${name}`, {inputs, note}));
+  store.on('structure', () => wins.filter(w => /^(mod|resid|embed|unembed|final_norm)/.test(w.key)).forEach(build));
+  store.on('stack', () => wins.forEach(w => w.key?.startsWith('iv:') && w.refresh?.()));
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || e.defaultPrevented || !focused || document.querySelector('.dialog-back')) return;
+    const a = document.activeElement;
+    if (a && a !== document.body && !focused.el.contains(a)) return;
+    e.preventDefault(); closeWin(focused);
+  });
+}
