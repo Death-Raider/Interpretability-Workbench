@@ -1,0 +1,12 @@
+torch
+transformers
+safetensors
+huggingface_hub
+datasets
+fastapi
+uvicorn
+pydantic
+numpy
+pandas
+psutil
+tqdm
