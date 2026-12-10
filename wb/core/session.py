@@ -34,6 +34,11 @@ _ARCH_PATHS = [
 ]
 
 
+SUPPORTED_HINT = ("Supported: text causal LMs (Llama, Qwen, Mistral, Gemma, SmolLM, GPT-2, Pythia, OPT and "
+                  "similar) whose decoder layers are a list at a known path (see README). Not supported: diffusion, "
+                  "image/audio models, plain MLPs, encoder-only models and models that need trust_remote_code.")
+
+
 def _get(obj, path):
     for p in path.split("."):
         obj = getattr(obj, p)
@@ -55,28 +60,42 @@ class ModelSession:
         ref = parse_hf_ref(source)
         device = device or os.environ.get("WB_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
         with self.lock:
-            self.unload()
-            self.tok = AutoTokenizer.from_pretrained(ref, clean_up_tokenization_spaces=False)
-            if self.tok.pad_token is None:
-                self.tok.pad_token = self.tok.eos_token
-            self.dtype = getattr(torch, dtype)
-            # eager attention so attention weights can be returned
-            self.model = AutoModelForCausalLM.from_pretrained(
-                ref, dtype=self.dtype, attn_implementation="eager"
-            ).to(device).eval()
-            self.device, self.source = device, ref
-            from .conditions import invalidate_original_copy
-            invalidate_original_copy()
-            self._paths = None
-            for paths in _ARCH_PATHS:
+            # Build the new model first and swap only on success, so a failed load keeps the current one.
+            try:
+                tok = AutoTokenizer.from_pretrained(ref, clean_up_tokenization_spaces=False)
+            except Exception as e:
+                raise ValueError(
+                    f"Could not load a text tokenizer for {ref!r} ({type(e).__name__}). "
+                    f"This workbench needs a causal language model with a tokenizer. {SUPPORTED_HINT}") from e
+            if tok.pad_token is None:
+                tok.pad_token = tok.eos_token
+            dt = getattr(torch, dtype)
+            try:
+                # eager attention so attention weights can be returned
+                model = AutoModelForCausalLM.from_pretrained(
+                    ref, dtype=dt, attn_implementation="eager").to(device).eval()
+            except Exception as e:
+                raise ValueError(
+                    f"{ref!r} could not be loaded as a causal language model ({type(e).__name__}: {str(e)[:200]}). "
+                    f"{SUPPORTED_HINT}") from e
+            paths = None
+            for cand in _ARCH_PATHS:
                 try:
-                    _get(self.model, paths[0])
-                    self._paths = paths
+                    _get(model, cand[0])
+                    paths = cand
                     break
                 except AttributeError:
                     continue
-            if self._paths is None:
-                raise ValueError(f"Unsupported architecture: {type(self.model).__name__}")
+            if paths is None:
+                found = ", ".join(n for n, _ in list(model.named_children())[:6])
+                raise ValueError(
+                    f"Unsupported architecture: {type(model).__name__} has no decoder-layer list at any known path "
+                    f"({', '.join(p[0] for p in _ARCH_PATHS)}); its top-level modules are: {found}. {SUPPORTED_HINT}")
+            self.unload()
+            self.tok, self.dtype, self.model, self._paths = tok, dt, model, paths
+            self.device, self.source = device, ref
+            from .conditions import invalidate_original_copy
+            invalidate_original_copy()
             self._track_activity()
         return self.info()
 
@@ -170,7 +189,9 @@ class ModelSession:
 
     def logits_from_resid(self, h: torch.Tensor) -> torch.Tensor:
         """Logit lens: final norm + unembedding applied to a residual vector."""
-        return self.unembed(self.final_norm(h))
+        out = self.unembed(self.final_norm(h))
+        sc = getattr(self.model.config, "logits_scaling", None)      # Granite divides its logits by a constant
+        return out / sc if sc else out
 
     def module_for(self, layer: int, site: str) -> torch.nn.Module:
         """resid_post/resid_pre -> decoder layer; attn_out -> attention block; mlp_out -> MLP block."""
@@ -185,7 +206,7 @@ class ModelSession:
         if site == "attn_out":
             found = first(L, ("self_attn", "attn", "attention"))
         elif site in ("mlp_out", "mlp_in"):     # mlp_in = the MLP's input (after the pre-MLP norm), a pre-hook
-            found = first(L, ("mlp", "feed_forward"))
+            found = first(L, ("mlp", "feed_forward", "block_sparse_moe", "moe"))
         elif site == "attn_heads":     # input of the attention output projection: (.., n_heads*head_dim)
             found = first(self.module_for(layer, "attn_out"), ("o_proj", "c_proj", "dense", "out_proj"))
         elif site == "mlp_neurons":    # input of the MLP down projection: (.., d_mlp)

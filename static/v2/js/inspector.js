@@ -303,10 +303,38 @@ function tensorView(name, shape, w) {
 
 const KIND_ACTIONS = L => ({
   attn: [{tool: 'attention', inputs: {layer: L}}, {tool: 'head_ablation_scan', inputs: {layers: String(L)}},
-         {tool: 'stack_add', label: 'Stack: ablate heads', inputs: {kind: 'ablate_heads', layers: String(L), site: 'attn_heads'}}],
+         {tool: 'stack_add', label: 'Stack: ablate heads', inputs: {kind: 'ablate_heads', layers: String(L), site: 'attn_heads'}},
+         {tool: 'stack_bypass', label: 'Stack: skip attention', inputs: {layers: String(L), part: 'attn'}}],
   mlp: [{tool: 'neuron_attribution', inputs: {layers: String(L)}}, {tool: 'train_transcoder', inputs: {layer: L}},
-        {tool: 'stack_add', label: 'Stack: zero neurons', inputs: {kind: 'zero', layers: String(L), site: 'mlp_neurons'}}],
+        {tool: 'stack_add', label: 'Stack: zero neurons', inputs: {kind: 'zero', layers: String(L), site: 'mlp_neurons'}},
+        {tool: 'stack_bypass', label: 'Stack: skip MLP / MoE', inputs: {layers: String(L), part: 'mlp'}}],
 });
+
+// router scores (tokens x experts) for the MoE block of layer L: prompt, token picker, and the score matrix. Shown only in the router's / MoE block's own inspector.
+function routingSection(w, L, mi) {
+  const sec = section(w, 'Routing');
+  const E = mi.num_experts;
+  const render = () => {
+    const mv = st().moe, d = mv.data, R = d?.layers?.[L];
+    sec.querySelector('.rt-body')?.remove();
+    const body = el('div', 'rt-body');
+    body.innerHTML = `<label>prompt <input type="text" class="rp" value="${esc(mv.prompt)}" size="30"></label>` + (!d ? ' <span class="muted">routing…</span>' : !R ? ' <span class="muted">this layer has no routing data</span>'
+      : ` <label>token <select class="rt">${d.tokens.map((t, i) => `<option value="${i}"${i === (mv.tok < 0 ? d.tokens.length - 1 : mv.tok) ? ' selected' : ''}>${i}: ${esc(JSON.stringify(t))}</option>`).join('')}</select></label>`);
+    if (R?.probs) {
+      const t = mv.tok < 0 ? R.probs.length - 1 : mv.tok, mx = Math.max(...R.probs.flat(), 1e-9), num = E <= 16;
+      const th = `<tr><th></th>${Array.from({length: E}, (_, e) => `<th>${E > 64 && e % 8 ? '' : 'E' + e}</th>`).join('')}</tr>`;
+      const rows = R.probs.map((r, i) => `<tr data-t="${i}"${i === t ? ' class="sel"' : ''}><th title="token ${i}">${esc(JSON.stringify(d.tokens[i]))}</th>${r.map((p, e) =>
+        `<td class="${R.idx[i].includes(e) ? 'pick' : ''}" title="token ${i} → E${e}: ${p}" style="background:rgba(90,169,255,${(.08 + .92 * p / mx).toFixed(2)})">${num ? Math.round(p * 100) : ''}</td>`).join('')}</tr>`).join('');
+      body.insertAdjacentHTML('beforeend', `<p class="muted rt-n">The router's softmax over ${E} experts for every prompt token${num ? ' (%)' : ''}. Outlined = the ${mi.top_k ?? ''} chosen. Click a row to pick that token (the 3D view follows).</p><div class="rt-scroll"><table class="mm">${th}${rows}</table></div>`);
+    }
+    sec.append(body);
+    body.querySelector('.rp').onchange = e => { mv.prompt = e.target.value; mv.tok = -1; mv.data = null; store.emit('moe', mv); };
+    const sel = body.querySelector('.rt'); if (sel) sel.onchange = e => { mv.tok = +e.target.value; store.emit('moe', mv); };
+    body.querySelectorAll('tr[data-t]').forEach(tr => tr.onclick = () => { mv.tok = +tr.dataset.t; store.emit('moe', mv); });
+  };
+  render();
+  const off = store.on('moe', () => { if (!sec.isConnected) return off(); render(); });
+}
 
 function buildModel(w, p) {
   const s = st().structure, L = p.layer;
@@ -322,7 +350,8 @@ function buildModel(w, p) {
       '<h5>Sites</h5>' + kv(Object.entries(s.sites).map(([k, v]) => [k, esc(v)])));
     return actions(w, [{tool: 'logit_lens'}, {tool: 'layer_stats'}, {tool: 'make_direction', inputs: {layer: L}},
       {tool: 'steer_sweep', inputs: {layers: String(L)}}, {tool: 'collect_activations', inputs: {layer: L}},
-      {tool: 'stack_add', label: 'Stack: add here', inputs: {layers: String(L), site: 'resid_post'}}]);
+      {tool: 'stack_add', label: 'Stack: add here', inputs: {layers: String(L), site: 'resid_post'}},
+      {tool: 'stack_bypass', label: 'Stack: skip this layer', inputs: {layers: String(L), part: 'block'}}]);
   }
   if (!m) { facts.insertAdjacentHTML('beforeend', `<p class="muted">Module ${esc(p.path)} not found in layer ${L} of the measured structure.</p>`); return; }
   const full = p.kind === 'mod' ? `model.layers.${L}.${p.path}` : m.name;
@@ -338,8 +367,19 @@ function buildModel(w, p) {
     }
     section(w, 'Children').append(ch);
   }
+  const moeOwner = p.kind === 'mod' ? (s.layers?.[L]?.modules || []).find(x => x.moe && (p.path === x.name || p.path === `${x.name}.${x.moe.router}` || p.path === `${x.name}.${x.moe.experts}`)) : null;
+  if (moeOwner && p.path !== `${moeOwner.name}.${moeOwner.moe.experts}`) routingSection(w, L, moeOwner.moe);
   for (const [k, shape] of Object.entries(m.params || {})) section(w, `Tensor · ${k}`).append(weightView(`${full}.${k}`, shape, w));
   if (p.kind !== 'mod') return;
+  if (moeOwner) {                                    // training buttons for the router / the picked expert / the whole MoE block
+    const sub = p.path.slice(moeOwner.name.length + 1), e = st().expertHint;
+    const train = (label, targets) => ({tool: 'train_moe', label, inputs: {targets}});
+    const list = sub === moeOwner.moe.router ? [train('Train this router', `router:${L}`)]
+      : sub ? [...(e == null ? [] : [train(`Train expert ${e}`, `experts:${L}/${e}`)]), train('Train all experts here', `experts:${L}`)]
+      : [train('Train router', `router:${L}`), train('Train experts', `experts:${L}`)];
+    if (sub) return actions(w, list);
+    return actions(w, [...list, ...(KIND_ACTIONS(L)[m.kind] || [])]);
+  }
   actions(w, KIND_ACTIONS(L)[m.kind] || (m.kind === 'proj' || m.kind === 'norm'
     ? [{tool: 'weight_direction', inputs: {}}, {tool: 'weight_compare', inputs: {layers: String(L)}}] : []));
 }
@@ -462,6 +502,8 @@ const graphAction = a => { const d = laterDict(a); return d ? {tool: 'feature_gr
 const ART_ACTIONS = a => {
   const id = a.id, m = a.meta || {}, ref = String(id);
   switch (a.type) {
+    case 'model': return [{tool: 'load_model', label: 'Load this model', inputs: {source: a.path}}];
+    case 'moe_patch': return [{tool: 'stack_moe_patch', label: 'Apply (add to Stack)', inputs: {artifact: id}}, {tool: 'moe_bake', label: 'Save as model', inputs: {artifact: id}}];
     case 'sae': return [{tool: 'feature_browser', inputs: {sae: id, acts: m.acts_artifact}}, {tool: 'feature_search', inputs: {sae: id}},
                         {tool: 'sae_overview', inputs: {sae: id, acts: m.acts_artifact}}, graphAction(a)];
     case 'transcoder': return [graphAction(a)];

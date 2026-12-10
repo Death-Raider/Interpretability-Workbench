@@ -13,7 +13,7 @@ from .session import SESSION
 
 _CACHE: dict = {}
 
-KIND = {"norm": ("norm",), "attn": ("attn", "attention"), "mlp": ("mlp", "feed_forward", "ffn"),
+KIND = {"norm": ("norm",), "attn": ("attn", "attention"), "mlp": ("mlp", "feed_forward", "ffn", "moe"),
         "proj": ("proj", "fc", "dense", "linear"), "act": ("act",), "rotary": ("rotary", "rope")}
 
 
@@ -25,9 +25,42 @@ def _kind(name: str, mod: torch.nn.Module) -> str:
     return "other"
 
 
+def moe_info(mod: torch.nn.Module, cfg=None) -> dict | None:
+    """If `mod` is a mixture-of-experts block (a router/gate plus experts), describe it; else None.
+
+    Router: a child named router/gate/gate_proj-less 'gate' that is a Linear or holds a (E, d) weight.
+    Experts: a ModuleList of E expert MLPs, or one module whose params are stacked with E as the first dim.
+    Also covers a shared expert (Qwen/DeepSeek style) when present."""
+    kids = dict(mod.named_children())
+    router = next((n for n in ("router", "gate") if n in kids), None)
+    exp = kids.get("experts")
+    if router is None or exp is None:
+        return None
+    w = getattr(kids[router], "weight", None)
+    if w is None or w.dim() != 2:
+        return None
+    E = w.shape[0]
+    cfg = cfg or SESSION.model.config
+    top_k = next((getattr(cfg, k) for k in ("num_experts_per_tok", "top_k", "moe_top_k") if getattr(cfg, k, None)), None)
+    if isinstance(exp, torch.nn.ModuleList):
+        fused, eparams = False, {k: list(p.shape) for k, p in exp[0].named_parameters()}
+    else:
+        fused = True
+        eparams = {k: list(p.shape)[1:] for k, p in exp.named_parameters(recurse=False) if p.dim() == 3 and p.shape[0] == E}
+        if not eparams:
+            return None
+    shared = next((n for n in kids if "shared" in n and n != router), None)
+    return {"router": router, "experts": "experts", "num_experts": E, "top_k": top_k, "fused": fused,
+            "expert_params": eparams, "shared": shared}
+
+
 def _node(name: str, mod: torch.nn.Module) -> dict:
-    return {"name": name, "type": type(mod).__name__, "kind": _kind(name, mod),
+    node = {"name": name, "type": type(mod).__name__, "kind": _kind(name, mod),
             "params": {k: list(p.shape) for k, p in mod.named_parameters(recurse=False)}}
+    mi = moe_info(mod)
+    if mi:
+        node["kind"], node["moe"] = "mlp", mi
+    return node
 
 
 def _order(layer: torch.nn.Module) -> list[str]:

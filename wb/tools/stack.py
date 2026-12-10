@@ -19,6 +19,14 @@ from ..core.vectors import parse_numbers, resolve_direction
 Site = Literal["resid_post", "resid_pre", "attn_out", "mlp_out", "attn_heads", "mlp_neurons"]
 
 
+def _weight_shape(mod_path: str) -> tuple[int, int]:
+    """(rows, cols) of a module's 2-D weight: Linear layers, and plain-weight modules such as MoE routers."""
+    w = getattr(SESSION.model.get_submodule(mod_path), "weight", None)
+    if w is None or w.dim() != 2:
+        raise ValueError(f"{mod_path} has no 2-D weight to edit")
+    return w.shape[0], w.shape[1]
+
+
 def parse_layers(s: str) -> list[int]:
     """'20-33' | '3,10,12' | 'all' | '-1' (negative = from the end)."""
     s = (s or "").strip().lower()
@@ -176,17 +184,15 @@ def stack_weight_edit(inp: WeightEditIn, ctx):
     if not inp.param.endswith(".weight"):
         raise ValueError("param must end in .weight")
     mod_path = inp.param[:-len(".weight")]
-    mod = SESSION.model.get_submodule(mod_path)
-    if not hasattr(mod, "in_features"):
-        raise ValueError(f"{mod_path} is not a Linear layer (weight edits are for Linear weights)")
+    n_out, n_in = _weight_shape(mod_path)
     edits = []
     for part in inp.edits.replace("\n", ";").split(";"):
         if not part.strip():
             continue
         r, c, d = [x.strip() for x in part.split(",")]
         r, c, d = int(r), int(c), float(d)
-        if not (0 <= r < mod.out_features and 0 <= c < mod.in_features):
-            raise ValueError(f"[{r}, {c}] is outside {mod.out_features} x {mod.in_features}")
+        if not (0 <= r < n_out and 0 <= c < n_in):
+            raise ValueError(f"[{r}, {c}] is outside {n_out} x {n_in}")
         edits.append([r, c, d])
     if not edits:
         raise ValueError("no edits given")
@@ -251,18 +257,37 @@ def stack_weight_mask(inp: WeightMaskIn, ctx):
     if not inp.param.endswith(".weight"):
         raise ValueError("param must end in .weight")
     mod_path = inp.param[:-len(".weight")]
+    n_out, n_in = _weight_shape(mod_path)
     mod = SESSION.model.get_submodule(mod_path)
-    if not hasattr(mod, "in_features"):
-        raise ValueError(f"{mod_path} is not a Linear layer")
-    r0, r1 = _rng(inp.rows, mod.out_features)
-    c0, c1 = _rng(inp.cols, mod.in_features)
+    r0, r1 = _rng(inp.rows, n_out)
+    c0, c1 = _rng(inp.cols, n_in)
     a = mod.weight.detach()[r0:r1, c0:c1].float().abs()
     z = (a >= inp.threshold) if inp.invert else (a < inp.threshold)
     n, tot = int(z.sum()), int(a.numel())
     m = re.search(r"\.layers?\.(\d+)\.|\.h\.(\d+)\.", inp.param)
     L = int(next(g for g in m.groups() if g)) if m else 0
-    scope = "" if (r0, r1, c0, c1) == (0, mod.out_features, 0, mod.in_features) else f" [{r0}:{r1},{c0}:{c1}]"
+    scope = "" if (r0, r1, c0, c1) == (0, n_out, 0, n_in) else f" [{r0}:{r1},{c0}:{c1}]"
     iv = ctx.stack.add(Intervention("weight_mask", L, "weights", "all", {"module": mod_path, "param": inp.param, "threshold": inp.threshold, "invert": inp.invert,
                                                                        "r0": r0, "r1": r1, "c0": c0, "c1": c1, "zeroed": n},
                                     inp.label or f"prune {mod_path.split('.', 3)[-1]}{scope} |w|{'>=' if inp.invert else '<'}{inp.threshold:.3g}"))
     return {"text": f"zeroes {n} of {tot} weights ({100 * n / max(tot, 1):.1f}%) in {inp.param}{scope} (stored weights untouched)", "data": [iv.describe()]}
+
+
+class BypassIn(BaseModel):
+    layers: str = Field("0", description="layers, e.g. 5 | 3,7 | 10-14")
+    part: Literal["block", "attn", "mlp"] = Field("block", description="block: the whole decoder layer becomes an identity (its output = its input). "
+                                                  "attn / mlp: that sub-block outputs zeros, so it adds nothing to the residual stream (mlp includes MoE blocks).")
+    label: str = ""
+
+
+@tool("stack_bypass", "Stack", "Skip a block (identity)", "Switch a layer (or just its attention / MLP / MoE block) off so it acts as an identity. "
+      "Stored as a stack item: toggle, diff and remove it like any other.", BypassIn)
+def stack_bypass(inp: BypassIn, ctx):
+    SESSION.require()
+    ls = parse_layers(inp.layers)
+    out = []
+    for L in ls:
+        what = {"block": "layer", "attn": "attention", "mlp": "MLP"}[inp.part]
+        out.append(ctx.stack.add(Intervention("bypass", L, {"block": "resid_post", "attn": "attn_out", "mlp": "mlp_out"}[inp.part], "all",
+                                              {"part": inp.part}, inp.label or f"skip {what} L{L}")).describe())
+    return {"text": f"added {len(out)} bypass item(s): {inp.part} of layers {inp.layers} now act as an identity", "data": out}

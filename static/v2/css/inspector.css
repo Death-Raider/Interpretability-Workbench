@@ -124,3 +124,13 @@ input.draft { border-color: var(--modified); background: var(--modified-soft); }
 #queue-pop li { display: flex; gap: var(--sp-2); align-items: baseline; padding: 2px 0; border-bottom: 1px solid var(--border); }
 #queue-pop li span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 #queue-pop li.q-done em { color: var(--accent); } #queue-pop li.q-failed em { color: var(--danger); } #queue-pop li.q-running em { color: var(--modified); }
+
+.rt-body { display: grid; gap: 4px; }
+.rt-scroll { max-height: 45vh; overflow: auto; }
+.rt-n { font-size: 11px; margin: 2px 0; }
+table.mm { border-collapse: separate; border-spacing: 1px; font-size: 10px; }
+table.mm th { font-weight: 500; color: var(--text-2); padding: 0 6px 0 2px; text-align: right; white-space: nowrap; }
+table.mm tr:first-child th { text-align: center; padding: 0 1px; position: sticky; top: 0; background: var(--surface); }
+table.mm td { min-width: 18px; height: 15px; text-align: center; color: #fff; cursor: pointer; }
+table.mm td.pick { outline: 2px solid #ffb347; outline-offset: -2px; font-weight: 700; }
+table.mm tr.sel th { color: var(--text); font-weight: 700; }

@@ -15,6 +15,7 @@ export const store = {
     model: null, structure: null, stack: [], activeLoras: [], artifacts: {}, tools: {}, help: {tools: {}, guide: '', lessons: []},
     jobs: [], runs: [], selection: null, view: {level: 'layer', first: 0, span: 4}, shown: new Set(), paused: [],
     overlays: loadOverlays(),            // drawn above the model: [{kind: 'run' | 'art', id, hidden, view?}] (runs: trajectories / logit lens; art: saved trajectory sets, rotations)
+    moe: {prompt: 'The capital of France is', tok: -1, data: null},   // mixture-of-experts routing view: prompt, chosen token, last /moe_routing result (shared by the scene and the router's inspector)
     rotSel: null,            // {id, layer}: the rotation tile picked in the scene (the inspector shows its detail)
   },
   on(evt, fn) { (listeners[evt] ??= []).push(fn); return () => listeners[evt] = listeners[evt].filter(f => f !== fn); },
@@ -72,7 +73,7 @@ export function editClass(iv) {
   return 'modified';      // set_dims, patch, sae_clamp, tc_clamp, tc_replace, scale up, anything else that injects values
 }
 
-const ARTIFACT_TYPES = ['transcoder', 'clt', 'crosscoder', 'sae', 'lora', 'vector', 'acts', 'graph', 'snapshot', 'stack', 'wdir', 'trajectory', 'rotation'];
+const ARTIFACT_TYPES = ['transcoder', 'clt', 'crosscoder', 'sae', 'lora', 'vector', 'acts', 'graph', 'snapshot', 'stack', 'wdir', 'trajectory', 'rotation', 'model', 'moe_patch'];
 
 export async function loadStatic() {
   const [tools, help] = await Promise.all([api('/api/tools'), api('/api/help').catch(() => null)]);

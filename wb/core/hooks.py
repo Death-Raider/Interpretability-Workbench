@@ -342,6 +342,26 @@ class HookManager:
             return mod.register_forward_pre_hook(self._pre_hook(fn), with_kwargs=True)
         return mod.register_forward_hook(self._post_hook(fn))
 
+    @torch.no_grad()
+    def _weight_inplace(self, iv: Intervention):
+        """weight_edit / weight_mask on a weight that is not an nn.Linear (e.g. an MoE router, whose output is not W x): change it
+        in place for this run and return undo() that restores the exact original values."""
+        p = iv.params
+        w = self.s.model.get_submodule(p["module"]).weight
+        old = w.detach().clone()
+        if iv.kind == "weight_edit":
+            for r, c, d in p["edits"]:
+                w[int(r), int(c)] += float(d)
+        else:
+            block = w[int(p["r0"]):int(p["r1"]), int(p["c0"]):int(p["c1"])]
+            a = block.float().abs()
+            block[(a >= float(p["threshold"])) if p.get("invert") else (a < float(p["threshold"]))] = 0
+
+        def undo():
+            with torch.no_grad():
+                w.copy_(old)
+        return undo
+
     def _weight_hook(self, iv: Intervention):
         """weight_edit: W[row, col] += delta for every (row, col, delta) in params['edits'], done as a hook on the Linear module:
         out[..., row] += delta * x[..., col]. Mathematically the same as editing the weight; the stored weights stay untouched,
@@ -382,6 +402,22 @@ class HookManager:
             return out
         return mod.register_forward_hook(hook)
 
+    BYPASS_SITE = {"block": "resid_post", "attn": "attn_out", "mlp": "mlp_out"}
+
+    def _bypass_hook(self, iv: Intervention):
+        """bypass: the whole decoder layer returns its own input (identity), or the attention / MLP-MoE block returns zeros (it adds
+        nothing to the residual stream). The block still runs (KV cache, hooks upstream stay valid); only its output is replaced."""
+        part = iv.params.get("part", "block")
+        mod = self.s.module_for(iv.layer, self.BYPASS_SITE[part])
+
+        def hook(module, args, kwargs, out):
+            h, rebuild = self._split(out)
+            if part == "block":
+                x = args[0] if args else kwargs.get("hidden_states")
+                return rebuild(x) if x is not None else None
+            return rebuild(torch.zeros_like(h))
+        return mod.register_forward_hook(hook, with_kwargs=True)
+
     def _offset_hook(self):
         def hook(module, args, kwargs):
             cp = kwargs.get("cache_position")
@@ -412,16 +448,24 @@ class HookManager:
         self._prompt_len = prompt_len if prompt_len is not None else 10 ** 9
         self._offset = 0
         captured: dict = {}
+        undo = []
         try:
             for iv in ivs:
                 if iv.kind in TC_KINDS:
                     handles += self._register_tc(iv)
                 elif iv.kind in CLT_KINDS:
                     handles += self._register_clt(iv)
+                elif iv.kind in ("weight_edit", "weight_mask") and not hasattr(self.s.model.get_submodule(iv.params["module"]), "in_features"):
+                    undo.append(self._weight_inplace(iv))
                 elif iv.kind == "weight_edit":
                     handles.append(self._weight_hook(iv))
                 elif iv.kind == "weight_mask":
                     handles.append(self._mask_hook(iv))
+                elif iv.kind == "moe_patch":
+                    from .moe_train import apply_patch
+                    undo.append(apply_patch(int(iv.params["artifact"])))
+                elif iv.kind == "bypass":
+                    handles.append(self._bypass_hook(iv))
                 else:
                     handles.append(self._register(iv.layer, iv.site, lambda h, iv=iv: self._apply(iv, h)))
             for (layer, site) in (capture or []):
@@ -435,6 +479,8 @@ class HookManager:
         finally:
             for h in handles:
                 h.remove()
+            for u in reversed(undo):
+                u()
 
 
 STACK = HookManager(SESSION)

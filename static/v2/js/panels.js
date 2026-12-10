@@ -5,12 +5,12 @@ import {store, editClass, poll, loadDatasets} from './store.js';
 import {$, esc, toast, confirmDialog} from './ui.js';
 
 const ART_SECTIONS = [  // [key, title, short label, artifact type]
-  ['transcoder', 'Transcoders', 'TC'], ['clt', 'Cross-layer transcoders', 'CLT'], ['crosscoder', 'Crosscoders', 'CC'], ['sae', 'SAEs', 'SAE'], ['lora', 'LoRAs', 'LoRA'],
+  ['model', 'Saved models', 'Model'], ['moe_patch', 'MoE training', 'MoE'], ['transcoder', 'Transcoders', 'TC'], ['clt', 'Cross-layer transcoders', 'CLT'], ['crosscoder', 'Crosscoders', 'CC'], ['sae', 'SAEs', 'SAE'], ['lora', 'LoRAs', 'LoRA'],
   ['vector', 'Vectors', 'Vec'], ['dataset', 'Datasets', 'Data'], ['acts', 'Activations', 'Acts'], ['graph', 'Graphs', 'Graph'],
   ['snapshot', 'Snapshots', 'Snap'], ['trajectory', 'Trajectories', 'Traj'], ['rotation', 'Rotations', 'Rot'], ['stack', 'Saved stacks', 'Stack'], ['tools', 'Tools', 'Tools'],
 ];
 const EYE_TYPES = ['transcoder', 'clt', 'crosscoder', 'sae', 'graph', 'trajectory', 'rotation'];
-const openLib = new Set(['transcoder', 'clt', 'crosscoder', 'sae', 'lora']);
+const openLib = new Set(['model', 'moe_patch', 'transcoder', 'clt', 'crosscoder', 'sae', 'lora']);
 const openLive = new Set(['stack', 'model', 'loras', 'jobs']);
 let filter = '';
 let datasets = [];
@@ -36,6 +36,8 @@ function artMeta(a) {
       parts.push(src.length && `${src.length} sources`, ls.length && layersText(ls), d); break;
     }
     case 'lora': parts.push(layersText(m.layers), m.rank && `r${m.rank}`, m.mode); break;
+    case 'model': parts.push(m.model_type, m.experts && `${m.experts} experts`, m.top_k && `top-${m.top_k}`, m.layers && `${m.layers} layers`); break;
+    case 'moe_patch': parts.push(m.targets, m.eval_loss_after != null && `loss ${m.eval_loss_before}→${m.eval_loss_after}`); break;
     case 'vector': parts.push(m.layer != null && `L${m.layer}${site}`, m.d && `d ${m.d}`); break;
     case 'acts': parts.push(m.layer != null && `L${m.layer}${site}`, m.n_rows && `${m.n_rows} rows`); break;
     case 'graph': parts.push(m.src_layer != null && `L${m.src_layer}→L${m.dst_layer}`, m.method); break;

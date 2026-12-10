@@ -6,6 +6,7 @@
 import * as THREE from '../vendor/three.module.js';
 import {OrbitControls} from '../vendor/OrbitControls.js';
 import {store, parseId, editClass, OVERLAY_TYPES} from './store.js';
+import {pendingItems} from './queue.js';
 import {api} from './api.js';
 import {toast} from './ui.js';
 import {latArc, toXYZ, COL as RCOL} from './rotview.js';
@@ -259,18 +260,72 @@ export function initScene(el) {
 
   // ---------- in-place edits (stack + active LoRAs): per layer badges, tray colour, component colour
   let edits = {};
+  // 'router:2; experts:2/0,2' (the train_moe grammar) -> [{L, router, experts: [..] | null}]
+  function moeTargets(spec) {
+    const out = [], moeL = Object.keys(layout).map(Number).filter(L => layers()[L].modules.some(m => m.moe));
+    const nums = (s, all) => !s || s === 'all' ? all : s.split(',').flatMap(p => { const [a, b = a] = p.split('-').map(Number); return Number.isFinite(a) ? all.filter(x => x >= a && x <= b) : []; });
+    for (const item of String(spec || '').replace(/ /g, '').split(/[;\n]+/)) {
+      const m = /^(router|experts?):([^/]*)(?:\/(.*))?$/.exec(item); if (!m) continue;
+      for (const L of nums(m[2], moeL)) {
+        const E = layers()[L].modules.find(x => x.moe).moe.num_experts;
+        out.push({L, router: m[1] === 'router', experts: m[1] === 'router' ? null : nums(m[3], [...Array(E).keys()])});
+      }
+    }
+    return out;
+  }
+  const runInputs = {};                    // run id -> inputs of a training started with Run (not through the queue)
+  function pendingTrainings() {
+    const specs = pendingItems().filter(i => i.tool === 'train_moe').map(i => ({spec: i.inputs.targets, state: i.state === 'running' ? 'training' : 'queued'}));
+    for (const j of st.jobs || []) {
+      if (j.tool !== 'train_moe' || j.status !== 'running') continue;
+      if (runInputs[j.run_id] === undefined) { runInputs[j.run_id] = null; api(`/api/runs/${j.run_id}`).then(r => { runInputs[j.run_id] = r.inputs || null; rebuild(); }).catch(() => {}); }
+      if (runInputs[j.run_id]) specs.push({spec: runInputs[j.run_id].targets, state: 'training'});
+    }
+    return specs;
+  }
+
   function collectEdits() {
     edits = {};
-    const at = L => edits[L] ??= {badges: [], hl: {}, heads: []};
+    const at = L => edits[L] ??= {badges: [], hl: {}, heads: [], router: null, experts: new Map()};
     const hl = (L, key, cls, off) => (at(L).hl[key] ??= []).push({cls, off});
-    for (const iv of st.stack) for (const L of [].concat(iv.layer)) {
+    // mark one MoE block's router / experts (and its box in the layer view)
+    const moeMark = (L, router, experts, cls, off) => {
+      const blk = layers()[L]?.modules.find(m => m.moe); if (!blk) return;
+      hl(L, blk.kind, cls, off);
+      if (router) { at(L).router = {cls, off}; hl(L, `${blk.name}.${blk.moe.router}`, cls, off); }
+      if (experts?.length) { hl(L, `${blk.name}.${blk.moe.experts}`, cls, off); for (const e of experts) if (!at(L).experts.get(e) || !off) at(L).experts.set(e, {cls, off}); }
+    };
+    const patched = (targets, cls, off, badge) => {
+      const seen = new Set();
+      for (const t of moeTargets(targets)) {
+        if (!layout[t.L]) continue;
+        moeMark(t.L, t.router, t.experts, cls, off);
+        if (!seen.has(t.L)) { seen.add(t.L); at(t.L).badges.push({...badge, cls, off}); }
+      }
+    };
+    for (const iv of st.stack) {
+      if (iv.kind === 'moe_patch') { patched(artById(iv.params?.artifact)?.meta?.targets, editClass(iv), !iv.enabled, {text: ivText(iv), oid: `iv:${iv.id}`}); continue; }
+      const wm = (iv.kind === 'weight_edit' || iv.kind === 'weight_mask') && /\.(\d+)\.(.+)$/.exec(iv.params?.module || '');
+      if (wm) {                                // a weight change lights only the module that holds the weights
+        const L = +wm[1], rel = wm[2], cls = editClass(iv), off = !iv.enabled;
+        if (!layout[L]) continue;
+        const blk = layers()[L].modules.find(m => rel === m.name || rel.startsWith(`${m.name}.`));
+        at(L).badges.push({text: ivText(iv), cls, off, oid: `iv:${iv.id}`});
+        if (blk?.moe && rel === `${blk.name}.${blk.moe.router}`) moeMark(L, true, null, cls, off);
+        else if (blk?.moe && rel.startsWith(`${blk.name}.${blk.moe.experts}.`)) moeMark(L, false, [parseInt(rel.slice(`${blk.name}.${blk.moe.experts}.`.length), 10)], cls, off);
+        else { if (blk) hl(L, blk.kind, cls, off); hl(L, rel, cls, off); }
+        continue;
+      }
+      for (const L of [].concat(iv.layer)) {
       if (!layout[L]) continue;
       const cls = editClass(iv), off = !iv.enabled, site = iv.site || 'resid_post';
       at(L).badges.push({text: ivText(iv), cls, off, oid: `iv:${iv.id}`});
       hl(L, /^attn/.test(site) ? 'attn' : /^mlp/.test(site) ? 'mlp' : 'resid', cls, off);
       if (iv.kind === 'ablate_heads') at(L).heads.push(...headsOf(iv));
       else if (iv.site === 'attn_heads' && iv.params?.dims?.length && st.structure?.head_dim) at(L).heads.push(`H${Math.floor(iv.params.dims[0] / st.structure.head_dim)}`);
+      }
     }
+    for (const p of pendingTrainings()) patched(p.spec, 'modified', true, {text: `${p.state}: ${p.spec}`.slice(0, 48), oid: undefined});
     for (const lo of st.activeLoras || []) {
       const a = artById(typeof lo === 'object' ? lo.id : lo); if (!a) continue;
       const m = a.meta || {}, want = (m.modules?.length ? m.modules : (m.kinds || []).map(k => LORA_KIND[k] || k)).map(String);
@@ -288,15 +343,20 @@ export function initScene(el) {
       e.cls = kinds.size > 1 ? 'mixed' : (e.badges.find(b => !b.off) ?? e.badges[0]).cls; e.off = !kinds.size;
     }
   }
+  const markBox = (b, h) => {           // outline = touched; glow = applied now (queued / switched-off edits are outline only)
+    if (!h) return;
+    b.userData.hl = C[h.cls]; b.userData.edges.material.color.set(C[h.cls]);
+    if (!h.off) b.material.emissive.set(C[h.cls]).multiplyScalar(.28);
+  };
   const pickCls = list => { const on = list?.find(x => !x.off) ?? list?.[0]; return on && {cls: on.cls, off: on.off}; };
   function paintEdits() {
     for (const [L, e] of Object.entries(edits)) {
-      const lay = layout[L], {cls, off} = e;
-      const tray = new THREE.Mesh(new THREE.PlaneGeometry(P - .6, STREAM.z * 2 + 4), new THREE.MeshBasicMaterial({color: C[cls], transparent: true, opacity: off ? .05 : .16, depthWrite: false}));
+      const lay = layout[L], {cls, off} = e, whole = !!e.hl.resid;        // tint the whole layer only when the residual stream itself is edited
+      const tray = new THREE.Mesh(new THREE.PlaneGeometry(P - .6, STREAM.z * 2 + 4), new THREE.MeshBasicMaterial({color: C[cls], transparent: true, opacity: !whole ? 0 : off ? .05 : .16, depthWrite: false}));
       tray.rotation.x = -Math.PI / 2; tray.position.set((lay.x0 + lay.x1) / 2, .02, 0); tray.userData = {oid: `resid:${L}`}; world.add(tray); pick.push(tray);
       const outline = new THREE.LineLoop(new THREE.EdgesGeometry(new THREE.PlaneGeometry(P - .6, STREAM.z * 2 + 4)), off
         ? new THREE.LineDashedMaterial({color: C[cls], dashSize: .5, gapSize: .4}) : new THREE.LineBasicMaterial({color: C[cls]}));
-      outline.rotation.x = -Math.PI / 2; outline.position.copy(tray.position); outline.position.y = .04; outline.computeLineDistances(); world.add(outline);
+      outline.rotation.x = -Math.PI / 2; outline.position.copy(tray.position); outline.position.y = .04; outline.computeLineDistances(); if (whole) world.add(outline);
       const r = pickCls(e.hl.resid);
       if (r) box((lay.x0 + lay.x1) / 2, STREAM.y - .02, 0, P - .2, .14, STREAM.z * 2 + .2, C[r.cls], {}).material.setValues({transparent: true, opacity: r.off ? .25 : .75});
       for (const m of Object.values(lay.mods)) {
@@ -778,10 +838,58 @@ export function initScene(el) {
     toast(`${a.type} #${a.id}${a.name ? ` '${a.name}'` : ''} is ready${L.length ? ` — shown at ${[...new Set(L)].map(l => 'L' + l).join(', ')}` : ''}`, 'ok');
   }));
 
+
+  // ---------- mixture-of-experts block: the router, every expert spread out above it, and one connection per expert.
+  // Which experts the prompt's tokens actually went to is read from the routers during a real forward pass (/api/model/moe_routing).
+  let moeKey = '', moeBusy = false;
+  function ensureMoe() {
+    const mv = st.moe, key = `${st.structure?.model?.source}|${mv.prompt}|${(st.stack || []).map(i => i.id + ':' + i.enabled).join()}`;
+    if (moeKey === key || moeBusy) return;
+    moeBusy = true; moeKey = key;
+    api(`/api/model/moe_routing?prompt=${encodeURIComponent(mv.prompt)}`).then(d => { mv.data = d; moeBusy = false; mv.tok = Math.min(mv.tok < 0 ? 1e9 : mv.tok, d.tokens.length - 1); store.emit('moe', mv); })
+      .catch(e => { moeBusy = false; mv.data = null; toast(`expert routing: ${e.message}`, 'err'); });
+  }
+  store.on('moe', () => build());
+  function buildMoE(f, m) {
+    const mi = m.m.moe, E = mi.num_experts, cx0 = (m.x0 + m.x1) / 2, y0 = STREAM.y + m.dim.h + 3.2;
+    ensureMoe();
+    const R = st.moe.data?.layers?.[f.layer], t = R ? Math.max(0, Math.min(st.moe.tok < 0 ? R.idx.length - 1 : st.moe.tok, R.idx.length - 1)) : -1;
+    const chosen = new Map(R ? R.idx[t].map((e, i) => [e, R.w[t][i]]) : []);
+    const big = E > 64, nc = Math.ceil(Math.sqrt(E * (big ? 3.2 : 1.8))), nr = Math.ceil(E / nc), ew = 1.1, eg = big ? .3 : .45, rowH = big ? 1.9 : 2.5, hy = y0 + 3.2;
+    const rw = 3, rid = `mod:${f.layer}:${m.m.name}.${mi.router}`, eid = `mod:${f.layer}:${m.m.name}.${mi.experts}`;
+    const rb = box(cx0, y0, 0, rw, 1.1, 1.6, C.attn, {oid: rid, aria: `L${f.layer} router: scores every expert for each token, keeps the top ${mi.top_k ?? '?'}`});
+    rb.userData.router = true;
+    markBox(rb, edits[f.layer]?.router);
+    label(new THREE.Vector3(cx0, y0 + 1.1, 0), `router [${E} experts → top ${mi.top_k ?? '?'}]`, {oid: rid, cls: 'mod child'});
+    tube([new THREE.Vector3(cx0, y0 + 1.1, 0), new THREE.Vector3(cx0, STREAM.y + m.dim.h, 0)], C.edge, .03);
+    if (mi.shared) {                                              // a shared expert every token passes through
+      const sid = `mod:${f.layer}:${m.m.name}.${mi.shared}`, sx = cx0 - rw / 2 - 3.2;
+      box(sx, y0, 0, 2.4, 1.4, 1.6, C.norm, {oid: sid, aria: `L${f.layer} shared expert (always on)`});
+      label(new THREE.Vector3(sx, y0 + 1.4, 0), 'shared expert (always on)', {oid: sid, cls: 'mod child'});
+      tube([new THREE.Vector3(sx, y0 + 1.4, 0), new THREE.Vector3(cx0, STREAM.y + m.dim.h, 0)], C.edge, .03);
+    }
+    const tot = nc * (ew + eg) - eg;
+    for (let e = 0; e < E; e++) {
+      const col = e % nc, row = Math.floor(e / nc), cx = cx0 - tot / 2 + col * (ew + eg) + ew / 2, y = hy + row * rowH, w = chosen.get(e);
+      const on = w != null, eb = box(cx, y, 0, ew, 1.2, 1.2, on ? C.accent : C.norm, {oid: eid, aria: `L${f.layer} expert ${e}${on ? `, weight ${w.toFixed(3)} for this token` : ''}`});
+      eb.userData.expert = e; eb.userData.chosen = on;
+      const hit = edits[f.layer]?.experts.get(e);
+      if (!on) eb.material.setValues({transparent: true, opacity: hit ? .8 : R ? .35 : .8});
+      markBox(eb, hit);
+      if (!big || on) { const lb = label(new THREE.Vector3(cx, y + 1.2, 0), on ? `E${e} · ${w.toFixed(2)}` : `E${e}`, {oid: eid, cls: 'mod child', aria: `expert ${e}`}); lb.dataset.expert = e; }
+      tube([new THREE.Vector3(cx0, y0 + 1.1, 0), new THREE.Vector3(cx, y, 0)], on ? C.accent : C.edge, on ? .05 + .22 * w : .015, {opacity: on ? .95 : (R ? .12 : .3)});
+    }
+    label(new THREE.Vector3(cx0, hy + nr * rowH + .2, 0), `L${f.layer} · ${E} experts${R ? ` · token ${t} ${JSON.stringify(st.moe.data.tokens[t])} → experts ${[...chosen.keys()].join(', ')}` : ''} (click an expert to see its weights)`, {cls: 'wire'});
+    legendShow.push(R ? `experts: highlighted = the ${mi.top_k ?? ''} the router picked for the chosen token (thicker connection = larger router weight) · dim = not used for this token`
+      : 'experts: reading the router for the prompt…');
+    return {x: cx0, y: y0 - 1, w: Math.max(tot, rw + 8) + 8, top: hy + nr * rowH + 1.5};
+  }
+
   // ---------- component level: the focused module's real children, exploded above it
   function buildChildren() {
     const f = st.view.focus; if (st.view.level !== 'component' || !f) return null;
     const m = layout[f.layer]?.mods[f.mod]; if (!m) return null;
+    if (m.m.moe) return buildMoE(f, m);
     const kids = m.m.children || [];
     const size = c => Object.values(c.params || {}).reduce((s, sh) => s + (Array.isArray(sh) ? sh.reduce((a, b) => a * b, 1) : 0), 0);
     const ws = kids.map(c => Math.max(.6, Math.sqrt(size(c)) / 600)), gap = .9, total = ws.reduce((a, b) => a + b, 0) + gap * (kids.length - 1);
@@ -790,7 +898,7 @@ export function initScene(el) {
     kids.forEach((c, i) => {
       const oid = `mod:${f.layer}:${c.name}`, h = size(c) ? 0.8 + Math.log10(size(c)) * .5 : .6, cx = x + ws[i] / 2;
       const b = box(cx, y, 0, ws[i], h, 1.6, C[c.kind === 'proj' ? 'attn' : 'norm'] ?? C.norm, {oid, aria: `L${f.layer} ${c.name} ${c.type} ${shape(c.params?.weight)}`});
-      const lora = edits[f.layer]?.hl[c.name]; if (lora) { b.userData.edges.material.color.set(C.modified); b.material.emissive.set(C.modified).multiplyScalar(.28); }
+      markBox(b, pickCls(edits[f.layer]?.hl[c.name]));
       tube([new THREE.Vector3(cx, y, 0), new THREE.Vector3((m.x0 + m.x1) / 2, STREAM.y + m.dim.h, 0)], C.edge, .03);
       label(new THREE.Vector3(cx, y + h, 0), `${c.name.split('.').pop()} ${shape(c.params?.weight)}`, {oid, cls: 'mod child', aria: `L${f.layer} ${c.name} ${c.type} ${shape(c.params?.weight)}`});
       x += ws[i] + gap;
@@ -841,7 +949,7 @@ export function initScene(el) {
     const v = st.view, w = el.clientWidth || 800, h = el.clientHeight || 600, aspect = w / h, t = Math.tan(FOV * Math.PI / 360);
     let target, width, height = 12;
     if (v.level === 'model') { target = new THREE.Vector3(nL() * P / 2, 1, 2); width = nL() * P + 24; }
-    else if (v.level === 'component' && childFrame) { target = new THREE.Vector3(childFrame.x, childFrame.y + (childFrame.top ? (childFrame.top - childFrame.y) / 2 : 0), 0); width = Math.max(16, childFrame.w); height = childFrame.top ? 20 : 14; }
+    else if (v.level === 'component' && childFrame) { target = new THREE.Vector3(childFrame.x, childFrame.y + (childFrame.top ? (childFrame.top - childFrame.y) / 2 : 0), 0); width = Math.max(16, childFrame.w); height = childFrame.top ? Math.max(20, (childFrame.top - childFrame.y) * 1.08 + 2) : 14; }
     else { const s = spanOf(); const front = Number.isFinite(frontZ) ? Math.max(0, frontZ - 14) : 0; target = new THREE.Vector3((clampFirst(v.first) + s / 2) * P, 1.8, 3 + ghostZ / 2 + front / 2); width = s * P + 8; height = 18 + Math.abs(ghostZ) + front * .6;
       if (overTop) { target.y += 5 + (overTop - 12) / 2; height += 9 + (overTop - 12); } }
     flyTo(target, Math.max(width / 2 / t / aspect, height / 2 / t) * 1.25, dir);
@@ -894,7 +1002,7 @@ export function initScene(el) {
     if (u?.gnode || u?.gedge) return graphClick(u);          // graph: trace paths instead of opening the inspector
     if (!o && (gsel || focusSel != null)) { gsel = null; focusSel = null; return build(); }          // empty space clears a graph highlight
     if (u?.rot) store.set('rotSel', u.rot);
-    if (u?.oid) { pickedInScene = true; st.headHint = u.head != null ? {layer: +u.oid.split(':')[1], head: u.head} : null; store.select(u.oid); pickedInScene = false; }   // clicked in 3D: it is already in view, keep the camera
+    if (u?.oid) { pickedInScene = true; st.headHint = u.head != null ? {layer: +u.oid.split(':')[1], head: u.head} : null; st.expertHint = u.expert ?? null; store.select(u.oid); pickedInScene = false; }   // clicked in 3D: it is already in view, keep the camera
   });
   canvas.addEventListener('pointermove', e => {
     if (e.buttons) { tip.hidden = true; return; }
@@ -915,7 +1023,7 @@ export function initScene(el) {
     if (p?.kind === 'mod' && !e.altKey) { store.select(`mod:${p.layer}:${p.path}`); setLevel('component'); }
     else recentre(hitPoint(e));                // anything else (sphere, line, empty floor): orbit around that point
   });
-  labelsEl.addEventListener('click', e => { const n = e.target.closest('[data-oid]'); if (n) { st.headHint = n.dataset.head != null ? {layer: +n.dataset.oid.split(':')[1], head: +n.dataset.head} : null; store.select(n.dataset.oid); } });
+  labelsEl.addEventListener('click', e => { const n = e.target.closest('[data-oid]'); if (n) { st.headHint = n.dataset.head != null ? {layer: +n.dataset.oid.split(':')[1], head: +n.dataset.head} : null; st.expertHint = n.dataset.expert != null ? +n.dataset.expert : null; store.select(n.dataset.oid); } });
   labelsEl.addEventListener('dblclick', e => { const n = e.target.closest('[data-oid^="mod:"]'); if (n) setLevel('component'); });
 
   // wheel: slide along layers (accumulated so trackpads work); ctrl+wheel = zoom
@@ -987,6 +1095,28 @@ export function initScene(el) {
     const tex = new THREE.CanvasTexture(c); tex.magFilter = THREE.NearestFilter; tex.colorSpace = THREE.SRGBColorSpace; return tex;
   }
   const dims2 = n => [64, Math.ceil(n / 64)];
+  // see-through textures for the parts of a mixture-of-experts block. weights: an expert box shows ITS matrix (one slice of the fused tensor), the router box
+  // and the block show the router weights. neurons: an expert box shows its hidden activations for the chosen token, the router box its scores per expert.
+  const moeAct = {};
+  async function moeTexture(m, L, nm, mn) {
+    const base = `model.layers.${L}.${nm.split('.')[0]}`, e = m.userData.expert, isRt = m.userData.router;
+    try {
+      if (seeMode === 2) {
+        const first = Object.keys(mn.expert_params)[0];
+        const pname = e != null ? (mn.fused ? `${base}.experts.${first}` : `${base}.experts.${e}.${first}`) : `${base}.${mn.router}.weight`, q = e != null && mn.fused ? `&expert=${e}` : '', key = pname + q;
+        if (!wCache[key]) { const d = await api(`/api/model/tensor_img?name=${pname}&maxpx=96${q}`); wCache[key] = imgTexture(unb64(d.b64, d.h * d.w), d.w, d.h, d.absmax); }
+        return wCache[key];
+      }
+      if (e != null) {                                                  // neurons of one expert
+        const key = `${L}|${st.moe.prompt}|${st.moe.tok}`;
+        moeAct[key] ??= api(`/api/model/moe_expert_act?layer=${L}&prompt=${encodeURIComponent(st.moe.prompt)}&token=${st.moe.tok}`);
+        const d = await moeAct[key], vals = unb64(d.b64, d.n_experts * d.n).slice(e * d.n, (e + 1) * d.n);
+        return imgTexture(vals, 64, Math.ceil(d.n / 64), d.absmax);
+      }
+      const r = st.moe.data?.layers?.[L]; if (!r) return null;               // router: its softmax score for every expert at the chosen token
+      return imgTexture(Float32Array.from(r.probs_last), Math.min(64, r.probs_last.length), Math.ceil(r.probs_last.length / 64), Math.max(1e-6, ...r.probs_last));
+    } catch (err) { toast(`expert view: ${err.message}`, 'err'); return null; }
+  }
   async function applySee() {
     if (seeBtn) { seeBtn.textContent = `See through: ${SEE[seeMode]}`; seeBtn.setAttribute('aria-pressed', String(seeMode > 0)); }
     if (!seeMode || !pick.length) return;
@@ -999,12 +1129,18 @@ export function initScene(el) {
     const hd = st.structure?.head_dim || 128;
     for (const m of pick) {
       const o = m.userData.oid || ''; if (!o.startsWith('mod:')) continue;
-      const [, L, nm] = o.split(':'), kind = nm.startsWith('self_attn') ? 'attn' : nm.startsWith('mlp') ? 'mlp' : /norm/.test(nm) ? 'norm' : null; if (!kind) continue;
+      const [, L, nm] = o.split(':'), moeNode = st.structure?.layers?.[+L]?.modules?.find(x => x.moe && (nm === x.name || nm.startsWith(x.name + '.')))?.moe,
+        kind = nm.startsWith('self_attn') ? 'attn' : (nm.startsWith('mlp') || moeNode) ? 'mlp' : /norm/.test(nm) ? 'norm' : null; if (!kind) continue;
       if (kind === 'norm') {                                        // a norm weight is a 2048-vector: drawn as the squarest grid (32 x 64)
         if (seeMode !== 2) continue;
         const pname = `model.layers.${L}.${nm}.weight`;
         if (!wCache[pname]) { try { const d = await api(`/api/model/tensor_img?name=${pname}&maxpx=96`); wCache[pname] = imgTexture(unb64(d.b64, d.h * d.w), d.w, d.h, d.absmax); } catch (e) { continue; } }
         if (world !== myBuild) return; m.material.map = wCache[pname]; m.material.color.set(0xffffff); m.material.needsUpdate = true; requestRender(); continue;
+      }
+      if (moeNode && (seeMode === 2 || (seeMode === 1 && (m.userData.expert != null || m.userData.router)))) {
+        const tex = await moeTexture(m, +L, nm, moeNode); if (world !== myBuild) return;
+        if (tex) { m.material.map = tex; m.material.color.set(0xffffff); if (m.userData.expert != null) m.material.setValues({transparent: true, opacity: m.userData.chosen ? 1 : .8}); m.material.needsUpdate = true; requestRender(); }
+        continue;
       }
       const isHead = m.userData.head != null, h = m.userData.head;
       let tex = null;
@@ -1213,7 +1349,9 @@ export function initScene(el) {
   }).observe(stage);
   let framed = false;
   const rebuild = () => { build(); if (!framed && nL()) { framed = true; frameView(DIR0.clone()); } };
-  ['structure', 'stack', 'shown', 'artifacts', 'activeLoras'].forEach(ev => store.on(ev, rebuild));
+  ['structure', 'stack', 'shown', 'artifacts', 'activeLoras', 'queue'].forEach(ev => store.on(ev, rebuild));
+  let training = '';                       // rebuild when a directly-run training starts or ends
+  store.on('jobs', () => { const k = (st.jobs || []).filter(j => j.tool === 'train_moe' && j.status === 'running').map(j => j.id).join(); if (k !== training) { training = k; rebuild(); } });
   store.on('view', onView);
   store.on('selection', reveal);
   store.on('layout', () => requestRender());

@@ -108,7 +108,7 @@ def model_tensor(name: str, r0: int = 0, c0: int = 0, rows: int = 16, cols: int 
 
 
 @app.get("/api/model/tensor_img")
-def model_tensor_img(name: str, r0: int = 0, c0: int = 0, rows: int = 0, cols: int = 0, maxpx: int = 512):
+def model_tensor_img(name: str, r0: int = 0, c0: int = 0, rows: int = 0, cols: int = 0, maxpx: int = 512, expert: int = -1):
     """A region of one 2-D parameter as at most maxpx x maxpx values (float16, base64). Block f x f is reduced to its largest-|value|
     entry, so one pixel never hides an outlier; f == 1 means every pixel is one exact weight. Read-only."""
     import base64
@@ -118,6 +118,9 @@ def model_tensor_img(name: str, r0: int = 0, c0: int = 0, rows: int = 0, cols: i
     if p is None:
         raise ValueError(f"no parameter {name!r}")
     t = p.detach()
+    if t.dim() == 3:                                # fused expert weights (E, out, in): one expert's matrix
+        e = max(0, min(expert if expert >= 0 else 0, t.shape[0] - 1))
+        t = t[e]
     if t.dim() == 2:
         t2 = t
     else:                                           # a vector (norm weight, bias) is shown as the squarest A x B grid
@@ -144,7 +147,7 @@ def model_tensor_img(name: str, r0: int = 0, c0: int = 0, rows: int = 0, cols: i
         out = b.gather(-1, b.abs().argmax(-1, keepdim=True)).squeeze(-1)
     a = out.cpu().numpy()
     mx = float(np.abs(a).max()) or 1.0
-    return {"name": name, "shape": list(t.shape), "view": [int(R), int(C)], "dtype": str(t.dtype).replace("torch.", ""), "r0": r0, "c0": c0, "rows": rows, "cols": cols,
+    return {"name": name, "shape": list(t.shape), "expert": expert if p.dim() == 3 else None, "n_experts": int(p.shape[0]) if p.dim() == 3 else None, "view": [int(R), int(C)], "dtype": str(t.dtype).replace("torch.", ""), "r0": r0, "c0": c0, "rows": rows, "cols": cols,
             "f": f if fy == fx else max(fy, fx), "fy": fy, "fx": fx, "h": int(a.shape[0]), "w": int(a.shape[1]), "absmax": mx,
             "b64": base64.b64encode(a.astype(np.float16).tobytes()).decode()}
 
@@ -164,7 +167,14 @@ def model_act_img(prompt: str = "The capital of France is", use_stack: bool = Tr
     if key in _ACT_CACHE:
         return _ACT_CACHE[key]
     n = SESSION.n_layers if hasattr(SESSION, "n_layers") else len(SESSION.model.model.layers)
-    caps = [(l, site) for l in range(n) for site in ("attn_heads", "mlp_neurons")]
+    def mlp_site(l):                                   # a mixture-of-experts block has no single down_proj: show what the whole block outputs
+        try:
+            SESSION.module_for(l, "mlp_neurons")
+            return "mlp_neurons"
+        except Exception:
+            return "mlp_out"
+    msite = [mlp_site(l) for l in range(n)]
+    caps = [(l, site) for l in range(n) for site in ("attn_heads", msite[l])]
     _, cap, toks = forward(prompt, use_stack=use_stack, capture=caps)
 
     def pool(v, k=2048):
@@ -176,8 +186,8 @@ def model_act_img(prompt: str = "The capital of France is", use_stack: bool = Tr
     out = {"prompt": prompt, "tokens": toks, "layers": []}
     for l in range(n):
         row = {}
-        for site in ("attn_heads", "mlp_neurons"):
-            a = pool(cap[(l, site)]) if (l, site) in cap else pool(cap[f"{l}:{site}"])
+        for site, src in (("attn_heads", "attn_heads"), ("mlp_neurons", msite[l])):
+            a = pool(cap[(l, src)]) if (l, src) in cap else pool(cap[f"{l}:{src}"])
             row[site] = {"n": int(a.shape[0]), "absmax": float(np.abs(a).max()) or 1.0, "b64": base64.b64encode(a.astype(np.float16).tobytes()).decode()}
         out["layers"].append(row)
     _ACT_CACHE.clear(); _ACT_CACHE[key] = out
@@ -236,6 +246,117 @@ def model_resid_seq(prompt: str = "The capital of France is", cont: str = "", ch
                        "b64": base64.b64encode(v.astype(np.float16).tobytes()).decode()})
     out = {"prompt": prompt, "cont": cont, "pos": pos, "tokens": [toks[i] for i in pos], "n_prompt": n_p, "layers": layers}
     _SEQ_CACHE.clear(); _SEQ_CACHE[key] = out
+    return out
+
+
+_MOE_CACHE: dict = {}
+
+
+@app.get("/api/model/moe_routing")
+def model_moe_routing(prompt: str = "The capital of France is", chat: bool = False, use_stack: bool = True):
+    """For every mixture-of-experts layer: which experts each prompt token was routed to, and with what weight.
+    Read from the routers' own outputs during one real forward pass (so stack edits are included)."""
+    import torch
+    from wb.core.gen import forward
+    from wb.core.structure import moe_info
+    SESSION.require()
+    key = (prompt, chat, use_stack, str(STACK.describe()), id(SESSION.model))
+    if key in _MOE_CACHE:
+        return _MOE_CACHE[key]
+    got, hooks = {}, []
+    for li, L in enumerate(SESSION.layers):
+        for name, mod in L.named_children():
+            mi = moe_info(mod)
+            if not mi:
+                continue
+            def hook(_m, _a, out, li=li, mi=mi):
+                if isinstance(out, (tuple, list)) and len(out) >= 3:      # (router_logits, top_k_weights, top_k_index)
+                    logits, w, idx = out[0], out[1], out[2]
+                else:
+                    logits = out[0] if isinstance(out, (tuple, list)) else out
+                    k = mi["top_k"] or 2
+                    tv, idx = logits.float().reshape(-1, mi["num_experts"]).topk(k, dim=-1)
+                    w = torch.softmax(tv, -1)
+                E = mi["num_experts"]
+                got[li] = {"idx": idx.reshape(-1, idx.shape[-1]).cpu().tolist(),
+                           "w": [[round(float(x), 4) for x in r] for r in w.float().reshape(-1, w.shape[-1]).cpu().tolist()],
+                           "probs": torch.softmax(logits.float().reshape(-1, E), -1).cpu()}
+            hooks.append(getattr(mod, mi["router"]).register_forward_hook(hook))
+            break
+    try:
+        _, _, toks = forward(prompt, use_stack=use_stack, chat=chat)
+    finally:
+        for h in hooks:
+            h.remove()
+    layers = {}
+    for li, g in got.items():
+        E = g["probs"].shape[1]
+        load = [0] * E
+        for r in g["idx"]:
+            for e in r:
+                load[e] += 1
+        layers[li] = {"idx": g["idx"], "w": g["w"], "load": load,
+                      "probs_last": [round(float(x), 4) for x in g["probs"][-1].tolist()],
+                      "probs": [[round(float(x), 4) for x in r] for r in g["probs"].tolist()]}      # tokens x experts: the full score matrix
+    out = {"prompt": prompt, "tokens": toks, "layers": layers}
+    _MOE_CACHE.clear(); _MOE_CACHE[key] = out
+    return out
+
+
+_EXACT_CACHE: dict = {}
+
+
+@app.get("/api/model/moe_expert_act")
+def model_moe_expert_act(layer: int, prompt: str = "The capital of France is", token: int = -1, use_stack: bool = True):
+    """Every expert's hidden ("neuron") activations in one MoE layer for ONE token: act(gate(x)) * up(x), where x is the block's real
+    input captured during a forward pass. Includes experts the router did not pick (what they WOULD compute). Matrix (experts, hidden), float16."""
+    import base64
+    import numpy as np
+    import torch
+    from transformers.activations import ACT2FN
+    from wb.core.gen import forward
+    from wb.core.structure import moe_info
+    SESSION.require()
+    key = (layer, prompt, token, use_stack, str(STACK.describe()), id(SESSION.model))
+    if key in _EXACT_CACHE:
+        return _EXACT_CACHE[key]
+    L = SESSION.layers[layer]
+    blk = next(((n, m, moe_info(m)) for n, m in L.named_children() if moe_info(m)), None)
+    if blk is None:
+        raise ValueError(f"layer {layer} is not a mixture-of-experts layer")
+    _, mod, mi = blk
+    got = {}
+    h = mod.register_forward_pre_hook(lambda _m, a, kw=None: got.__setitem__("x", a[0].detach()))
+    try:
+        _, _, toks = forward(prompt, use_stack=use_stack)
+    finally:
+        h.remove()
+    x = got["x"].reshape(-1, got["x"].shape[-1])
+    t = max(0, min(token if token >= 0 else x.shape[0] - 1, x.shape[0] - 1))
+    xt = x[t].float()
+    act = ACT2FN[getattr(SESSION.model.config, "hidden_act", "silu")]
+    ex = getattr(mod, mi["experts"])
+    with torch.no_grad():
+        if mi["fused"] and hasattr(ex, "gate_up_proj_bias"):                       # gpt-oss: (E, H, 2I) + bias, interleaved gate/up, clamped
+            gu = torch.einsum("h,ehi->ei", xt, ex.gate_up_proj.float()) + ex.gate_up_proj_bias.float()
+            hid = ex._apply_gate(gu)
+        elif mi["fused"]:
+            gu = ex.gate_up_proj.float()                                    # (E, 2I, H): gate rows then up rows
+            g, u = torch.einsum("eih,h->ei", gu, xt).chunk(2, dim=-1)
+            hid = act(g) * u
+        else:
+            rows = []
+            for e in ex:
+                gate = getattr(e, "gate_proj", None) or getattr(e, "w1", None)
+                up = getattr(e, "up_proj", None) or getattr(e, "w3", None)
+                if gate is None or up is None:
+                    raise ValueError(f"cannot read the hidden activations of {type(e).__name__}")
+                rows.append(act(gate(xt.to(gate.weight.dtype)).float()) * up(xt.to(up.weight.dtype)).float())
+            hid = torch.stack(rows)
+    a = hid.cpu().numpy()
+    out = {"layer": layer, "token": t, "tokens": toks, "n_experts": int(a.shape[0]), "n": int(a.shape[1]),
+           "absmax": float(np.abs(a).max()) or 1.0, "b64": base64.b64encode(a.astype(np.float16).tobytes()).decode()}
+    _EXACT_CACHE.clear(); _EXACT_CACHE[key] = out
     return out
 
 
@@ -504,6 +625,8 @@ def artifact_delete(aid: int):
 
 @app.get("/api/artifacts")
 def artifacts(type: str | None = None):
+    from wb.core.moe_train import sync_models
+    sync_models()
     return db.list_artifacts(type)
 
 

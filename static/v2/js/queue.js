@@ -1,13 +1,14 @@
 // Run queue: collect tool runs ("Add to queue" in any tool form), then run them one after another from the top-bar Queue button.
 // Compatible make_direction items (same inputs except the layer) are merged into ONE run so the model is only run once over the data.
 import {runTool} from './api.js';
-import {poll} from './store.js';
+import {poll, store} from './store.js';
 import {esc, toast} from './ui.js';
 
 const KEY = 'wb.v2.queue';
 let items = []; try { items = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch { items = []; }
 let running = false, stopFlag = false, btn = null, pop = null;
-const save = () => { localStorage.setItem(KEY, JSON.stringify(items)); paint(); };
+const save = () => { localStorage.setItem(KEY, JSON.stringify(items)); paint(); store.emit('queue', items); };
+export const pendingItems = () => items.filter(i => i.state === 'waiting' || i.state === 'running');   // the scene outlines what these will touch
 const short = o => Object.entries(o).filter(([k, v]) => v !== '' && v !== false && !['pasted'].includes(k)).slice(0, 6).map(([k, v]) => `${k}=${String(v).slice(0, 18)}`).join(' ');
 
 export function addToQueue(tool, inputs) {
@@ -24,6 +25,10 @@ function plan() {
       const ls = [layer, ...String(more_layers || '').split(',').filter(Boolean)].filter(x => x !== undefined && x !== '');
       if (g) { g.layers.push(...ls); g.members.push(it); continue; }
       const entry = {tool: it.tool, base: it.inputs, layers: [...ls], members: [it]}; seen.set(key, entry); out.push(entry);
+    } else if (it.tool === 'train_moe') {                       // queued router / expert trainings with the same settings become ONE joint run
+      const {targets, name, ...rest} = it.inputs, key = 'moe' + JSON.stringify(rest), g = seen.get(key);
+      if (g) { g.base = {...g.base, targets: `${g.base.targets}; ${targets}`}; g.members.push(it); continue; }
+      const entry = {tool: it.tool, base: {...it.inputs}, members: [it]}; seen.set(key, entry); out.push(entry);
     } else out.push({tool: it.tool, base: it.inputs, members: [it]});
   }
   return out.map(e => {
@@ -50,7 +55,7 @@ async function runAll() {
 function paint() {
   if (btn) btn.textContent = `Queue (${items.filter(i => i.state === 'waiting').length})`;
   if (!pop || pop.hidden) return;
-  const p = plan(), merged = p.filter(s => s.merged).map(s => `${s.merged} make_direction layers merged into one run`).join('; ');
+  const p = plan(), merged = [...p.filter(s => s.merged).map(s => `${s.merged} make_direction layers merged into one run`), ...p.filter(s => s.tool === 'train_moe' && s.members.length > 1).map(s => `${s.members.length} MoE trainings run jointly: ${s.inputs.targets}`)].join('; ');
   pop.innerHTML = `<div class="q-h"><b>Run queue</b> <span class="faint">items run one after another; compatible direction builds are merged</span></div>
     <ul>${items.map((i, n) => `<li class="q-${i.state}"><span><b>${esc(i.tool)}</b> ${esc(short(i.inputs))}</span> <em>${i.state}${i.err ? ': ' + esc(i.err) : ''}</em> <button type="button" data-rm="${n}" ${i.state === 'running' ? 'disabled' : ''}>×</button></li>`).join('') || '<li class="faint">empty: use "Add to queue" next to Run in any tool form</li>'}</ul>
     ${merged ? `<p class="faint">${esc(merged)}</p>` : ''}

@@ -35,16 +35,21 @@ function headLayout(name, shape) {
 }
 
 export function weightView(name, shape, w) {
+  // fused mixture-of-experts weights are (experts, out, in): show one expert's matrix at a time, chosen from a dropdown
+  const E = shape.length === 3 ? shape[0] : 0;
+  let expert = E ? Math.min(E - 1, Math.max(0, +(store.state.expertHint ?? 0) || 0)) : -1;
+  if (E) shape = shape.slice(1);
   let R, C;
   if (shape.length === 2) [R, C] = shape;
   else { const n = shape.reduce((a, b) => a * b, 1); let A = Math.floor(Math.sqrt(n)); while (n % A) A--; R = A; C = n / A; }   // a vector is shown as the squarest A x B grid
   const asGrid = shape.length !== 2;
-  const editable = shape.length === 2 && name.endsWith('.weight');
+  const editable = shape.length === 2 && name.endsWith('.weight') && !E;
   const heads = headLayout(name, shape);
   const box = el('div', 'insp-tensor wv');
   box.innerHTML = `
     <div class="wv-ctl">
       <label class="wv-thr">show only |w| ≥ <input type="range" class="thr" min="0" max="100" step="0.5" value="0"> <b class="thrv"></b></label>
+      ${E ? `<label>${E} experts <select class="exp">${[...Array(E).keys()].map(i => `<option value="${i}"${i === expert ? ' selected' : ''}>E${i}</option>`).join('')}</select></label>` : ''}
       ${heads ? `<label>${heads.count} heads <select class="head"><option value="">all</option>${[...Array(heads.count).keys()].map(i => `<option value="${i}">H${i}</option>`).join('')}</select></label>` : ''}
       <button type="button" class="reset">whole matrix</button>
     </div>
@@ -56,7 +61,7 @@ export function weightView(name, shape, w) {
     <div class="insp-stats muted wv-meta"></div>
     <p class="insp-ro"><span class="tag">${editable ? 'edits go to the Stack' : 'read-only'}</span> ${editable
       ? 'Changing a weight adds it to a list of pending edits; "Confirm changes" puts the list on the Stack as one removable item. The stored weights are never rewritten.'
-      : 'This tensor cannot be edited here.'}</p>`;
+      : (E ? 'Fused expert weights are read-only here for now.' : 'This tensor cannot be edited here.')}</p>`;
   const cv = box.querySelector('.wv-cv'), ctx = cv.getContext('2d'), load = box.querySelector('.wv-loading'), read = box.querySelector('.wv-read'),
     thrIn = box.querySelector('.thr'), thrV = box.querySelector('.thrv'), meta = box.querySelector('.wv-meta'),
     selBox = box.querySelector('.wv-sel'), pendBox = box.querySelector('.wv-pend');
@@ -77,7 +82,7 @@ export function weightView(name, shape, w) {
   async function fetchRegion() {
     const my = ++tok; load.hidden = false;
     try {
-      const q = new URLSearchParams({name, r0: reg.r0, c0: reg.c0, rows: reg.rows, cols: reg.cols, maxpx: 512});
+      const q = new URLSearchParams({name, r0: reg.r0, c0: reg.c0, rows: reg.rows, cols: reg.cols, maxpx: 512, ...(E ? {expert} : {})});
       const d = await api(`/api/model/tensor_img?${q}`);
       if (my !== tok) return;
       if (d.rows === R && d.cols === C) gmax = Math.max(gmax, d.absmax);
@@ -86,6 +91,7 @@ export function weightView(name, shape, w) {
     } catch (e) { if (my === tok) box.querySelector('.wv-stage').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
     load.hidden = true;
   }
+  box.querySelector('.exp')?.addEventListener('change', e => { expert = +e.target.value; gmax = 0; sel = null; reg = {r0: 0, c0: 0, rows: R, cols: C}; fetchRegion(); });
   const refetch = () => { clearTimeout(timer); timer = setTimeout(fetchRegion, 90); };
 
   const geom = () => {

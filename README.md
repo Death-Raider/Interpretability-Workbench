@@ -43,6 +43,16 @@ python app.py
 
 Open <http://localhost:8770/v2>. The first start downloads the default model from the Hugging Face Hub, so it needs internet once.
 
+## Supported models
+
+The workbench loads any Hugging Face **text causal language model** that has a tokenizer and whose decoder layers sit at one of these paths: `model.layers` (Llama, Qwen, Mistral, Gemma, SmolLM), `transformer.h` (GPT-2), `gpt_neox.layers` (Pythia) or `model.decoder.layers` (OPT). Load one with `WB_MODEL`, the `load_model` tool, or a local folder or zip.
+
+**Mixture-of-experts models** (tested with `ibm-granite/granite-3.1-1b-a400m-base`, 32 experts, top-8) load too. Open a MoE block's component view and you see the router with every expert spread out above it and one connection per expert. For a prompt and token you choose, the experts the router actually picked are highlighted (thicker connection = larger router weight). Click an expert to open its weight matrix. Expert weights are read-only for now.
+
+Not supported: diffusion models, image/audio/vision models, plain MLPs or other networks with no tokenizer, encoder-only models, and models that need `trust_remote_code`. If you try one, the error says which requirement failed, and your current model stays loaded.
+
+To experiment with a tiny network, make a small Llama or GPT-2 style config (a few layers, small `hidden_size`) with a small tokenizer and save both with `save_pretrained`. It loads like any other model.
+
 ## Configuration
 
 | Variable | Default | Meaning |
