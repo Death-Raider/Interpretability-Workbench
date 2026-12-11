@@ -88,6 +88,17 @@ def collect_aligned(texts: list[str], sources: list[tuple[int, str, str]], max_t
     return X, toks, {"n_tokens": int(len(X)), "dropped_outliers": int((~keep).sum()), "median_norms": med.tolist()}
 
 
+def val_split(N: int, val_frac: float, ctx=None) -> int:
+    """How many of N tokens to hold out (normally at least 256). Small runs go ahead with a smaller hold-out and a warning."""
+    if N < 2:
+        raise ValueError(f"only {N} token(s) collected: need at least 2 to train")
+    n_val = min(max(256, int(N * val_frac)), max(1, N // 5))      # never take more than a fifth away from training
+    if ctx and N < 10_000:
+        ctx.log(f"WARNING: only {N} tokens collected ({N - n_val} to train, {n_val} held out). Training will run, but a dictionary "
+                f"needs tens of thousands of tokens: expect overfitting and unreliable features / metrics. Use a larger dataset.")
+    return n_val
+
+
 def _scale(x: torch.Tensor) -> float:
     return float(x.shape[-1] ** 0.5 / x.float().norm(dim=-1).mean())
 
@@ -103,7 +114,7 @@ def train_transcoder(x_in: torch.Tensor, y: torch.Tensor, n_feat: int, k: int, s
     s_in, s_out = _scale(x_in), _scale(y)
     N = len(x_in)
     perm = torch.randperm(N)
-    n_val = max(256, int(N * val_frac))
+    n_val = val_split(N, val_frac, ctx)
     vi, ti = perm[:n_val], perm[n_val:]
     X = (x_in.float() * s_in).to(device)
     Y = (y.float() * s_out).to(device)
@@ -244,7 +255,7 @@ def train_crosscoder(X: torch.Tensor, n_feat: int, k: int, steps: int, lr: float
     scales = [_scale(X[:, s]) for s in range(S)]
     Xs = (X.float() * torch.tensor(scales)[None, :, None]).to(device)
     perm = torch.randperm(N)
-    n_val = max(256, int(N * val_frac))
+    n_val = val_split(N, val_frac, ctx)
     vi, ti = perm[:n_val].to(device), perm[n_val:].to(device)
     g = torch.Generator().manual_seed(0)
     W_dec = torch.randn(n_feat, S, d, generator=g)

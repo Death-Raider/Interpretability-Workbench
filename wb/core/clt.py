@@ -16,6 +16,7 @@ from pathlib import Path
 import torch
 from safetensors.torch import load_file, save_file
 
+from .coders import val_split
 from .session import SESSION
 
 
@@ -128,7 +129,7 @@ def train_clt(Xin: torch.Tensor, Yout: torch.Tensor, n_feat: int, k: int, steps:
     sin_t = torch.tensor(s_in, device=device)[None, :, None]
     sout_t = torch.tensor(s_out, device=device)[None, :, None]
     perm = torch.randperm(N)
-    n_val = max(256, int(N * val_frac))
+    n_val = val_split(N, val_frac, ctx)
     vi, ti = perm[:n_val], perm[n_val:]
     g = torch.Generator().manual_seed(0)
     W_dec = []

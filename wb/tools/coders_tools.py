@@ -125,6 +125,8 @@ class TCIn(BaseModel):
     layer: int = Field(14, description="input layer: the transcoder reads (layer, in_site); default = that MLP's input (after the norm)")
     in_site: str = Field("mlp_in", description="where it reads: resid_pre | attn_out | mlp_in | mlp_out | resid_post",
                          json_schema_extra={"choices": "sites:transcoder"})
+    more_layers: str = Field("", description="extra layers, e.g. 5,7: one separate transcoder per layer, all with these settings. The "
+                                             "activations of every layer are collected in ONE pass, then the transcoders train one by one")
     out_layer: int = Field(-1, description="layer it predicts at; -1 = same as layer. A later layer makes a SPAN transcoder "
                                            "(e.g. L4 mlp_in -> L6 mlp_out); the layers between are skipped over")
     out_site: str = Field("mlp_out", description="what it predicts: resid_pre | attn_out | mlp_in | mlp_out | resid_post "
@@ -179,6 +181,11 @@ def _heldout_ev(tc, X: torch.Tensor, dev) -> float:
       "Run with confirm off first for a time + memory estimate.", TCIn, long=True)
 def train_transcoder_tool(inp: TCIn, ctx):
     SESSION.require()
+    layers = list(dict.fromkeys([inp.layer] + [int(x) for x in inp.more_layers.replace(" ", "").split(",") if x]))
+    for L_ in layers:
+        _check_layer(L_)
+    if len(layers) > 1 and inp.out_layer >= 0:
+        raise ValueError("more_layers trains one transcoder inside each layer: leave out_layer at -1")
     _check_layer(inp.layer)
     lo = inp.layer if inp.out_layer < 0 else inp.out_layer
     _check_layer(lo)
@@ -203,10 +210,43 @@ def train_transcoder_tool(inp: TCIn, ctx):
             lambda Xs, bs: C.train_transcoder(Xs[:, 0], Xs[:, 1], n_feat, inp.k, 50, inp.lr, bs, dev, skip=inp.skip))
         txt = _estimate_text(f"transcoder {what} ({n_feat} features, k={inp.k}, condition {inp.condition})",
                              n_exp, collect_sec, t_step, inp.steps, mem, dev)
+        if len(layers) > 1:
+            txt += f"\n(estimate for one layer; {len(layers)} layers share the collection pass, then train one by one)"
         return _estimate_result(txt, Xs, n_exp, collect_sec, t_step, mem)
 
-    X, _, st = C.collect_aligned(train_texts, srcs, inp.max_tokens, inp.max_length, ctx=ctx)
-    ctx.log(f"collected {st['n_tokens']} tokens ({st['dropped_outliers']} outliers dropped)")
+    # ---- collect every layer in one pass, then train one transcoder at a time
+    all_srcs = [(L_, s_, inp.condition) for L_ in layers for s_ in (inp.in_site, inp.out_site)] if len(layers) > 1 else srcs
+    all_srcs = list(dict.fromkeys(all_srcs))
+    X_all, _, _ = C.collect_aligned(train_texts, all_srcs, inp.max_tokens, inp.max_length, outlier_x=float("inf"), ctx=ctx)
+    H_all, _, _ = C.collect_aligned(held, all_srcs, 10 ** 9, inp.max_length, outlier_x=float("inf"))
+    results = []
+    for n, L_ in enumerate(layers):
+        lo_ = L_ if inp.out_layer < 0 else inp.out_layer
+        cols = [all_srcs.index((L_, inp.in_site, inp.condition)), all_srcs.index((lo_, inp.out_site, inp.condition))]
+        if len(layers) > 1:
+            ctx.log(f"transcoder {n + 1} of {len(layers)}: layer {L_}")
+        one = inp.model_copy(update={"layer": L_, "name": f"{inp.name}_L{L_}" if inp.name and len(layers) > 1 else inp.name})
+        results.append(_train_one_transcoder(one, ctx, lo_, _drop_outliers(X_all[:, cols]), _drop_outliers(H_all[:, cols]), held, span, dev))
+    if len(results) == 1:
+        return results[0]
+    return {"text": "\n\n".join(r["text"] for r in results), "plots": [pl for r in results for pl in r["plots"]],
+            "data": {f"L{L_}": r["data"] for L_, r in zip(layers, results)}, "artifacts": [a for r in results for a in r["artifacts"]],
+            "table": P.table(["metric"] + [f"L{L_}" for L_ in layers],
+                             [[row[0]] + [r["table"]["rows"][i][1] for r in results] for i, row in enumerate(results[0]["table"]["rows"])])}
+
+
+def _drop_outliers(X: torch.Tensor, outlier_x: float = 8.0) -> torch.Tensor:
+    """The norm filter of collect_aligned, applied per layer pair so a joint run trains on the same tokens as a single run."""
+    norms = X.float().norm(dim=-1)
+    return X[(norms <= outlier_x * norms.median(0).values).all(1)]
+
+
+def _train_one_transcoder(inp: TCIn, ctx, lo: int, X: torch.Tensor, Xh: torch.Tensor, held: list[str], span: bool, dev) -> dict:
+    d = SESSION.d_model
+    n_feat = d * inp.expansion
+    srcs = [(inp.layer, inp.in_site, inp.condition), (lo, inp.out_site, inp.condition)]
+    what = (f"L{inp.layer} {inp.in_site} -> L{lo} {inp.out_site}" if span else f"L{inp.layer}") + (" + skip" if inp.skip else "")
+    ctx.log(f"collected {len(X)} tokens")
     tc, hist, met = C.train_transcoder(X[:, 0], X[:, 1], n_feat, inp.k, inp.steps, inp.lr, inp.batch, dev, ctx, skip=inp.skip)
     n_tok = int(len(X))
     del X
@@ -221,9 +261,7 @@ def train_transcoder_tool(inp: TCIn, ctx):
     tc.save(folder)
 
     ctx.log("evaluating on held-out texts")
-    Xh, _, _ = C.collect_aligned(held, srcs, 10 ** 9, inp.max_length)
     ev_held = _heldout_ev(tc, Xh, dev)
-    del Xh
     ev = _eval_transcoder(tc, lo, inp.out_site, inp.condition, held, inp.max_length, dev)
     ratio = ev["kl_replace"] / max(ev["kl_zero_mlp"], 1e-12)
     steps_x = [round((i + 1) * inp.steps / len(hist["fvu"])) for i in range(len(hist["fvu"]))]

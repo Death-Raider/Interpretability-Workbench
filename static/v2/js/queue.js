@@ -25,6 +25,11 @@ function plan() {
       const ls = [layer, ...String(more_layers || '').split(',').filter(Boolean)].filter(x => x !== undefined && x !== '');
       if (g) { g.layers.push(...ls); g.members.push(it); continue; }
       const entry = {tool: it.tool, base: it.inputs, layers: [...ls], members: [it]}; seen.set(key, entry); out.push(entry);
+    } else if (it.tool === 'train_transcoder' && !it.inputs.name && !(it.inputs.out_layer >= 0)) {     // same settings, other layer: one run, activations collected once
+      const {layer = 14, more_layers, name, ...rest} = it.inputs, key = 'tc' + JSON.stringify(rest), g = seen.get(key);
+      const ls = [layer, ...String(more_layers || '').split(',').filter(Boolean)].map(String);
+      if (g) { g.base = {...g.base, more_layers: [...new Set([...g.layers, ...ls])].slice(1).join(',')}; g.layers.push(...ls); g.members.push(it); continue; }
+      const entry = {tool: it.tool, base: {...it.inputs}, layers: ls, members: [it]}; seen.set(key, entry); out.push(entry);
     } else if (it.tool === 'train_moe') {                       // queued router / expert trainings with the same settings become ONE joint run
       const {targets, name, ...rest} = it.inputs, key = 'moe' + JSON.stringify(rest), g = seen.get(key);
       if (g) { g.base = {...g.base, targets: `${g.base.targets}; ${targets}`}; g.members.push(it); continue; }
@@ -55,8 +60,8 @@ async function runAll() {
 function paint() {
   if (btn) btn.textContent = `Queue (${items.filter(i => i.state === 'waiting').length})`;
   if (!pop || pop.hidden) return;
-  const p = plan(), merged = [...p.filter(s => s.merged).map(s => `${s.merged} make_direction layers merged into one run`), ...p.filter(s => s.tool === 'train_moe' && s.members.length > 1).map(s => `${s.members.length} MoE trainings run jointly: ${s.inputs.targets}`)].join('; ');
-  pop.innerHTML = `<div class="q-h"><b>Run queue</b> <span class="faint">items run one after another; compatible direction builds are merged</span></div>
+  const p = plan(), merged = [...p.filter(s => s.merged).map(s => `${s.merged} make_direction layers merged into one run`), ...p.filter(s => s.tool === 'train_transcoder' && s.members.length > 1).map(s => `${s.members.length} transcoders: activations collected once, then trained one by one`), ...p.filter(s => s.tool === 'train_moe' && s.members.length > 1).map(s => `${s.members.length} MoE trainings run jointly: ${s.inputs.targets}`)].join('; ');
+  pop.innerHTML = `<div class="q-h"><b>Run queue</b> <span class="faint">items run one after another; compatible direction builds, transcoders and MoE trainings are merged</span></div>
     <ul>${items.map((i, n) => `<li class="q-${i.state}"><span><b>${esc(i.tool)}</b> ${esc(short(i.inputs))}</span> <em>${i.state}${i.err ? ': ' + esc(i.err) : ''}</em> <button type="button" data-rm="${n}" ${i.state === 'running' ? 'disabled' : ''}>×</button></li>`).join('') || '<li class="faint">empty: use "Add to queue" next to Run in any tool form</li>'}</ul>
     ${merged ? `<p class="faint">${esc(merged)}</p>` : ''}
     <div class="q-b"><button type="button" class="primary" data-q="run" ${running || !p.length ? 'disabled' : ''}>Run queue</button> <button type="button" data-q="stop" ${running ? '' : 'disabled'}>Stop after current</button> <button type="button" data-q="clear">Clear finished</button> <button type="button" data-q="all">Clear all</button></div>`;

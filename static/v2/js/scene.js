@@ -789,7 +789,7 @@ export function initScene(el) {
   const building = () => (st.jobs || []).filter(j => j.status === 'running' && BUILDS[j.tool]);
   function jobLayers(j) {
     const inp = jobInputs[j.run_id]; if (!inp || inp === 'loading') return [];
-    if (j.tool === 'train_transcoder') return [+inp.layer, +(inp.out_layer >= 0 ? inp.out_layer : inp.layer)];
+    if (j.tool === 'train_transcoder') return [+inp.layer, +(inp.out_layer >= 0 ? inp.out_layer : inp.layer), ...String(inp.more_layers || '').split(',').filter(x => x.trim()).map(Number)];
     if (j.tool === 'train_clt') return cltLayers({layers: String(inp.layers || '')});
     if (j.tool === 'clt_graph') return [+inp.src_layer, +inp.dst_layer].filter(Number.isFinite);
     if (j.tool === 'train_crosscoder') return String(inp.sources || '').split(/\n/).map(l => parseInt(l)).filter(Number.isFinite);
