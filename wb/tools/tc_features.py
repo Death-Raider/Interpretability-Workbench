@@ -32,6 +32,7 @@ from ..core import plots as P
 from ..core.hooks import STACK
 from ..core.registry import tool
 from ..core.session import SESSION
+from ..core.structure import moe_router
 from .sae_tools import _clean
 
 GROUP = "Coders"
@@ -70,9 +71,7 @@ class CFIn(FeatureIn):
 
 def _moe_gate(layer: int):
     """The router module of this layer's MoE block, or None for a dense model."""
-    mlp = getattr(SESSION.layers[layer], "mlp", None)
-    g = getattr(mlp, "gate", None)
-    return g if g is not None and hasattr(g, "weight") and getattr(mlp, "experts", None) is not None else None
+    return moe_router(layer)[0]
 
 
 def uniform_router(gate) -> bool:
@@ -225,8 +224,8 @@ def _report(aid: int, kind: str, layer: int, inp: FeatureIn, ctx):
         if uniform_router(gate):
             notes.append("routing: this model's router weights are all zero, so every token is spread evenly over the experts "
                          "and the expert columns carry no information (an upcycled MoE until its router is trained).")
-        k_top = int(getattr(SESSION.model.config, "num_experts_per_tok", 2))
-        E = int(getattr(SESSION.model.config, "num_experts", gate.weight.shape[0]))
+        mi = moe_router(rl)[1]
+        k_top, E = int(mi["top_k"] or 2), int(mi["num_experts"])
         ctx.log("routing pass")
         seen = sorted({ti for ti, _, _ in toks})
         store = _routing_pass([(ti, ids_of(ti)) for ti in seen], rl, k_top, inp.max_length)

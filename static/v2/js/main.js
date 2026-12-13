@@ -47,6 +47,8 @@ async function stopAll() {
   toast('Cancel requested'); poll();
 }
 
+const phone = matchMedia('(max-width: 760px)');   // see css/mobile.css: the rails are drawers there
+
 function collapse(side) {
   const app = $('app');
   app.classList.toggle(`${side}-collapsed`);
@@ -55,6 +57,13 @@ function collapse(side) {
   $(`toggle-${side}`).setAttribute('aria-label', label);
   $(`toggle-${side}`).title = `${label} (Ctrl+${side === 'left' ? '[' : ']'})`;
   store.emit('layout', null);
+  const other = side === 'left' ? 'right' : 'left';          // one drawer at a time on a phone
+  if (phone.matches && !on && !app.classList.contains(`${other}-collapsed`)) collapse(other);
+}
+
+function closeDrawers() {
+  if (!phone.matches) return;
+  for (const side of ['left', 'right']) if (!$('app').classList.contains(`${side}-collapsed`)) collapse(side);
 }
 
 async function boot() {
@@ -77,7 +86,11 @@ async function boot() {
   initInspector($('inspectors'));
   await Promise.all([loadStatic(), loadArtifacts()]);
   await poll();
-  setInterval(poll, 2500);
+  closeDrawers();                                            // a phone starts on the model
+  store.on('selection', closeDrawers); store.on('openTool', closeDrawers);
+  $('scene').addEventListener('pointerdown', closeDrawers);
+  const tick = async () => { try { await poll(); } finally { setTimeout(tick, 2500); } };   // never two polls at once
+  setTimeout(tick, 2500);
 }
 
 boot().catch(e => { document.body.insertAdjacentHTML('afterbegin', `<p class="err" style="padding:12px">UI failed to start: ${esc(e.message)}</p>`); });

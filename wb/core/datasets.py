@@ -11,6 +11,7 @@ from __future__ import annotations
 import itertools
 import json
 import random
+import re
 import time
 from pathlib import Path
 
@@ -156,6 +157,18 @@ def _stream_field(repo, config, split, field, n, max_chars, desc, cb=None):
     return out
 
 
+def _gsm8k_probe(n: int = 50, cb=None) -> list[dict]:
+    from datasets import load_dataset
+    out = []
+    for row in load_dataset("openai/gsm8k", "main", split="train", streaming=True):
+        out.append({"input": row["question"], "target": row["answer"], "category": "default"})
+        if cb:
+            cb("gsm8k_probe", len(out), n)
+        if len(out) >= n:
+            break
+    return out
+
+
 def builtin_corpus_mix(samples_per_source: int = 300, max_chars: int = 400, seed: int = 0, cb=None) -> list[dict]:
     """The SmolLM3 CorpusBuilder mix: prose, maths, commonsense, instructions, arithmetic."""
     rng = random.Random(seed)
@@ -179,11 +192,15 @@ BUILTINS = {
     "probe_words": ("probe", "knowledge / refusal / neutral / reasoning next-word probes"),
     "contrast_sentiment": ("contrast", "positive vs negative sentences"),
     "country_capitals": ("probe", "country -> capital facts ('The capital of X is' -> ' Y'; category = the country)"),
+    "alpaca_small": ("corpus", "100 ordinary instructions from tatsu-lab/alpaca (downloads on first use)"),
+    "gsm8k_probe": ("probe", "50 worked maths problems from gsm8k (downloads on first use)"),
 }
 
 
 # ---------------- save / load ----------------
 def _save(name: str, kind: str, source: str, spec: dict, rows: list[dict]) -> dict:
+    if not name.strip() or name.startswith(".") or re.search(r'[\\/:*?"<>|]', name):
+        raise ValueError(f"dataset name {name!r} cannot contain path characters")
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {KINDS}")
     if not rows:
@@ -201,13 +218,40 @@ def _save(name: str, kind: str, source: str, spec: dict, rows: list[dict]) -> di
 def get(name: str) -> dict:
     d = db.q("SELECT * FROM datasets WHERE name=?", (name,), one=True)
     if not d:
+        d = next((u for u in _unregistered() if u["name"] == name), None)
+        if d:
+            return d
         raise KeyError(f"dataset {name!r} not found")
     d["spec"] = json.loads(d["spec"] or "{}")
     return d
 
 
+def _unregistered() -> list[dict]:
+    """data/datasets/*.jsonl files that rows() can read but that have no database entry."""
+    known = {r["name"] for r in db.q("SELECT name FROM datasets")}
+    out = []
+    for p in sorted((db.DATA / "datasets").glob("*.jsonl")):
+        if p.stem in known:
+            continue
+        with open(p, encoding="utf-8") as f:
+            lines = [l for l in f if l.strip()]
+        try:
+            first = json.loads(lines[0])
+            kind = "probe" if "target" in first else "contrast" if "a" in first else "corpus"
+        except (IndexError, ValueError, TypeError):
+            continue
+        out.append({"id": None, "name": p.stem, "kind": kind, "source": "file", "spec": {}, "path": str(p),
+                    "n_rows": len(lines), "created": p.stat().st_mtime})
+    return out
+
+
 def list_all() -> list[dict]:
-    return db.q("SELECT id,name,kind,source,n_rows,created FROM datasets ORDER BY name")
+    """Every dataset a tool can be given: registered, loose files, and built-ins not built yet (n_rows None)."""
+    out = db.q("SELECT id,name,kind,source,n_rows,created FROM datasets ORDER BY name") + _unregistered()
+    have = {d["name"] for d in out}
+    out += [{"id": None, "name": k, "kind": v[0], "source": "builtin", "n_rows": None, "created": None}
+            for k, v in BUILTINS.items() if k not in have]
+    return sorted(out, key=lambda d: d["name"])
 
 
 def rows(name: str, limit: int | None = None) -> list[dict]:
@@ -217,7 +261,10 @@ def rows(name: str, limit: int | None = None) -> list[dict]:
     except KeyError:
         path = db.DATA / "datasets" / f"{name}.jsonl"
         if not path.exists():
-            raise
+            if name not in BUILTINS:
+                raise KeyError(f"dataset {name!r} not found: it does not ship with the workbench, so add your own "
+                               f"with this name or pick another one in the form") from None
+            path = add_builtin(name)["path"]       # a built-in used as a default: build it on first use
     with open(path, encoding="utf-8") as f:
         return [json.loads(line) for line in itertools.islice((l for l in f if l.strip()), limit)]
 
@@ -252,6 +299,10 @@ def add_builtin(key: str, name: str | None = None, samples_per_source: int = 300
         r = [{"a": a, "b": b} for a, b in CONTRAST_SENTIMENT]
     elif key == "country_capitals":
         r = [{"input": f"The capital of {c} is", "target": f" {cap}", "category": c} for c, cap in COUNTRY_CAPITALS]
+    elif key == "alpaca_small":
+        r = [{"text": t} for t in _stream_field("tatsu-lab/alpaca", None, "train", "instruction", 100, 400, key, cb)]
+    elif key == "gsm8k_probe":
+        r = _gsm8k_probe(cb=cb)
     else:
         raise KeyError(f"unknown builtin {key!r}; choose from {list(BUILTINS)}")
     return _save(name, BUILTINS[key][0], "builtin", {"key": key, "samples_per_source": samples_per_source}, r)

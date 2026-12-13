@@ -17,8 +17,13 @@ export const del = url => api(url, {method: 'DELETE'});
 export async function runTool(name, inputs, onJob = () => {}) {
   const r = await post(`/api/run/${name}`, inputs);
   if (!r.job) { if (r.error) throw Object.assign(new Error(r.error), {result: r}); return r; }
-  for (;;) {
-    const j = await api(`/api/jobs/${r.job}`);
+  for (let fails = 0; ;) {
+    let j;
+    try { j = await api(`/api/jobs/${r.job}`); fails = 0; }
+    catch (e) {                                        // one dropped request does not mean the job failed
+      if (++fails >= 5) throw e;
+      await new Promise(ok => setTimeout(ok, 1500)); continue;
+    }
     onJob(j);
     if (j.status !== 'running') {
       const run = await api(`/api/runs/${j.run_id}`);

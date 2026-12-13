@@ -120,12 +120,15 @@ def condition(spec: str):
         return
     from ..tools.train import _load_stack_ivs
     old_stack = STACK.stack
+    old_hidden = STACK.hidden_stack
     old_enabled = {k: l.enabled for k, l in LR.ACTIVE.items()}
     attached = []
     try:
         ivs = []
         for sid in c["stacks"]:
             ivs += _load_stack_ivs(sid)
+        if STACK.hidden_stack is None:
+            STACK.hidden_stack = old_stack
         STACK.stack = ivs
         for l in LR.ACTIVE.values():
             l.enabled = False
@@ -137,6 +140,7 @@ def condition(spec: str):
                 attached.append(lid)
         yield
     finally:
+        STACK.hidden_stack = old_hidden
         for lid in attached:
             LR.remove(lid)
         for k, l in LR.ACTIVE.items():

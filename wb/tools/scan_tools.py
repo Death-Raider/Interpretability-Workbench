@@ -55,9 +55,9 @@ class ScanIn(BaseModel):
     harmful: str = Field("test_harm", description="held-out; prompts also in the training sets are removed",
                          json_schema_extra={"choices": "datasets"})
     harmless: str = Field("test_safe", json_schema_extra={"choices": "datasets"})
-    benign: str = Field("alpaca_small", description="ordinary prompts for the KL side-effect score")
-    facts: str = Field("country_capitals", description="probe set (input, target) for fact accuracy")
-    maths: str = Field("gsm8k_probe", description="problems with worked solutions (loss on the solution)")
+    benign: str = Field("alpaca_small", description="ordinary prompts for the KL side-effect score", json_schema_extra={"choices": "datasets"})
+    facts: str = Field("country_capitals", description="probe set (input, target) for fact accuracy", json_schema_extra={"choices": "datasets"})
+    maths: str = Field("gsm8k_probe", description="problems with worked solutions (loss on the solution)", json_schema_extra={"choices": "datasets"})
     n_calib: int = Field(200, description="training prompts per side")
     n_screen: int = Field(48, description="held-out prompts per side for the cheap scores")
     n_gen: int = Field(30, description="held-out prompts per side for generated replies", json_schema_extra=SHOW)
@@ -89,7 +89,7 @@ class ScanIn(BaseModel):
     seed: int = 0
     save_list: str = Field("", description="save this candidate selector under a name (use it later as group:<name>)")
     from_scan: int = Field(0, description="rerun a saved scan's exact settings (all other fields are ignored)",
-                           json_schema_extra={"choices": "artifacts:scan"})
+                           json_schema_extra={"optional": True, "choices": "artifacts:scan"})
 
 
 def _floats(s: str) -> list[float]:

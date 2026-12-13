@@ -26,7 +26,7 @@ TOP_OVERLAP = 10
 class DiffIn(BaseModel):
     analysis: Literal["activation_patching", "head_ablation_scan", "neuron_attribution", "logit_metric"] = \
         "activation_patching"
-    conditions: str = Field("base\nstack:30\nlora:31", json_schema_extra={"multiline": True},
+    conditions: str = Field("base", json_schema_extra={"multiline": True},
                             description="one condition per line (base | current | stack:<id> | lora:<id> | a+b); "
                                         "the first line is the reference")
     clean: str = Field("The capital of France is", json_schema_extra={"multiline": True})

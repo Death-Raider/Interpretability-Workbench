@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS artifacts(
 CREATE TABLE IF NOT EXISTS runs(
   id INTEGER PRIMARY KEY, tool TEXT, inputs TEXT, stack TEXT, model TEXT,
   status TEXT, summary TEXT, result_path TEXT, started REAL, seconds REAL);
+CREATE TABLE IF NOT EXISTS seq(name TEXT PRIMARY KEY, last INTEGER);
 """)
 _conn.commit()
 
@@ -45,9 +46,22 @@ def insert(sql: str, args=()) -> int:
 
 
 # ---------- artifacts ----------
+# Caches and files are keyed by artifact id, so the id of a deleted artifact must never be handed out again
+# (a plain SQLite rowid reuses the newest one). `seq` remembers the highest id ever deleted.
+_LAST_ID = """SELECT MAX(IFNULL((SELECT last FROM seq WHERE name='artifacts'), 0),
+                        IFNULL((SELECT MAX(id) FROM artifacts), 0))"""
+
+
 def add_artifact(name: str, type_: str, model: str | None, meta: dict, path: str) -> int:
-    return insert("INSERT INTO artifacts(name,type,model,meta,path,created) VALUES(?,?,?,?,?,?)",
+    return insert(f"INSERT INTO artifacts(id,name,type,model,meta,path,created) VALUES(({_LAST_ID})+1,?,?,?,?,?,?)",
                   (name, type_, model, json.dumps(meta), path, time.time()))
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    """Write next to the target, then rename over it: a crash never leaves half a file."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
 
 
 def get_artifact(aid: int) -> dict:
@@ -75,6 +89,7 @@ def delete_artifact(aid: int) -> None:
         shutil.rmtree(p)
     elif p and p.exists():
         p.unlink()
+    q(f"INSERT OR REPLACE INTO seq(name,last) VALUES('artifacts', ({_LAST_ID}))")
     q("DELETE FROM artifacts WHERE id=?", (aid,))
 
 

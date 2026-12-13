@@ -82,9 +82,9 @@ class DirIn(BaseModel):
     contrast: str = Field("contrast_sentiment", description="source = contrast dataset (a minus b)",
                           json_schema_extra={"choices": "datasets:contrast", "show_if": {"source": ["contrast dataset"]}})
     dataset_a: str = Field("", description="source = two datasets: side A",
-                           json_schema_extra={"choices": "datasets", "show_if": {"source": ["two datasets"]}})
+                           json_schema_extra={"optional": True, "choices": "datasets", "show_if": {"source": ["two datasets"]}})
     dataset_b: str = Field("", description="source = two datasets: side B",
-                           json_schema_extra={"choices": "datasets", "show_if": {"source": ["two datasets"]}})
+                           json_schema_extra={"optional": True, "choices": "datasets", "show_if": {"source": ["two datasets"]}})
     prompt_a: str = Field("I love this, it is wonderful.", description="source = two prompts",
                           json_schema_extra={"show_if": {"source": ["two prompts"]}})
     prompt_b: str = Field("I hate this, it is terrible.", description="source = two prompts",
@@ -99,7 +99,7 @@ class DirIn(BaseModel):
     normalise: bool = Field(True, description="save as a unit vector (coefficients then are in residual units)")
     name: str = "direction"
     compare_to: str = Field("", description="cosine with this direction (blank = skip; or 'previous' = last saved vector)",
-                            json_schema_extra={"choices": "directions"})
+                            json_schema_extra={"optional": True, "choices": "directions"})
     pasted: str = Field("", description="numbers when compare_to = paste",
                         json_schema_extra={"show_if": {"compare_to": ["paste"]}})
     top_tokens: int = 12

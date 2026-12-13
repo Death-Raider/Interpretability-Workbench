@@ -571,7 +571,7 @@ function rotationDetail(w, a) {
       catch (e) { s.textContent = e.message; ev.target.disabled = false; }
     };
   }
-  new MutationObserver(() => { if (!sec.isConnected) return; expanded(); }).observe(w.el, {attributes: true, attributeFilter: ['class']});
+  new MutationObserver((_, mo) => { if (!sec.isConnected) return mo.disconnect(); expanded(); }).observe(w.el, {attributes: true, attributeFilter: ['class']});
   const pct = x => `${(100 * x).toFixed(1)}%`, plot = (cls, tr, lay, h = 220) => { const d = el('div', `rot-plot ${cls}`); d.style.height = `${h}px`; return [d, () => typeof Plotly !== 'undefined' && Plotly.newPlot(d, tr, darkLayout({margin: {l: 44, r: 10, t: 24, b: 34}, ...lay}), {responsive: true, displaylogo: false})]; };
   async function draw() {
     const l = +selL.value, mine = ++seq;

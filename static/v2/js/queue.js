@@ -76,6 +76,7 @@ export function initQueue() {
   btn = document.getElementById('btn-queue'); if (!btn) return;
   pop = document.createElement('div'); pop.id = 'queue-pop'; pop.hidden = true; document.body.append(pop);
   btn.onclick = () => { pop.hidden = !pop.hidden; paint(); };
-  items.forEach(i => { if (i.state === 'running') i.state = 'waiting'; });
+  // the server job carries on after a reload, so never queue it a second time
+  items.forEach(i => { if (i.state === 'running') { i.state = 'failed'; i.err = 'page reloaded while this ran: check the run log before queueing it again'; } });
   paint();
 }

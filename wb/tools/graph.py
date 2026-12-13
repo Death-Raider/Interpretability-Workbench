@@ -238,8 +238,8 @@ def graph_view(inp: ViewIn, ctx):
 class EditIn(BaseModel):
     graph: int = Field(0, description="graph artifact (optional; supplies the SAE ids and the edge weights for cut_edge)",
                        json_schema_extra={"choices": "artifacts:graph"})
-    src_sae: int = Field(0, description="used when no graph is given (SAE or transcoder)", json_schema_extra={"choices": CHOICES})
-    dst_sae: int = Field(0, description="used when no graph is given (SAE or transcoder)", json_schema_extra={"choices": CHOICES})
+    src_sae: int = Field(0, description="used when no graph is given (SAE or transcoder)", json_schema_extra={"optional": True, "choices": CHOICES})
+    dst_sae: int = Field(0, description="used when no graph is given (SAE or transcoder)", json_schema_extra={"optional": True, "choices": CHOICES})
     action: Literal["clamp_src", "clamp_dst", "scale_edge", "cut_edge"] = "scale_edge"
     feature: int = Field(0, description="source feature")
     feature2: int = Field(0, description="target feature")

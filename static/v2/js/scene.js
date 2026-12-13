@@ -16,6 +16,7 @@ const STREAM = {y: 0.7, z: 2.2};                                // stream top he
 const DIM = {norm: {w: 0.7, h: 1.5, d: 2.6}, attn: {w: 3.4, h: 3.8, d: 3.4}, mlp: {w: 3.9, h: 4.6, d: 3.4}};
 const LANE_Z = 8.5, SLOT_Z = 4, GHOST_Z = -15;
 const FOV = 35, MS = 450;
+const SPAN = matchMedia('(max-width: 760px)').matches ? 1 : 3;   // layers in view at the start: one fits a phone
 const DIR0 = new THREE.Vector3(-0.2, 0.8, 1).normalize();    // default view direction (front, above, a bit left)
 const MAIN = new Set(['', 'base', 'current']);
 const LORA_KIND = {q: 'q_proj', k: 'k_proj', v: 'v_proj', o: 'o_proj', gate: 'gate_proj', up: 'up_proj', down: 'down_proj'};
@@ -87,7 +88,7 @@ export function initScene(el) {
     legend.classList.toggle('open', legendOpen); legend.title = legendOpen ? 'Click to collapse' : 'Click to read the whole legend';
   });
   const ctl = el.querySelector('.sc-ctl'), slider = ctl.querySelector('input'), read = ctl.querySelector('.sc-read');
-  st.view = {level: 'layer', first: 0, span: 3, focus: null, ...st.view, span: st.view.span === 4 ? 3 : st.view.span};
+  st.view = {level: 'layer', first: 0, span: SPAN, focus: null, ...st.view, span: st.view.span === 4 ? SPAN : st.view.span};
 
   // ---------- three.js setup
   const renderer = new THREE.WebGLRenderer({canvas, antialias: true});
@@ -100,6 +101,9 @@ export function initScene(el) {
   const sun = new THREE.DirectionalLight(0xffffff, 1.5); sun.position.set(-40, 80, 60); scene.add(sun);
   const controls = new OrbitControls(camera, canvas);
   controls.enableZoom = false;                                   // the wheel slides layers; ctrl+wheel zooms (below)
+  // fingers have no wheel: let OrbitControls pinch-zoom for touch only (capture = before its own handler reads the flag)
+  canvas.addEventListener('pointerdown', e => { controls.enableZoom = e.pointerType === 'touch'; }, {capture: true});
+  canvas.addEventListener('wheel', () => { controls.enableZoom = false; }, {capture: true});
   // free camera: right- or middle-drag (or shift+drag) pans in the screen plane, the orbit centre moves with it
   controls.mouseButtons = {LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN};
   controls.screenSpacePanning = true;
@@ -1076,7 +1080,7 @@ export function initScene(el) {
     labelsEl.querySelectorAll('[tabindex="0"]').forEach(x => { if (x !== n) x.tabIndex = -1; }); n.tabIndex = 0;
   });
 
-  function reset() { setView({level: 'layer', first: 0, span: 3, focus: null}); frameView(DIR0.clone()); }
+  function reset() { setView({level: 'layer', first: 0, span: SPAN, focus: null}); frameView(DIR0.clone()); }
 
 
   // ---------- "see through": blocks -> neuron activity images -> weight images -> blocks (top-bar button #btn-see)

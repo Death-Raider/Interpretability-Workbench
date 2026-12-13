@@ -27,6 +27,7 @@ from . import lora as LR
 from .gen import last_logits
 from .hooks import STACK, Intervention
 from .session import SESSION
+from .structure import moe_router
 from .vectors import load_vector
 
 SITE = "resid_post"
@@ -126,7 +127,7 @@ def parse_candidates(text: str) -> list[Candidate]:
                 out += [Candidate(f"L{L}H{h}", "head", [L], head=h) for h in range(SESSION.n_heads)]
         elif head == "experts":
             for L in _ints(arg, nL):
-                gate = getattr(getattr(SESSION.layers[L], "mlp", None), "gate", None) if L < nL else None
+                gate = moe_router(L)[0] if L < nL else None
                 if gate is None:
                     continue
                 out += [Candidate(f"L{L}E{e}", "expert", [L], expert=e) for e in range(gate.weight.shape[0])]

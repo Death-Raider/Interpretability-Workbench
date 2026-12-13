@@ -97,6 +97,11 @@ class ModelSession:
             from .conditions import invalidate_original_copy
             invalidate_original_copy()
             self._track_activity()
+            try:                            # trace now, under the lock, so the UI never has to wait for a running job
+                from .structure import structure
+                structure()
+            except Exception as e:          # only the 3D view needs it: the endpoint retries and reports the error
+                print(f"structure trace failed: {type(e).__name__}: {e}")
         return self.info()
 
     # ---------- live activity (which layer is computing right now; drives the scene's layer glow) ----------

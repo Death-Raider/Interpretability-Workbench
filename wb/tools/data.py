@@ -112,7 +112,7 @@ def ds_preview(inp: PreviewIn, ctx):
 
 
 class DelIn(BaseModel):
-    name: str = Field(..., json_schema_extra={"choices": "datasets"})
+    name: str = Field(..., json_schema_extra={"optional": True, "choices": "datasets"})
 
 
 @tool("dataset_delete", "Data", "Delete dataset", "", DelIn, needs_model=False)

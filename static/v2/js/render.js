@@ -86,10 +86,10 @@ function plotTools(div, idx, r) {
     } catch (e) { toast(e.message, 'err'); }
   };
   bar.querySelector('.pc').onclick = async () => { if (added) await Plotly.deleteTraces(div, [...Array(added).keys()].map(i => base + i)); added = 0; bar.querySelector('.pc').hidden = true; };
+  const esc_ = e => { if (e.key === 'Escape' && div.classList.contains('rx-full')) { div.classList.remove('rx-full'); document.body.classList.remove('rx-fullbody'); document.removeEventListener('keydown', esc_); Plotly.Plots.resize(div); } };
   bar.querySelector('.px').onclick = () => {
     const on = div.classList.toggle('rx-full'); document.body.classList.toggle('rx-fullbody', on);
-    const esc_ = e => { if (e.key === 'Escape' && div.classList.contains('rx-full')) { div.classList.remove('rx-full'); document.body.classList.remove('rx-fullbody'); document.removeEventListener('keydown', esc_); Plotly.Plots.resize(div); } };
-    if (on) document.addEventListener('keydown', esc_);
+    if (on) document.addEventListener('keydown', esc_); else document.removeEventListener('keydown', esc_);
     div.style.height = on ? '' : (div.dataset.h || ''); setTimeout(() => Plotly.Plots.resize(div), 50);
   };
 }
@@ -127,7 +127,7 @@ function field(name, p, dlId) {
   const help = p.description ? `<span class="tf-help">${esc(p.description)}</span>` : '';
   const def = p.default ?? '';
   const enumVals = p.enum || p.anyOf?.find(a => a.enum)?.enum;
-  const list = p.choices ? ` list="${dlId}"` : '';
+  const list = p.choices ? ` data-pick autocomplete="off"` : '';
   let input;
   if (p.type === 'boolean') {
     return `<div class="tf-row tf-bool" data-tour="field:${esc(name)}"><label><input type="checkbox" name="${esc(name)}" ${def ? 'checked' : ''}> <span class="tf-name">${esc(name)}</span></label>${help}</div>`;
@@ -161,14 +161,87 @@ export function toolForm(tool, prefill = {}) {
   wireCurve(f);
   if (tool.name === 'stack_add') wireCoefScale(f, prefill || {});
   f.ready = Promise.all([...f.querySelectorAll('datalist')].map(async dl => {
-    const opts = await api('/api/choices/' + dl.dataset.kind).catch(() => []);
-    dl.innerHTML = opts.map(o => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');
-    const k = dl.dataset.for, inp = f.elements.namedItem(k);
+    const k = dl.dataset.for, inp = f.elements.namedItem(k), kind = dl.dataset.kind;
+    const opts = await loadOptions(dl);
+    wirePicker(inp, dl);
+    if (!inp || k in (prefill || {}) || props[k]?.optional || kind === 'uploads') return;   // blank / 0 / a file: the user's choice
     const ids = new Set(opts.map(o => String(o.value)));
-    // first choice when empty, or when the default is not a real artifact id (e.g. 0); never over an explicit prefill
-    if (inp && !(k in (prefill || {})) && !props[k]?.optional && opts.length && (!inp.value || (dl.dataset.kind.startsWith('artifacts:') && !ids.has(inp.value)))) inp.value = opts[0].value;
-  }));
+    // first choice when empty, or when the default is not a real artifact id (e.g. 0). A blank direction only takes a saved vector
+    const first = kind === 'directions' ? opts.find(o => String(o.value).startsWith('vector:')) : opts[0];
+    if (first && (!inp.value || (kind.startsWith('artifacts:') && !ids.has(inp.value)))) inp.value = first.value;
+  })).then(() => wireLinked(tool, f, prefill || {}));
   return f;
+}
+
+async function loadOptions(dl) {
+  const opts = await api('/api/choices/' + dl.dataset.kind).catch(() => []);
+  dl.innerHTML = opts.map(o => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');
+  return opts;
+}
+
+// The list under a picker field. The browser's own datalist only shows options that match what is already in the box, so a
+// filled field offered nothing else: here every option shows on focus, typing filters, and the list is re-read each time it opens.
+function wirePicker(inp, dl) {
+  if (!inp) return;
+  const menu = document.createElement('div');
+  menu.className = 'tf-menu'; menu.hidden = true; menu.setAttribute('role', 'listbox');
+  inp.after(menu);
+  let typed = false, at = -1, shown = [];
+  const close = () => { menu.hidden = true; };
+  const pick = v => { inp.value = v; close(); inp.dispatchEvent(new Event('input', {bubbles: true})); inp.dispatchEvent(new Event('change', {bubbles: true})); close(); };
+  const draw = () => {
+    const q = typed ? inp.value.trim().toLowerCase() : '';
+    shown = [...dl.options].map(o => ({v: o.value, t: o.textContent || o.value})).filter(o => !q || `${o.v} ${o.t}`.toLowerCase().includes(q));
+    menu.innerHTML = shown.map((o, i) => `<div role="option" class="${i === at ? 'at' : ''}${o.v === inp.value ? ' cur' : ''}" data-i="${i}">${esc(o.t)}</div>`).join('');
+    menu.hidden = !shown.length;
+    menu.querySelector('.at')?.scrollIntoView({block: 'nearest'});
+  };
+  const open = async () => { typed = false; at = -1; draw(); await loadOptions(dl); if (document.activeElement === inp) draw(); };
+  inp.addEventListener('focus', open);
+  inp.addEventListener('click', () => { if (menu.hidden) open(); });
+  inp.addEventListener('blur', close);
+  inp.addEventListener('input', e => { if (e.isTrusted) { typed = true; at = -1; draw(); } });
+  menu.addEventListener('mousedown', e => e.preventDefault());          // keep the focus in the input
+  menu.addEventListener('click', e => { e.preventDefault(); const d = e.target.closest('[data-i]'); if (d) pick(shown[+d.dataset.i].v); });
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault(); if (menu.hidden) return void open();
+      at = (at + (e.key === 'ArrowDown' ? 1 : shown.length - (at < 0 ? 0 : 1))) % shown.length; draw();
+    } else if (e.key === 'Enter' && !menu.hidden && at >= 0) { e.preventDefault(); pick(shown[at].v); }
+    else if (e.key === 'Escape' && !menu.hidden) { e.preventDefault(); e.stopPropagation(); close(); }
+    else if (e.key === 'Tab') close();
+  });
+}
+
+// Fields that belong together follow each other: the activations an SAE was trained on, a CLT's / vector's layers, and two
+// pickers of the same kind start on two different artifacts. A value typed or passed in (lesson, replay) is never replaced.
+function wireLinked(tool, f, prefill) {
+  const el = k => f.elements.namedItem(k);
+  const list = t => store.state.artifacts?.[t] || [];
+  const byId = (t, k) => list(t).find(a => a.id === +el(k)?.value);
+  const mine = new Set(Object.keys(prefill));
+  f.addEventListener('input', e => { if (e.isTrusted && e.target.name) mine.add(e.target.name); });
+  const set = (k, v) => { const x = el(k); if (x && !mine.has(k) && v !== undefined && v !== null) x.value = String(v); };
+  const follow = (src, fn) => { const x = el(src); if (!x) return; fn(); x.addEventListener('change', fn); x.addEventListener('input', fn); };
+
+  if (tool.name === 'compare_snapshots' || tool.name === 'direction_transfer') {
+    const [a, b] = list('snapshot'); if (a && b) { set('snapshot_a', b.id); set('snapshot_b', a.id); }
+  }
+  if (tool.name === 'feature_graph') {
+    const all = [...list('sae'), ...list('transcoder')].sort((a, b) => b.id - a.id), dst = all[0];
+    const src = all.find(a => a.meta?.layer < dst?.meta?.layer) || all[1];
+    if (src) { set('src_sae', src.id); set('dst_sae', dst.id); }
+  }
+  if (el('acts') && el('sae')) follow('sae', () => {
+    const id = byId('sae', 'sae')?.meta?.acts_artifact;
+    if (list('acts').some(a => a.id === id)) set('acts', id);
+  });
+  if (tool.name === 'clt_graph') follow('clt', () => {
+    const L = byId('clt', 'clt')?.meta?.layers; if (L?.length > 1) { set('src_layer', L[0]); set('dst_layer', L[L.length - 1]); }
+  });
+  if (tool.name === 'direction_transfer') follow('vector', () => {
+    const L = byId('vector', 'vector')?.meta?.layer; if (L !== undefined) { set('layer_a', L); set('layer_b', L); }
+  });
 }
 
 // Draggable per-layer curve next to a field flagged curve_editor: one point per layer in the `layers` field, drag to paint the values,
@@ -264,7 +337,7 @@ function wireCurve(f) {
     }
     lay.addEventListener('input', draw); inp.addEventListener('change', draw);
     inp.addEventListener('input', e => { if (!e.isTrusted) return; draw(); });   // typing redraws; our own writes do not loop
-    if (store.on) store.on('model', draw);
+    if (store.on) { const off = store.on('model', () => (lay.isConnected ? draw() : off?.())); }
     draw();
   });
 }

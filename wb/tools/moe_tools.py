@@ -49,10 +49,10 @@ def _finish(ctx, new, name: str, load: bool, ref=None, exact: bool = False, note
         text += f"\nCheck on '{PROMPT}': max logit diff {c['max_abs_diff']:.3g} ({rel:.1e} of logit scale), top-1 agreement {c['top1_match']:.0%} -> {verdict}"
     if load:
         _stage(ctx, .92, "loading the new model")
+        info = SESSION.load(str(out), None, "bfloat16")
         ctx.stack.clear()
         from ..core import lora as _lora
-        _lora.ACTIVE.clear()
-        info = SESSION.load(str(out), None, "bfloat16")
+        _lora.remove()
         text += f"\nLoaded {info['source']}"
         data["info"] = info
     return {"text": text, "data": data}

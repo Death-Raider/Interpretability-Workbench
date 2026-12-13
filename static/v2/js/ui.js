@@ -4,6 +4,7 @@ export const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', 
 
 export function toast(msg, kind = '') {
   const el = document.createElement('div');
+  if (kind === 'err') kind = 'error';
   el.className = `toast ${kind}`; el.textContent = msg;
   $('toasts').append(el); setTimeout(() => el.remove(), kind === 'error' ? 7000 : 3500);
 }

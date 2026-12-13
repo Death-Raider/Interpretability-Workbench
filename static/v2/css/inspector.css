@@ -134,3 +134,9 @@ table.mm tr:first-child th { text-align: center; padding: 0 1px; position: stick
 table.mm td { min-width: 18px; height: 15px; text-align: center; color: #fff; cursor: pointer; }
 table.mm td.pick { outline: 2px solid #ffb347; outline-offset: -2px; font-weight: 700; }
 table.mm tr.sel th { color: var(--text); font-weight: 700; }
+
+/* picker list under a field with choices */
+.tf-menu { max-height: 190px; overflow-y: auto; margin-top: 2px; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--surface-2, var(--bg)); }
+.tf-menu div { padding: 3px 8px; cursor: pointer; font-size: var(--fs-xs); }
+.tf-menu div.cur { color: var(--accent); }
+.tf-menu div:hover, .tf-menu div.at { background: var(--border-strong); }

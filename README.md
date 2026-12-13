@@ -76,7 +76,7 @@ pip install -r requirements.txt   # install torch from pytorch.org first if you 
 python app.py
 ```
 
-Open <http://localhost:8770/v2>. The first start downloads the default model from the Hugging Face Hub, so it needs internet once.
+Open <http://localhost:8770> (the older interface is at `/classic`). The first start downloads the default model from the Hugging Face Hub, so it needs internet once.
 
 ## Quick start
 

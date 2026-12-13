@@ -115,6 +115,8 @@ class HookManager:
     def __init__(self, session: ModelSession):
         self.s = session
         self.stack: list[Intervention] = []
+        self.hidden_stack: list[Intervention] | None = None   # the user's stack while condition() swaps self.stack
+        self._auto_len = False
         self._prompt_len = 0
         self._offset = 0      # absolute index of the first token in the current forward call
         self._sink = None     # (B,) absolute index of each row's first real token (left padding); None = 0
@@ -137,6 +139,10 @@ class HookManager:
 
     def describe(self) -> list[dict]:
         return [i.describe() for i in self.stack]
+
+    def user_view(self) -> list[dict]:
+        """The stack the user built, even while a tool is running another one for a comparison."""
+        return [i.describe() for i in (self.stack if self.hidden_stack is None else self.hidden_stack)]
 
     # ---------- position mask ----------
     def _positions(self, spec, T: int, device) -> torch.Tensor:
@@ -434,8 +440,9 @@ class HookManager:
 
     def _expert_mask_hook(self, iv: Intervention):
         """expert_mask: the MoE router of one layer may not pick these experts; the others share the weight. All tokens."""
-        gate = getattr(getattr(self.s.layers[iv.layer], "mlp", None), "gate", None)
-        if gate is None or not hasattr(gate, "weight"):
+        from .structure import moe_router
+        gate = moe_router(iv.layer)[0]
+        if gate is None:
             raise ValueError(f"layer {iv.layer} has no MoE router: expert_mask needs a mixture-of-experts model")
         gone = sorted({int(e) for e in iv.params["experts"]})
         n = gate.weight.shape[0]
@@ -450,7 +457,7 @@ class HookManager:
             logits = out[0].clone()
             logits[..., gone] = float("-inf")
             probs = torch.softmax(logits.float(), -1)
-            val, idx = probs.topk(int(module.top_k), dim=-1)
+            val, idx = probs.topk(int(getattr(module, "top_k", out[2].shape[-1])), dim=-1)
             if getattr(module, "norm_topk_prob", True):
                 val = val / val.sum(-1, keepdim=True)
             return (out[0], val.to(out[1].dtype), idx)
@@ -461,13 +468,19 @@ class HookManager:
             cp = kwargs.get("cache_position")
             if cp is not None and cp.numel():
                 self._offset = int(cp[0])
-                return None
-            pkv = kwargs.get("past_key_values", kwargs.get("cache"))     # transformers 5.x passes "cache"
-            try:
-                self._offset = int(pkv.get_seq_length()) if pkv is not None else 0
-            except Exception:
-                am, ids = kwargs.get("attention_mask"), kwargs.get("input_ids")
-                self._offset = int(am.shape[-1] - ids.shape[-1]) if am is not None and ids is not None and am.dim() == 2 else 0
+            else:
+                pkv = kwargs.get("past_key_values", kwargs.get("cache"))     # transformers 5.x passes "cache"
+                try:
+                    self._offset = int(pkv.get_seq_length()) if pkv is not None else 0
+                except Exception:
+                    am, ids = kwargs.get("attention_mask"), kwargs.get("input_ids")
+                    self._offset = int(am.shape[-1] - ids.shape[-1]) if am is not None and ids is not None and am.dim() == 2 else 0
+            # caller gave no prompt length (teacher forcing): the whole first call is the prompt, so -1 = its last token
+            if self._auto_len and self._offset == 0:
+                ids = kwargs.get("input_ids")
+                ids = ids if ids is not None else (args[0] if args else kwargs.get("inputs_embeds"))
+                if ids is not None:
+                    self._prompt_len = ids.shape[1]
             return None
         return hook
 
@@ -486,6 +499,7 @@ class HookManager:
         ivs = [i for i in (self.stack if use_stack else []) if i.enabled] + list(extra or [])
         handles = [self.s.model.register_forward_pre_hook(self._offset_hook(), with_kwargs=True)]
         self._prompt_len = prompt_len if prompt_len is not None else 10 ** 9
+        self._auto_len = prompt_len is None
         self._offset = 0
         self._sink = sink
         captured: dict = {}

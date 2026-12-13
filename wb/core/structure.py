@@ -54,6 +54,16 @@ def moe_info(mod: torch.nn.Module, cfg=None) -> dict | None:
             "expert_params": eparams, "shared": shared}
 
 
+def moe_router(layer: int):
+    """(router module, moe_info) of this layer's mixture-of-experts block, whatever the block and router are called
+    (mlp.gate, block_sparse_moe.gate, mlp.router, ...); (None, None) for a dense layer."""
+    for _, mod in SESSION.layers[layer].named_children():
+        mi = moe_info(mod)
+        if mi:
+            return getattr(mod, mi["router"]), mi
+    return None, None
+
+
 def _node(name: str, mod: torch.nn.Module) -> dict:
     node = {"name": name, "type": type(mod).__name__, "kind": _kind(name, mod),
             "params": {k: list(p.shape) for k, p in mod.named_parameters(recurse=False)}}
@@ -96,6 +106,16 @@ def structure() -> dict:
     SESSION.require()
     key = (SESSION.source, id(SESSION.model))
     if key in _CACHE:
+        return _CACHE[key]
+    # Tracing runs the model. Hooks are global to the model, so without the lock this forward lands in the captures
+    # of a tool running on another thread (and that tool's edit hooks see it).
+    with SESSION.lock:
+        return _trace()
+
+
+def _trace() -> dict:
+    key = (SESSION.source, id(SESSION.model))
+    if key in _CACHE:                       # another thread traced it while this one waited for the lock
         return _CACHE[key]
     layers = SESSION.layers
     names0 = [n for n, _ in layers[0].named_modules()]

@@ -25,6 +25,8 @@ def load_model(inp: LoadIn, ctx):
     up = db.DATA / "uploads" / src
     if src.lower().endswith(".zip") and up.exists():
         dest = db.DATA / "models" / Path(src).stem
+        if dest.exists() and dest.stat().st_mtime < up.stat().st_mtime:      # a newer zip with the same name was uploaded
+            dest = dest.with_name(f"{dest.name}_{int(up.stat().st_mtime)}")
         if not dest.exists():
             ctx.log(f"extracting {src} -> {dest}")
             with zipfile.ZipFile(up) as z:
@@ -33,10 +35,10 @@ def load_model(inp: LoadIn, ctx):
         cfgs = list(dest.rglob("config.json"))
         src = str(cfgs[0].parent if cfgs else dest)
     ctx.log(f"loading {src} ...")
+    info = SESSION.load(src, None if inp.device == "auto" else inp.device, inp.dtype)   # raises: the old model stays
     ctx.stack.clear()   # interventions are layer-indexed; a new model invalidates them
     from ..core import lora as _lora
-    _lora.ACTIVE.clear()   # adapters belonged to the old model's modules
-    info = SESSION.load(src, None if inp.device == "auto" else inp.device, inp.dtype)
+    _lora.remove()      # adapters belonged to the old model's modules
     return {"text": f"Loaded {info['source']} on {info['device']}", "data": info}
 
 

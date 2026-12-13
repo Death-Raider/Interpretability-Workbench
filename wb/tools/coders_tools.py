@@ -507,7 +507,7 @@ def _diff_summary(br: _Browse, n: int = 15) -> tuple[str, list, dict]:
 # 2. train_crosscoder
 # =====================================================================================
 class CCIn(BaseModel):
-    sources: str = Field("14 resid_post base\n14 resid_post stack:30",
+    sources: str = Field("14 resid_post base\n20 resid_post base",
                          description="one per line: '<layer> <site> <condition>'; two sources = model diffing (A, B)",
                          json_schema_extra={"multiline": True})
     dataset: str = Field("corpus_mix", json_schema_extra={"choices": "datasets"})
@@ -606,14 +606,14 @@ class CFIn(BaseModel):
                       "vector) | contrast (fires most on dataset_a vs dataset_b) | feature ids ('3, 17, 25')")
     n: int = 20
     dataset_a: str = Field("", description="optional: compare each feature's mean activation on these texts ...",
-                           json_schema_extra={"choices": "datasets"})
+                           json_schema_extra={"optional": True, "choices": "datasets"})
     dataset_b: str = Field("", description="... vs these texts (e.g. harmful vs harmless prompts)",
-                           json_schema_extra={"choices": "datasets"})
+                           json_schema_extra={"optional": True, "choices": "datasets"})
     last_n: int = Field(8, description="contrast: only the last N tokens of each text (0 = all); for chat prompts the "
                         "last tokens are the template after the instruction, where e.g. refusal is decided")
     max_texts: int = 120
     direction: str = Field("", description="optional: cosine of each feature's decoder (per source) with this direction, "
-                           "e.g. vector:<id>", json_schema_extra={"choices": "directions"})
+                           "e.g. vector:<id>", json_schema_extra={"optional": True, "choices": "directions"})
 
 
 def _dataset_acts(br: "_Browse", name: str, last_n: int, max_texts: int, ctx) -> torch.Tensor:

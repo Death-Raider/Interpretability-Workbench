@@ -166,7 +166,7 @@ class StatsIn(BaseModel):
     prompt: str = Field("The capital of France is", json_schema_extra={"multiline": True},
                         description="used when dataset is blank")
     dataset: str = Field("", description="optional dataset (blank = use the prompt)",
-                         json_schema_extra={"choices": "datasets"})
+                         json_schema_extra={"optional": True, "choices": "datasets"})
     n_texts: int = Field(20, description="first N texts of the dataset")
     max_tokens: int = Field(128, description="truncate each dataset text")
     chat: bool = False

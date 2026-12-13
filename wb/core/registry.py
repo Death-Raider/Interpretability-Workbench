@@ -133,6 +133,8 @@ def _execute(spec: ToolSpec, inputs: BaseModel, ctx: Ctx, run_id: int) -> dict:
     try:
         if spec.needs_model:
             with SESSION.lock:
+                # the stack may have changed while this run waited for the lock: log the one it really uses
+                db.q("UPDATE runs SET stack=?, model=? WHERE id=?", (json.dumps(STACK.describe()), SESSION.source, run_id))
                 res = spec.fn(inputs, ctx) or {}
         else:
             res = spec.fn(inputs, ctx) or {}
@@ -150,7 +152,7 @@ def _execute(spec: ToolSpec, inputs: BaseModel, ctx: Ctx, run_id: int) -> dict:
             except Exception:
                 tqdm.write(traceback.format_exc())
     path = db.DATA / "runs" / f"{run_id}.json"
-    path.write_text(json.dumps(res), encoding="utf-8")
+    db.write_text_atomic(path, json.dumps(res))
     db.q("UPDATE runs SET status=?, summary=?, result_path=?, seconds=? WHERE id=?",
          (status, res.get("error") or _summary(res), str(path), time.time() - t0, run_id))
     res["run_id"] = run_id

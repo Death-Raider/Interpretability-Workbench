@@ -41,7 +41,7 @@ COLORS = {"stronger": "rgba(44,160,44,0.85)", "weaker": "rgba(214,39,40,0.85)", 
 
 
 class GraphIn(BaseModel):
-    conditions: str = Field("base\nlora:31", json_schema_extra={"multiline": True},
+    conditions: str = Field("base", json_schema_extra={"multiline": True},
                             description="one per line; the first is the reference (base | stack:<id> | lora:<id> | a+b)")
     clean: str = Field("The movie was wonderful. I felt so", description="prompt where the behaviour happens")
     corrupt: str = Field("The movie was terrible. I felt so", description="same length; the behaviour should flip")
@@ -58,8 +58,10 @@ class GraphIn(BaseModel):
 def _norm_mods():
     out = []
     for L in SESSION.layers:
-        a = next(getattr(L, n) for n in ("input_layernorm", "ln_1", "attention_norm") if hasattr(L, n))
-        m = next(getattr(L, n) for n in ("post_attention_layernorm", "ln_2", "ffn_norm") if hasattr(L, n))
+        a = next((getattr(L, n) for n in ("input_layernorm", "ln_1", "attention_norm") if hasattr(L, n)), None)
+        m = next((getattr(L, n) for n in ("post_attention_layernorm", "ln_2", "ffn_norm") if hasattr(L, n)), None)
+        if a is None or m is None:
+            raise ValueError(f"the circuit graph does not support {type(L).__name__}: its pre-attention and pre-MLP norms were not found")
         out.append((a, m))
     return out, SESSION.final_norm
 
@@ -301,7 +303,9 @@ def _top(E: dict, k: int, min_layer: int) -> list:
       GraphIn, long=True)
 def circuit_graph(inp: GraphIn, ctx):
     SESSION.require()
-    for p in SESSION.model.parameters():
+    flags = [(p, p.requires_grad) for p in SESSION.model.parameters()]
+    ctx.cleanup.append(lambda: [p.requires_grad_(on) for p, on in flags])
+    for p, _ in flags:
         p.requires_grad_(False)
     notes: list[str] = []
     t, f = C._targets(inp.target, inp.foil, notes)

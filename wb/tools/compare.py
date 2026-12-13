@@ -35,9 +35,10 @@ TOPK = 50
 # =====================================================================================
 def _items(dataset: str, max_texts: int) -> tuple[str, list[dict]]:
     """-> (kind, [{text, category, target, side}]) limited to max_texts texts."""
+    rows = DS.rows(dataset, max_texts)          # first: it builds a built-in that is not there yet
     kind = DS.get(dataset)["kind"]
     out = []
-    for r in DS.rows(dataset, max_texts):
+    for r in rows:
         if kind == "corpus":
             out.append({"text": r["text"], "category": "all", "target": "", "side": ""})
         elif kind == "probe":
@@ -432,7 +433,7 @@ def _short_text(t: str) -> str:
 class Pca3In(BaseModel):
     dataset: str = Field("probe_words", json_schema_extra={"choices": "datasets"})
     snapshot: int = Field(0, description="0 = run the model now; otherwise read activations from this snapshot",
-                          json_schema_extra={"choices": "artifacts:snapshot"})
+                          json_schema_extra={"optional": True, "choices": "artifacts:snapshot"})
     layers: str = Field("4,14,24", description="up to 4 layers, e.g. 4,14,24")
     pooling: Literal["mean", "last"] = "mean"
     max_texts: int = 200

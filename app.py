@@ -5,6 +5,8 @@ import os
 import re
 import shutil
 import threading
+from contextlib import contextmanager
+from functools import wraps
 from pathlib import Path
 
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
@@ -70,7 +72,7 @@ async def _err(request, exc):
 
 @app.get("/")
 def index():
-    return FileResponse(STATIC / "index.html")
+    return FileResponse(STATIC / "v2" / "index.html")
 
 
 @app.get("/v2")
@@ -83,6 +85,31 @@ def index_classic():
     return FileResponse(STATIC / "index.html")
 
 
+@contextmanager
+def _model_free(wait: float = 3.0):
+    """Hold the model lock while a request reads, hooks or runs the model, or edits the stack. A job holds the lock while
+    it runs and hooks are global to the model, so answer 'busy' instead of mixing into it (or tying up a server thread)."""
+    if not SESSION.lock.acquire(timeout=wait):
+        raise HTTPException(503, "the model is busy with a running job: try again when it finishes")
+    try:
+        yield
+    finally:
+        SESSION.lock.release()
+
+
+def _locked(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _model_free():
+            return fn(*args, **kwargs)
+    return wrapper
+
+
+def _model_state():
+    """What a cached forward pass depends on, besides its own arguments."""
+    return (SESSION.source, id(SESSION.model), tuple(_lora.ACTIVE), str(STACK.describe()))
+
+
 @app.get("/api/model/structure")
 def model_structure():
     """Real module tree of the loaded model in execution order (wb/core/structure.py)."""
@@ -91,6 +118,7 @@ def model_structure():
 
 
 @app.get("/api/model/tensor")
+@_locked
 def model_tensor(name: str, r0: int = 0, c0: int = 0, rows: int = 16, cols: int = 16):
     """A real slice of one parameter (rows x cols from (r0, c0)) plus whole-tensor stats. Read-only."""
     import torch
@@ -110,6 +138,7 @@ def model_tensor(name: str, r0: int = 0, c0: int = 0, rows: int = 16, cols: int 
 
 
 @app.get("/api/model/tensor_img")
+@_locked
 def model_tensor_img(name: str, r0: int = 0, c0: int = 0, rows: int = 0, cols: int = 0, maxpx: int = 512, expert: int = -1):
     """A region of one 2-D parameter as at most maxpx x maxpx values (float16, base64). Block f x f is reduced to its largest-|value|
     entry, so one pixel never hides an outlier; f == 1 means every pixel is one exact weight. Read-only."""
@@ -158,6 +187,7 @@ _ACT_CACHE: dict = {}
 
 
 @app.get("/api/model/act_img")
+@_locked
 def model_act_img(prompt: str = "The capital of France is", use_stack: bool = True):
     """Neuron activations of every layer at the LAST token of one prompt, for the scene's "see through" view. Per layer: attention heads (input of
     o_proj) and MLP neurons (input of down_proj), each pooled to <= 2048 values (largest |value| per block), float16 base64. One forward pass; cached."""
@@ -165,7 +195,7 @@ def model_act_img(prompt: str = "The capital of France is", use_stack: bool = Tr
     import numpy as np
     import torch
     from wb.core.gen import forward
-    key = (prompt, use_stack, str(STACK.describe()))
+    key = (prompt, use_stack, _model_state())
     if key in _ACT_CACHE:
         return _ACT_CACHE[key]
     n = SESSION.n_layers if hasattr(SESSION, "n_layers") else len(SESSION.model.model.layers)
@@ -200,12 +230,13 @@ _RES_CACHE: dict = {}
 
 
 @app.get("/api/model/resid_img")
+@_locked
 def model_resid_img(prompt: str = "The capital of France is", pos: int = -1, use_stack: bool = True, chat: bool = False):
     """The residual stream (resid_post) after every layer at ONE token position of a prompt, each as a 2048-vector for the scene's matrix tiles."""
     import base64
     import numpy as np
     from wb.core.gen import forward
-    key = (prompt, pos, use_stack, chat, str(STACK.describe()))
+    key = (prompt, pos, use_stack, chat, _model_state())
     if key in _RES_CACHE:
         return _RES_CACHE[key]
     n = SESSION.n_layers
@@ -226,13 +257,14 @@ _SEQ_CACHE: dict = {}
 
 
 @app.get("/api/model/resid_seq")
+@_locked
 def model_resid_seq(prompt: str = "The capital of France is", cont: str = "", chat: bool = False, use_stack: bool = True, max_steps: int = 64):
     """Residual stream after every layer at the last prompt token and at every token of the continuation `cont` (what generate wrote),
     from ONE teacher-forced pass over prompt + continuation: the state the model had at each generation step."""
     import base64
     import numpy as np
     from wb.core.gen import forward, format_prompt
-    key = (prompt, cont, chat, use_stack, str(STACK.describe()))
+    key = (prompt, cont, chat, use_stack, max_steps, _model_state())
     if key in _SEQ_CACHE:
         return _SEQ_CACHE[key]
     head = format_prompt(prompt, chat)
@@ -255,6 +287,7 @@ _MOE_CACHE: dict = {}
 
 
 @app.get("/api/model/moe_routing")
+@_locked
 def model_moe_routing(prompt: str = "The capital of France is", chat: bool = False, use_stack: bool = True):
     """For every mixture-of-experts layer: which experts each prompt token was routed to, and with what weight.
     Read from the routers' own outputs during one real forward pass (so stack edits are included)."""
@@ -262,7 +295,7 @@ def model_moe_routing(prompt: str = "The capital of France is", chat: bool = Fal
     from wb.core.gen import forward
     from wb.core.structure import moe_info
     SESSION.require()
-    key = (prompt, chat, use_stack, str(STACK.describe()), id(SESSION.model))
+    key = (prompt, chat, use_stack, _model_state())
     if key in _MOE_CACHE:
         return _MOE_CACHE[key]
     got, hooks = {}, []
@@ -309,6 +342,7 @@ _EXACT_CACHE: dict = {}
 
 
 @app.get("/api/model/moe_expert_act")
+@_locked
 def model_moe_expert_act(layer: int, prompt: str = "The capital of France is", token: int = -1, use_stack: bool = True):
     """Every expert's hidden ("neuron") activations in one MoE layer for ONE token: act(gate(x)) * up(x), where x is the block's real
     input captured during a forward pass. Includes experts the router did not pick (what they WOULD compute). Matrix (experts, hidden), float16."""
@@ -319,7 +353,7 @@ def model_moe_expert_act(layer: int, prompt: str = "The capital of France is", t
     from wb.core.gen import forward
     from wb.core.structure import moe_info
     SESSION.require()
-    key = (layer, prompt, token, use_stack, str(STACK.describe()), id(SESSION.model))
+    key = (layer, prompt, token, use_stack, _model_state())
     if key in _EXACT_CACHE:
         return _EXACT_CACHE[key]
     L = SESSION.layers[layer]
@@ -364,7 +398,7 @@ def model_moe_expert_act(layer: int, prompt: str = "The capital of France is", t
 
 @app.get("/api/status")
 def status():
-    return {"model": SESSION.info(), "stack": STACK.describe(), "tool_load_errors": _tools.LOAD_ERRORS,
+    return {"model": SESSION.info(), "stack": STACK.user_view(), "tool_load_errors": _tools.LOAD_ERRORS,
             "active_loras": list(_lora.ACTIVE),
             "jobs": [j.view() for j in JOBS.values() if j.status == "running"]}
 
@@ -381,6 +415,7 @@ _NORM_TEXTS = ["The weather today is", "I went to the market and bought some bre
 
 
 @app.get("/api/resid_norm")
+@_locked
 def resid_norm(layer: int, site: str = "resid_post"):
     """Typical activation size at (layer, site): mean L2 norm over the tokens of a few neutral sentences (token 0 skipped,
     it is an attention sink with a huge norm), plain model, no stack. Used to turn 'coef' into 'x typical size' in forms.
@@ -388,7 +423,7 @@ def resid_norm(layer: int, site: str = "resid_post"):
     import torch
     from wb.core.gen import forward
     SESSION.require()
-    key = (SESSION.source, site)
+    key = (SESSION.source, id(SESSION.model), tuple(_lora.ACTIVE), site)
     if key not in _NORM_CACHE:
         cap_keys = [(l, site) for l in range(SESSION.n_layers)]
         sums = [0.0] * SESSION.n_layers
@@ -463,24 +498,27 @@ def cancel(jid: str):
 # ---------- stack ----------
 @app.get("/api/stack")
 def stack():
-    return STACK.describe()
+    return STACK.user_view()
 
 
 @app.post("/api/stack/{iid}/toggle")
 def stack_toggle(iid: int):
-    STACK.toggle(iid)
+    with _model_free():
+        STACK.toggle(iid)
     return STACK.describe()
 
 
 @app.delete("/api/stack/{iid}")
 def stack_remove(iid: int):
-    STACK.remove(iid)
+    with _model_free():
+        STACK.remove(iid)
     return STACK.describe()
 
 
 @app.delete("/api/stack")
 def stack_clear():
-    STACK.clear()
+    with _model_free():
+        STACK.clear()
     return []
 
 
@@ -506,7 +544,7 @@ def label_reply(rid: int, body: dict = Body(...)):
         if not run.get("result"):
             raise HTTPException(404, "this run has no stored result")
         res = judging.apply_label(run["result"], str(body.get("item")), body.get("label"))
-        Path(run["result_path"]).write_text(_json.dumps(res), encoding="utf-8")
+        db.write_text_atomic(Path(run["result_path"]), _json.dumps(res))
     return res
 
 
@@ -531,7 +569,7 @@ def choices(kind: str):
         return [{"value": k, "label": f"{k} — {v[1]}"} for k, v in D.BUILTINS.items()]
     if kind.startswith("datasets"):
         want = kind.split(":")[1] if ":" in kind else None
-        return [{"value": d["name"], "label": f"{d['name']} ({d['kind']}, {d['n_rows']})"}
+        return [{"value": d["name"], "label": f"{d['name']} ({d['kind']}, {d['n_rows'] if d['n_rows'] is not None else 'built on first use'})"}
                 for d in D.list_all() if want in (None, d["kind"])]
     if kind == "uploads":
         return [{"value": p.name, "label": p.name} for p in sorted((db.DATA / "uploads").iterdir())]
@@ -655,4 +693,4 @@ if __name__ == "__main__":
             print("loaded", SESSION.info())
         except Exception as e:
             print("autoload failed:", e)
-    uvicorn.run(app, host="127.0.0.1", port=port)
+    uvicorn.run(app, host=os.environ.get("WB_HOST", "0.0.0.0"), port=port)     # 0.0.0.0 = reachable from the local network

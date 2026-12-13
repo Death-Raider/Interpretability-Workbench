@@ -182,7 +182,7 @@ def safety_eval(inp: SafetyIn, ctx):
 class DistilIn(BaseModel):
     confirm: bool = Field(False, description="False = only estimate time + memory (3 real steps). Tick to train.")
     stack: int = Field(0, description="stack artifact to distil (0 = the current stack)",
-                       json_schema_extra={"choices": "artifacts:stack"})
+                       json_schema_extra={"optional": True, "choices": "artifacts:stack"})
     mode: Literal["kl_distil", "sft", "dpo"] = Field("kl_distil", description="kl_distil = match the edited model's full "
                                               "distributions; sft = ordinary fine-tuning on its generated text; "
                                               "dpo = prefer the edited model's generation over the base model's")
@@ -559,7 +559,7 @@ def lora_apply(inp: ApplyIn, ctx):
 
 # =====================================================================================
 class CompareIn(BaseModel):
-    stack: int = Field(30, description="the stack the LoRAs were trained to reproduce",
+    stack: int = Field(0, description="the stack the LoRAs were trained to reproduce",
                        json_schema_extra={"choices": "artifacts:stack"})
     loras: str = Field("", description="comma-separated LoRA artifact ids, e.g. 31,33,65")
     train_dataset: str = Field("corpus_mix", json_schema_extra={"choices": "datasets"})
@@ -599,6 +599,8 @@ def lora_compare(inp: CompareIn, ctx):
     SESSION.require()
     if LR.ACTIVE:
         raise ValueError(f"detach active LoRAs first: {list(LR.ACTIVE)}")
+    if not inp.stack:
+        raise ValueError("pick the saved stack the LoRAs were trained to reproduce")
     ids = [int(x) for x in inp.loras.replace(" ", "").split(",") if x]
     ivs = _load_stack_ivs(inp.stack)
     texts = [t for t in D.texts(inp.train_dataset, inp.n_train) if t.strip()]
