@@ -88,6 +88,7 @@ class Ctx:
         self.job = job
         self.session = SESSION
         self.stack = STACK
+        self.cleanup = []          # callables run when the tool ends, whether it finished, failed or was cancelled
 
     def progress(self, iterable, total: int | None = None, desc: str = ""):
         total = total if total is not None else (len(iterable) if hasattr(iterable, "__len__") else None)
@@ -142,6 +143,12 @@ def _execute(spec: ToolSpec, inputs: BaseModel, ctx: Ctx, run_id: int) -> dict:
     except Exception as e:
         res, status = {"error": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()}, "error"
         tqdm.write(res["trace"])
+    finally:
+        for done in reversed(ctx.cleanup):
+            try:
+                done()
+            except Exception:
+                tqdm.write(traceback.format_exc())
     path = db.DATA / "runs" / f"{run_id}.json"
     path.write_text(json.dumps(res), encoding="utf-8")
     db.q("UPDATE runs SET status=?, summary=?, result_path=?, seconds=? WHERE id=?",

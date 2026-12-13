@@ -3,6 +3,7 @@
 import {api, runTool} from './api.js';
 import {store, poll} from './store.js';
 import {esc, toast, confirmDialog} from './ui.js';
+import {labelPanel} from './label.js';
 
 /** Tiny markdown -> html (headings, bold, italics, code, fenced code, lists, tables, paragraphs). */
 export function md(src) {
@@ -94,7 +95,7 @@ function plotTools(div, idx, r) {
 }
 
 /** Render a tool result ({text, table, table2, tables[], plots[], data, artifacts[], run_id, error, trace}) into el. */
-export function renderResult(r, el) {
+export function renderResult(r, el, labelAt) {
   let h = '';
   if (r.run_id) h += `<p class="faint rx-meta">run #${esc(r.run_id)}${r.status ? ` · ${esc(r.status)}` : ''}</p>`;
   if (r.error) h += `<p class="err">${esc(r.error)}</p>` + (r.trace ? `<details><summary>trace</summary><pre>${esc(r.trace)}</pre></details>` : '');
@@ -106,6 +107,7 @@ export function renderResult(r, el) {
   if (r.artifacts?.length) h += '<p class="rx-arts">Saved artifacts: ' + r.artifacts.map(a => `<button class="link" data-art="${esc(a)}">#${esc(a)}</button>`).join(' ') + '</p>';
   if (r.data !== undefined) h += `<details><summary>data</summary><pre>${esc(JSON.stringify(r.data, null, 1))}</pre></details>`;
   el.innerHTML = h;
+  if (r.labeling) labelPanel(r, el, (at, res) => renderResult({...r, ...res}, el, at), labelAt);
   el.querySelectorAll('[data-art]').forEach(b => { b.onclick = () => store.select(`art:${b.dataset.art}`); });
   if (typeof Plotly !== 'undefined') {
     el.querySelectorAll('.rx-plot').forEach((div, i) => {
@@ -164,7 +166,7 @@ export function toolForm(tool, prefill = {}) {
     const k = dl.dataset.for, inp = f.elements.namedItem(k);
     const ids = new Set(opts.map(o => String(o.value)));
     // first choice when empty, or when the default is not a real artifact id (e.g. 0); never over an explicit prefill
-    if (inp && !(k in (prefill || {})) && opts.length && (!inp.value || (dl.dataset.kind.startsWith('artifacts:') && !ids.has(inp.value)))) inp.value = opts[0].value;
+    if (inp && !(k in (prefill || {})) && !props[k]?.optional && opts.length && (!inp.value || (dl.dataset.kind.startsWith('artifacts:') && !ids.has(inp.value)))) inp.value = opts[0].value;
   }));
   return f;
 }

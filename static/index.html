@@ -179,7 +179,7 @@ async function show(name, prefill = null, note = '') {
     const inp = document.querySelector(`[list="${dl.id}"]`);
     const ids = new Set(opts.map(o => String(o.value)));
     // pre-fill when empty or when the default isn't a real choice (e.g. artifact id 0)
-    if (inp && opts.length && (!inp.value || (dl.dataset.kind.startsWith('artifacts:') && !ids.has(inp.value)))) inp.value = opts[0].value;
+    if (inp && !props[inp.name]?.optional && opts.length && (!inp.value || (dl.dataset.kind.startsWith('artifacts:') && !ids.has(inp.value)))) inp.value = opts[0].value;
   }
   if (prefill && current === name) for (const [k, v] of Object.entries(prefill)) {
     const el = document.querySelector(`#f [name="${k}"]`); if (!el) continue;

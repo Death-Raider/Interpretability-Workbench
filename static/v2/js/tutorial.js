@@ -288,8 +288,8 @@ function startTutorial(lessonId, opener) {
 }
 
 // ================================================================ LEARN (interactive coach marks)
-const ID_TYPES = 'vector|stack|lora|sae|crosscoder|transcoder|acts|graph|clt|snapshot';
-const ID_FIELDS = {stack: 'stack', crosscoder: 'crosscoder', lora: 'lora', loras: 'lora', clt: 'clt'};
+const ID_TYPES = 'vector|stack|lora|sae|crosscoder|transcoder|acts|graph|clt|snapshot|moe_patch';
+const ID_FIELDS = {stack: 'stack', crosscoder: 'crosscoder', lora: 'lora', loras: 'lora', clt: 'clt', sae: 'sae', acts: 'acts', artifact: 'moe_patch'};
 
 function producedKeys() {
   const s = new Set();

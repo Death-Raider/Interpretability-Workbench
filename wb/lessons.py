@@ -276,7 +276,8 @@ mlp_in (layer L) ──► transcoder: 4096 features, top 32 ──► predicted
              "look_for": "Explained variance ~0.65; replacement costs ~21 % of deleting the MLP (L8: 45 %, L22: 35 %)."},
         ],
         "takeaways": "- Small data gives lossy transcoders; fine for exploring, not for exact claims.\n"
-                     "- Transcoders and SAEs are interchangeable in the graph tools.",
+                     "- Transcoders and SAEs are interchangeable in the graph tools.\n"
+                     "- To train several layers, queue them with the same settings: activations are collected once and the layers train one after another. You can also set `more_layers` (e.g. '8,16') yourself.",
     },
     # ------------------------------------------------------------------------------------------------------------
     {
@@ -648,6 +649,14 @@ for _l in LESSONS:
         if (_l["id"], _n) in _PRODUCES:
             _s["produces"] = dict(zip(("type", "id"), _PRODUCES[(_l["id"], _n)]))
 
+
+from .lessons_more import LESSONS_MORE as _MORE   # noqa: E402  (these lessons carry their own `fields` / `produces`)
+
+for _l in _MORE:
+    for _s in _l["steps"]:
+        assert set(_s["fields"]) == set(_s["inputs"]), (_l["id"], _s["tool"], set(_s["fields"]) ^ set(_s["inputs"]))
+LESSONS += _MORE
+LESSONS.sort(key=lambda l: l["id"] != "setup")   # the set-up lesson goes first (stable sort keeps the rest in order)
 
 # ---------------------------------------------------------------------------------------------------------------------
 def _same(a, b) -> bool:

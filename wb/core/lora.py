@@ -48,6 +48,7 @@ class LoRA:
             self.A[k] = a.float().to(dev).requires_grad_(A is None)
             self.B[k] = b.float().to(dev).requires_grad_(B is None)
         self.enabled = True
+        self.off_layers: set[int] = set()          # decoder layers whose adapters are skipped (LoRA-by-layer scans)
         self._handles = []
 
     def parameters(self):
@@ -57,8 +58,10 @@ class LoRA:
         return sum(p.numel() for p in self.parameters())
 
     def _hook(self, k):
+        layer = int(k[len(SESSION._paths[0]) + 1:].split(".")[0])
+
         def hook(mod, inp, out):
-            if not self.enabled:
+            if not self.enabled or layer in self.off_layers:
                 return None
             x = inp[0]
             d = (x.float() @ self.A[k].T) @ self.B[k].T * self.scale

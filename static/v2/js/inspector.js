@@ -505,10 +505,10 @@ const ART_ACTIONS = a => {
     case 'model': return [{tool: 'load_model', label: 'Load this model', inputs: {source: a.path}}];
     case 'moe_patch': return [{tool: 'stack_moe_patch', label: 'Apply (add to Stack)', inputs: {artifact: id}}, {tool: 'moe_bake', label: 'Save as model', inputs: {artifact: id}}];
     case 'sae': return [{tool: 'feature_browser', inputs: {sae: id, acts: m.acts_artifact}}, {tool: 'feature_search', inputs: {sae: id}},
-                        {tool: 'sae_overview', inputs: {sae: id, acts: m.acts_artifact}}, graphAction(a)];
-    case 'transcoder': return [graphAction(a)];
+                        {tool: 'sae_overview', inputs: {sae: id, acts: m.acts_artifact}}, {tool: 'sae_feature_report', inputs: {sae: id}}, graphAction(a)];
+    case 'transcoder': return [{tool: 'transcoder_features', inputs: {transcoder: id}}, graphAction(a)];
     case 'clt': { const ls = a.meta?.layers || [];
-      return [{tool: 'clt_features', inputs: {clt: id}}, {tool: 'clt_graph', inputs: {clt: id, ...(ls.length > 1 ? {src_layer: ls[0], dst_layer: ls.at(-1)} : {})}}]; }
+      return [{tool: 'clt_features', inputs: {clt: id}}, {tool: 'clt_feature_report', inputs: {clt: id}}, {tool: 'clt_graph', inputs: {clt: id, ...(ls.length > 1 ? {src_layer: ls[0], dst_layer: ls.at(-1)} : {})}}]; }
     case 'crosscoder': return [{tool: 'crosscoder_features', inputs: {crosscoder: id}}];
     case 'lora': return [{tool: 'lora_apply', label: 'Apply LoRA', inputs: {action: 'apply', lora: id}},
                          {tool: 'lora_apply', label: 'Remove LoRA', inputs: {action: 'remove', lora: id}},

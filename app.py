@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import threading
 from pathlib import Path
 
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
@@ -16,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from wb import tools as _tools  # noqa: F401  (registers tools)
 from wb.core import datasets as D
 from wb.core import db
+from wb.core import judging
 from wb.core import lora as _lora
 from wb.core.hooks import STACK
 from wb.core.registry import JOBS, TOOLS, get_run, run_tool
@@ -491,6 +493,21 @@ def runs(limit: int = 100):
 @app.get("/api/runs/{rid}")
 def run_detail(rid: int):
     return get_run(rid)
+
+
+_label_lock = threading.Lock()
+
+
+@app.post("/api/runs/{rid}/label")
+def label_reply(rid: int, body: dict = Body(...)):
+    """Store one hand label (refusal_check, judge = self) in the run's result file."""
+    with _label_lock:
+        run = get_run(rid)
+        if not run.get("result"):
+            raise HTTPException(404, "this run has no stored result")
+        res = judging.apply_label(run["result"], str(body.get("item")), body.get("label"))
+        Path(run["result_path"]).write_text(_json.dumps(res), encoding="utf-8")
+    return res
 
 
 @app.post("/api/runs/{rid}/replay")

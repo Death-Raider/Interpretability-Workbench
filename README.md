@@ -4,15 +4,17 @@ A local, browser-based workbench for looking inside a transformer language model
 
 It runs on your machine (FastAPI backend + three.js/Plotly front end, no CDN, no account). The default model is `Qwen/Qwen3-0.6B`, which loads on CPU or GPU, so it works straight after install. Other Hugging Face causal LMs can be loaded with `WB_MODEL` (SmolLM3-3B has been used with it).
 
+![Transcoders, a cross-layer transcoder and a feature graph drawn on the model](docs/img/00-hero.png)
+
+*Layers 21–23 of a mixture-of-experts version of Qwen3-0.6B, converted in the workbench: one transcoder per layer, a cross-layer transcoder over all three, and the feature graph from layer 21 to layer 23.*
+
 ## Workflow
 
 **1. Look at the model.** Layers, attention, MLPs and norms are boxes in 3D. Slide through layers, zoom, or drill from model to layer to component.
 
 ![Overview](docs/img/01-overview.png)
 
-**2. Pick a tool and run it.** There are 69 tools (logit lens, attention maps, activation patching, head ablation, SAEs, transcoders, crosscoders, steering, LoRA, rotations, mixture-of-experts, and more). Tool runs can also be queued: queued transcoders with the same settings collect their activations in one pass, and queued MoE trainings train jointly. Each has a form with a short "how do I read the result" note. Long ones run as background jobs with progress and cancel.
-
-![Tool form](docs/img/02-tool-form.png)
+**2. Pick a tool and run it.** There are 77 tools (logit lens, attention maps, activation patching, head ablation, SAEs, transcoders, crosscoders, steering, LoRA, rotations, mixture-of-experts, and more). Tool runs can also be queued: queued transcoders with the same settings collect their activations in one pass, and queued MoE trainings train jointly. Each has a form with a short "how do I read the result" note. Long ones run as background jobs with progress and cancel.
 
 **3. Read the result on the model.** Results render as tables and plots in the inspector and, where it makes sense, directly above the model. This is the logit lens: the top tokens at every layer for "The capital of France is", with the top-1 probability curve over the layers.
 
@@ -28,6 +30,39 @@ It runs on your machine (FastAPI backend + three.js/Plotly front end, no CDN, no
 
 The example above prunes `mlp.down_proj` of layer 5 (77% of its weights have |w| < 0.03) and generates with and without that edit. With this threshold the output for this prompt is unchanged.
 
+**6. Check a judge before you trust it.** A direction (or a second model, or a column of answers) can be used to sort replies into two kinds. `judge_calibration` compares it with your own labels and shows agreement, a calibration and a reliability plot, and the results for each kind of example. With two or three directions from one layer they are fitted together and drawn in 2D or 3D, colour for your label and marker shape for the case, with the cut-off as a line or plane. `judge_pick_vector` compares directions from different layers on a validation file.
+
+![Judge calibration](docs/img/06-judge-calibration.png)
+
+Here two layer 14 directions are fitted together on made-up arithmetic replies. Diamonds are trick cases: prose that reasons properly, and numbered lines that lead nowhere. They sit much closer to the cut-off than the plain cases. These replies come from a few templates, so this shows how to use the tool, not how a judge does on real model output.
+
+## More views
+
+**Layer trajectories.** How the last token's residual moves through the layers, for several prompts at once. Height and depth are the first two components of a joint PCA. The two "capital of" prompts stay together, and so do "I hate this so much" and "I love this so much".
+
+![Layer trajectories](docs/img/07-trajectories.png)
+
+**Activation patching.** Run a clean and a corrupted prompt ("The Eiffel Tower is in the city of" / "The Colosseum is in the city of"), copy one clean activation into the corrupted run, and see how much of the answer comes back. Here patching the landmark's name recovers much of it up to about layer 19, and from about layer 20 the last token does.
+
+![Activation patching](docs/img/08-activation-patching.png)
+
+**Feature graph.** Features of a layer 21 transcoder on the left, features of a layer 23 transcoder on the right, each labelled with its top tokens. A line shows how much the target's activation changes when the source is set to zero, and its thickness is the size of that change.
+
+![Feature graph](docs/img/09-feature-graph.png)
+
+**Rotation between two models.** `fit_rotation` fits a rotation that maps one model's residual states onto another's, here Qwen3-0.6B to its pretrained base. Left: the full 1024 × 1024 matrix for layer 12. Right: its most rotated plane (106°) as a sphere, with held-out tokens moving from their state in one model to the mapped state. These two models are very close: leaving the states unchanged already matches 98.1% of held-out tokens, against 100% with the rotation, and this plane holds only about 2% of the state norm.
+
+![Rotation](docs/img/10-rotation.png)
+
+## More tools
+
+| Tool | What it does |
+|---|---|
+| `edit_scan` | Tries many edits the same way (directions, attention heads or LoRA layers), scores each one, and tests the chosen edit on prompts the search did not see |
+| `expert_report` | For each expert of a mixture-of-experts model: its share of tokens and routing weight, its top tokens, and what changes without it |
+| `sae_feature_report`, `clt_feature_report` | For each feature: how strongly it fires, on which tokens and contexts, what it adds to the reconstruction and what removing it does |
+| `distil_stack` | Trains LoRA weights that reproduce a Stack edit without hooks |
+
 ## Install
 
 Python 3.10+ (developed on 3.11).
@@ -42,6 +77,22 @@ python app.py
 ```
 
 Open <http://localhost:8770/v2>. The first start downloads the default model from the Hugging Face Hub, so it needs internet once.
+
+## Quick start
+
+After the install above, a fresh workbench has the model and one tiny dataset (`country_capitals`). Add the rest once (needs internet; the tool is **Data → Add built-in dataset**, `dataset_builtin`):
+
+| Key | What it is | Needed for |
+|---|---|---|
+| `corpus_mix` | wikitext + gsm8k + commonsense_qa + alpaca + arithmetic | SAE, transcoder, crosscoder training (use 300+ samples per source for real work) |
+| `probe_words` | next-word probes: knowledge, refusal, neutral, reasoning | snapshots, token probabilities, comparing models |
+| `contrast_sentiment` | positive vs negative sentence pairs | steering vectors |
+
+To try judge calibration, run **Data → Add judge demo data** (`judge_demo_data`, no internet needed) and follow lesson 17. Copies of the files it makes are in [`examples/judge_demo/`](examples/judge_demo/).
+
+You can also import your own text (txt, csv, jsonl, json, parquet) with the other Data tools.
+
+Then open the **Learning** tab. A sensible first 10 minutes: lesson 0 (set up datasets), lesson 9 (logit lens), lesson 10 (heads and neurons), lesson 13 (train an SAE). *Tutorial* replays a lesson without running anything; *Learn* walks you through it and you press Run yourself.
 
 ## Supported models
 
@@ -84,6 +135,8 @@ Everything the app creates (run history database, saved artifacts such as SAEs/L
 - `wb/tools/` – the tools, one module per family
 - `static/v2/` – the front end (3D scene, inspector, weight viewer)
 - `tests/` – static checks and regression tests
+- `examples/` – small made-up files for the judge lesson
+- `docs/` – screenshots and the verification report
 
 ## Verification
 

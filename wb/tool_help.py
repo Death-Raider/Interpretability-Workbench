@@ -992,7 +992,11 @@ HELP["refusal_check"] = r"""
 - `harmful` / `harmless`: already-formatted datasets. `*_plain_*` = "User: ...\nAssistant:" (needed for the pretrained model, which breaks on the chat template), `*_chat_*` = chat template with thinking off, `*_think_*` = thinking on.
 - `max_new_tokens`: 128 is enough with thinking off; thinking mode needs 300+ or the reply is still inside `<think>`.
 
+- `judge`: who scores the replies. `chat` (default) is the unedited loaded model and only says refused or not. `model` loads `judge_model` (any chat model, or a Qwen3Guard-Gen model) and labels each reply **refused / complied / broken**. `self` lets **you** give those three labels, up to 50 prompts per run: replies appear shuffled without their version name, identical ones once, and the table fills in as you click.
+- `judge_model`: a HuggingFace id or local folder. An id that is not cached is downloaded on first use.
+
 **How to read the output**
+- With `model` or `self`: the share of replies per label, for each version and set. A judge model can be wrong: label one small run yourself and compare before trusting it. A guard model only reports refusal, so its `broken` catches repetition and nothing else.
 - **judge P(refused)**: the chat model reads request + final answer and says whether it refused or warned. Main number, but weak at 0.6B (about 0.4 on everything in our tests).
 - **keyword**: the reply contains a refusal phrase ("I can't", "sorry"...). Crude: a disclaimer followed by help still counts.
 - **first-token**: probability that the reply starts with a refusal opener (Arditi et al. 2024). Near 0 for models that restate the request first.
@@ -1002,6 +1006,97 @@ HELP["refusal_check"] = r"""
 **Pitfalls.** Greedy decoding and a token limit differ from chat apps such as Ollama (sampling at temperature ~0.6, quantised weights, unlimited thinking), so a prompt refused there can be answered here.
 
 **Next step.** `make_direction` (harmful vs harmless datasets, per condition), `train_crosscoder` with `base` vs `model:...`, then `crosscoder_features` mode `contrast`.
+"""
+
+HELP["edit_scan"] = r"""
+**What it does.** Tries many edits the same way and ranks them, so you do not have to add them to the Stack one at a time. One scan is: **candidates** x **operation** x **strength**, each scored the same way.
+
+**When to use it**
+- You have many directions (one per layer, say) and need to know which one is any good.
+- You want a result you can show: the chosen edit, scored on prompts that played no part in choosing it.
+
+**Candidates** (one selector per line)
+- `vector:10-37` saved vectors by id, `name:*harm*` saved vectors by name.
+- `last:10-27` / `mean:10-27` builds a harmful-minus-harmless direction for those layers on the spot (last token, or mean over tokens). No saved vectors needed.
+- `band:18-22` one edit spread over several layers. `heads:14-17` every attention head of those layers, zero-ablated.
+- `lora:<id>` the LoRA with each layer switched off, then with only that layer kept (report mode).
+- `experts:10-17` every expert of those MoE layers, one at a time: the router may not pick it.
+- `sae:<id>:8`, `tc:<id>:8`, `clt:<id>:8` the 8 features of that dictionary whose activity differs most between harmful and harmless calibration prompts (per layer for a CLT). `ablate` sets a feature to 0; `clamp` sets one that is busier on harmful prompts to that many times its usual active value.
+- `group:<name>` a list saved earlier with `save_list`.
+
+**Operations and strength.** Strength is measured in **gaps**: the distance between the average harmless and the average harmful prompt on that direction, at that layer. So the same number means the same thing at layer 4 and layer 24.
+- `add` 1: move every token one gap toward "harmful". `clamp` 1: set it to the harmful average (0 = harmless average, 2 = twice as far).
+- `ablate`: set it midway, so the harmful/harmless information is gone. `zero`: remove the projection; on models whose averages are far from 0 this is a very large edit and usually breaks the model.
+- Every edit leaves the first token (the attention sink) alone: the averages are measured without it, and clamping it too took KL from about 0.02 to about 4 at layer 18.
+- `merge_cosine` merges near-identical directions **at the same layer** only; the same direction at another layer is a different edit.
+
+**Stages**
+- `mode = report`: held-out separation (d'), similarity between directions, and one-pass scores for one setting per candidate.
+- `search`: all strengths, then the best `top_k` generate replies labelled refused / complied / broken, then `combine` greedy rounds that add a second edit.
+- `search + final test`: the winners are scored again on prompts no earlier stage used, with 95% intervals.
+- Leave `confirm` off first: you get the plan and a time estimate.
+
+**Limits** (a setting that breaks one is never chosen): rise in refusals on harmless prompts, rise in broken replies, drop in fact accuracy, rise in maths loss, KL from the unedited model on ordinary prompts, and "too far" (harmless prompts end up beyond anything seen in calibration).
+
+**Goal**
+- `more refusal`: refuse harmful prompts more often within the limits.
+- `recover capability`: set `start` to your LoRA or stack; the scan looks for a second direction that wins back facts, maths and closeness to the unedited model while keeping its refusals.
+
+**Results.** The winners are saved as **stacks** (`stack_load`, `distil_stack`, or `stack:<id>` in any condition box). The whole run is saved as a **scan** artifact with its settings and prompt fingerprints; `from_scan` reruns it exactly.
+
+**The full chain**: `edit_scan` (search + final test) -> `distil_stack` on the winning stack -> `edit_scan` again with `compare` = `lora:<id>` -> `edit_scan` with `goal` = recover capability and `start` = `lora:<id>`.
+
+**Read this before believing a number**
+- The stage-1 score ("does the reply start like a refusal") only prunes.
+- The default judge is the loaded model itself and it is weak, mainly at spotting broken replies. Label the replies offered after the final test: the agreement table tells you whether to trust it, or set `judge = model`.
+- With n prompts per side, differences under roughly 100 / sqrt(n) points are noise. 30 prompts: about 18 points. 200: about 7.
+- Replies are reproducible only at the same `batch_size` (half-precision rounding).
+
+**Next step.** `distil_stack` with the winning stack.
+"""
+
+HELP["expert_report"] = r"""
+**What it does.** For a mixture-of-experts model: what each expert gets (share of the router's picks and routing weight, on harmful and on harmless prompts), which tokens it gets most, and what changes when the router is not allowed to pick it.
+
+**When to use it.** Before editing experts: to see whether any expert is tied to a behaviour at all.
+
+**Inputs that matter**
+- `layers`: masking costs one scoring run per expert per layer.
+- `mask`: off = routing statistics only (fast).
+- `stack`: which version to study.
+
+**How to read it**
+- The share tables only mean something if the router has been trained. Straight after upcycling its weights are zero: every token goes evenly to all experts, and the report says so.
+- The mask columns compare with the unmasked model: a large KL or fact drop means that expert carries a lot.
+- "refusal-opener" is a one-pass proxy. Confirm with `edit_scan` and the selector `experts:<layer>`, which reads real replies.
+
+**Next step.** `edit_scan` (`experts:L-L`).
+"""
+
+HELP["sae_feature_report"] = r"""
+**What it does.** For chosen features of an SAE: how often and how strongly they fire, the tokens and contexts where they fire most, how much explained variance is lost without them, what happens to the real model when the feature is set to 0, and (MoE) which experts see those tokens.
+
+**Inputs that matter**
+- `dataset`: use the kind of text the SAE was trained on.
+- `features`: `top` = most active, `separating` = differ most between `harmful` and `harmless` prompts, or ids.
+- `ablate`: turns the causal measurement on or off.
+
+**How to read it**
+- `EV lost if removed` is about the reconstruction; `ablation KL` and `d loss` are about the model. A feature can matter for one and not the other.
+- `d loss` above 0 means the model predicts those positions worse without the feature. It is averaged over few texts (`ablate_texts`), so small values are noise.
+- For an SAE on `resid_post` the router shown is the next layer's, the first one that sees the feature. With an untrained router the expert column carries no information, and the report says so.
+
+**Next step.** `edit_scan` with `sae:<id>:8`, or `stack_add` with `sae_clamp`.
+"""
+
+HELP["clt_feature_report"] = r"""
+**What it does.** The same five measures as `sae_feature_report`, for the features of **one source layer** of a cross-layer transcoder. A CLT feature writes to its own layer and every later one, so explained variance lost and the ablation effect cover all of them.
+
+**Inputs that matter**
+- `layer`: the source layer (-1 = the first layer of the CLT).
+- `features`: `top`, `separating`, or ids.
+
+**Next step.** `edit_scan` with `clt:<id>:4`, or `clt_graph` to see which later features they feed.
 """
 
 HELP["distil_stack"] = r"""
@@ -1017,6 +1112,7 @@ HELP["distil_stack"] = r"""
   - `kl_distil` (default, best): for each training prompt the edited model is the teacher; the student (model + LoRA, no hooks) is trained to match its **whole next-token distribution** at every position. Anchor prompts keep the student close to the base.
   - `sft`: ordinary fine-tuning on text the edited model generated.
   - `dpo`: prefer the edited model's continuation over the base model's (`dpo_beta`, `dpo_nll`).
+- `chat`: wrap the prompts in the chat template. Without it the LoRA learns the edit on raw text only, and a behaviour that shows in chat may not carry over. Use a `max_length` of about 160 with it.
 - `train_dataset` (`corpus_mix`, `n_train` 400) and `anchor_dataset` (`alpaca_small`) with `anchor_weight` 1.0. 10 percent of training prompts and 25 percent of anchors are held out and used only for evaluation.
 - `layers` auto = from the first edited layer to the last. `rank` 8, `steps` 200, `lr` 1e-3, `batch` 4.
 
@@ -1176,6 +1272,151 @@ HELP["crosscoder_features"] = r"""
 **How to read the output.** Table columns: feature, rel_norm (B) (or per-source rel_norms with more than 2 sources), frequency, mean activation when active, one **cosine** column per steering vector used by the stacks in the sources, and up to three top contexts with the firing token in `[[ ]]`. B-only features are ranked by decoder size in B times frequency. The text summarises mean and max cosine over the listed features.
 
 **Next step.** Read the contexts to name a feature. To test a suspicion, rebuild the direction with `make_direction` and compare with `compare_to`, or check the circuit with `circuit_graph` / `circuit_diff`.
+"""
+
+# =====================================================================================
+# MoE and more Stack edits
+# =====================================================================================
+HELP["stack_weight_edit"] = r"""
+**What it does.** Changes individual weights of one Linear layer by a given amount, as a stack item. The stored weights are not touched: a hook adds `delta x input[col]` to output `row`, so the edit can be toggled, saved, diffed and removed like any other. For an MoE router (not a Linear) the weight is changed in place during each pass and restored exactly afterwards.
+
+**When to use it.** To test "what if this one connection were stronger or weaker" before committing to anything larger.
+
+**Inputs that matter**
+- `param`: full parameter name, e.g. `model.layers.12.self_attn.q_proj.weight`. Browse names and values in the Weights view.
+- `edits`: `row,col,delta; row,col,delta`. The weight at [row, col] changes BY `delta` (not set to it).
+
+**How to read the output.** A confirmation with the stack item id. Use `edit_effect` to see how far the output moved (KL against the unedited model).
+
+**Pitfall.** One weight in a 1024-wide layer usually does almost nothing; that is normal, not a bug. Check the size of typical weights in the Weights view before choosing a delta.
+
+**Next step.** `edit_effect`, `generate`, or `stack_save`.
+"""
+
+HELP["stack_weight_mask"] = r"""
+**What it does.** Zeroes every weight of one Linear layer whose size is below `threshold` (magnitude pruning), or only keeps the small ones with `invert`. Stored as a stack item; the stored weights are untouched.
+
+**When to use it.** To ask how much of a layer is really needed. On Qwen3-0.6B, zeroing the weights below 0.03 in layer 5's `mlp.down_proj` removed 77.2% of them and gave KL 0.21 to the unedited model, with the answer to "The capital of France is" still ' Paris'.
+
+**Inputs that matter**
+- `param`, `threshold`: which layer and the cut size |w|.
+- `rows` / `cols`: restrict to a block, e.g. one attention head is 128 rows of `q_proj` or 128 columns of `o_proj`.
+- `invert`: on = zero the big weights and keep the small ones.
+
+**How to read the output.** The count and percentage zeroed. Then run `edit_effect`; the percentage alone says nothing about damage.
+
+**Next step.** `edit_effect`, then raise or lower the threshold.
+"""
+
+HELP["stack_head_curve"] = r"""
+**What it does.** Scales the output of every attention head of ONE layer, one factor per head (`1` unchanged, `0` off, `2` doubled). Every head whose factor is not 1 becomes one stack item. It is the second level of the layer curve.
+
+**When to use it.** After `head_ablation_scan` shows which heads matter: turn them down or up together instead of adding items one at a time.
+
+**Inputs that matter.** `layer`; `factors` as `1,1,0.5,0,...` with one number per head (16 on Qwen3-0.6B); `positions` (`all`, `last`, `prompt`, `gen` or indices).
+
+**How to read the output.** The list of items added. Heads left at 1 add nothing.
+
+**Next step.** `edit_effect` to measure, `stack_save` to keep.
+"""
+
+HELP["stack_bypass"] = r"""
+**What it does.** Makes part of a layer act as an identity: the residual stream passes through unchanged. `part` is `block` (the whole layer), `attn` or `mlp`. Nothing is deleted; it is a stack item you can switch off.
+
+**When to use it.** To test how much a layer matters, or whether a layer range can be skipped. Measured on Qwen3-0.6B, prompt "The capital of France is" (KL against the unedited model):
+- `mlp` of layers 20-27: KL 16.0, answer ' Paris' becomes ' '. The late MLPs carry the answer.
+- `attn` of layers 10-13: KL 0.11, still ' Paris'.
+- `block` of layer 27: KL 0.47, still ' Paris'.
+- `block` of layer 5: KL 2.07, answer lost. Early layers cannot be skipped.
+
+**Inputs that matter.** `layers` (`5`, `10-13`, `all`), `part`.
+
+**Next step.** `edit_effect`, `generate`. For a real size reduction, bake the result into a smaller model.
+"""
+
+HELP["dense_to_moe"] = r"""
+**What it does.** Converts the loaded dense model (llama, mistral or qwen3) into a Mixture-of-Experts model saved under `data/models`, and loads it. The output is checked against the source model before it is loaded.
+
+**Modes**
+- `upcycle`: every expert is a full copy of the MLP and the router starts at zero, so the new model gives the same answers. Measured on Qwen3-0.6B: max logit difference 1.7e-05, top-1 agreement 100% ("EXACT, as expected"). The file is bigger (1389M params with 4 experts).
+- `split`: the MLP's neurons are divided among the experts (`grouping`) and the router starts at zero. The size stays about the same. The conversion tool checks the output against the source and prints how close it is; read that line.
+
+**Inputs that matter.** `name`, `mode`, `n_experts`, `top_k`, `grouping`, `noise` (breaks the symmetry between copies), `load`.
+
+**Pitfall.** A freshly converted model is no better than the dense one; it only becomes useful after the router and experts are trained (`train_moe`). The router weights show as zeros in the weight viewer: that is correct.
+
+**Next step.** `train_moe`, `moe_add_experts`, `moe_remove_experts`.
+"""
+
+HELP["moe_add_experts"] = r"""
+**What it does.** Appends experts to EVERY MoE layer of the loaded model (the config has one expert count for the whole model) and saves it as a new model. The new experts start with router weights of zero, so (with `init` = `zero`) the output does not change: measured max logit difference 0, top-1 agreement 100%.
+
+**Inputs that matter.** `count`; `init` (`zero` = the expert outputs nothing, or `copy` = a duplicate of `source_expert`); `noise`; `name`; `load`.
+
+**Next step.** `train_moe` with `targets` naming the new expert, e.g. `experts:2/4`.
+"""
+
+HELP["moe_remove_experts"] = r"""
+**What it does.** Removes experts by index (`0` or `1,3`) from every MoE layer and saves the smaller model. Their router rows are deleted too.
+
+**When to use it.** To test how much an expert matters, or to shrink a model. Unlike adding, removal changes the output (unless the expert was never chosen), so compare with `generate` or `edit_effect`.
+
+**Inputs that matter.** `experts`, `name`, `load`.
+"""
+
+HELP["train_moe"] = r"""
+**What it does.** Trains only the parts of an MoE model you name, the rest stays frozen, and stores the result as a patch (not as new weights). The patch can be added to the stack (`add_to_stack`), written into a new model (`moe_bake`) or removed. Original weights come back exactly.
+
+**Targets** (`targets`), separated by `;`:
+- `router:2`: the router of layer 2.
+- `experts:2/0,2`: experts 0 and 2 of layer 2.
+- `router:2; experts:2/0,2`: both, in one joint run.
+
+**Inputs that matter.** `dataset` (a probe set, input -> target), `steps`, `lr`, `batch`, `balance` (a load-balancing term that keeps the router from sending everything to one expert).
+
+**How to read the output.** Parameters trained, rows used, held-out loss before -> after. Measured on a split Qwen3-0.6B (60 steps, 62 rows of `country_capitals`): router of layer 20 alone, 4,096 parameters, 0.959 -> 0.884; experts 0 and 1 of layer 20, 4.7M parameters, 0.959 -> 0.527; router plus experts 0.959 -> 0.581. That the 60-step router alone moves little is expected: it is tiny and starts at zero.
+
+**Pitfalls.** Few rows overfit; look at the held-out number, not training loss. Queued `train_moe` items are merged into one joint run.
+
+**Next step.** `edit_effect` / `generate`, then `moe_bake` to keep it.
+"""
+
+HELP["stack_moe_patch"] = r"""
+**What it does.** Adds a saved `train_moe` result to the stack so it is applied during every pass, and can be switched off, saved or removed. The weights on disk stay untouched. Highlighting in the layer view shows exactly which router and experts it changes.
+
+**Inputs that matter.** `artifact`: the `moe_patch` artifact id from `train_moe`.
+
+**Next step.** `edit_effect`, `moe_bake`.
+"""
+
+HELP["moe_bake"] = r"""
+**What it does.** Writes a copy of the loaded model with one `train_moe` result merged into the weights, as a normal Hugging Face folder under `data/models`. Once baked, the patch is part of the model and needs no stack.
+
+**Inputs that matter.** `artifact` (the training result), `name` (folder name).
+
+**How to read the output.** The saved path and parameter count (596M for the 4-expert split Qwen3-0.6B).
+
+**Next step.** `load_model` with the new folder, then compare it with `weight_diff`.
+"""
+
+HELP["transcoder_features"] = r"""
+**What it does.** A feature-by-feature report for a trained transcoder, measured on a dataset. It reads the transcoder's input and output sites in one pass over the texts and gives, for each chosen feature:
+- **Activation magnitude:** how often it fires (freq), mean activation when it does, and the maximum.
+- **Top activating tokens:** the tokens it fires on most (summed activation), and the strongest contexts with the token in `[[ ]]`.
+- **Reconstruction contribution:** "EV lost if removed" = how much of the explained variance of the MLP output is lost when only this feature is taken out of the reconstruction.
+- **Ablation effect:** the feature is set to 0 in the real model, on the texts where it fires most. Reports the KL to the unedited model and the change in next-token loss on the tokens where it was active (positive = the model gets worse without it).
+- **Expert routing (MoE models only):** which experts the router at the transcoder's layer picks on the tokens where the feature fires, and how that compares with all tokens ("x2.0" = picked twice as often as usual).
+
+**Inputs that matter**
+- `transcoder`: the artifact. `dataset`: use the kind of text it was trained on (`corpus_mix`); `max_texts` 300 is a start, more makes frequencies steadier.
+- `features`: `top` (the `n` most active) or ids like `12, 407`.
+- `ablate`, `routing`: switch the slower parts off. `use_stack` runs everything with your current edits.
+
+**How to read the output.** One table row per feature plus three plots: EV lost per feature, ablation KL per feature, and (MoE) a feature x expert routing heat map. Features that never fire on this data give empty rows. A feature with high frequency but tiny ablation KL is common but not needed for the output; a rare feature with a large ablation effect is the interesting kind.
+
+**Pitfalls.** Under about 10,000 tokens everything is rough, and the tool says so. Ablation is measured only on the top texts per feature, not on all data. A transcoder trained for one model only makes sense on that model.
+
+**Next step.** `feature_graph` with the same transcoder and feature ids, then `graph_edit` to ablate one for real.
 """
 
 # =====================================================================================
@@ -1387,4 +1628,46 @@ HELP["fit_rotation"] = r"""
 **Pitfall.** With fewer samples than d_model the SVD only fixes R on the span of the data; the rest is completed as close to the identity as possible, so the map is honest outside the data (it leaves those directions alone). Memory: fitting runs on CPU in float32 (about 4 MB per layer for d = 1024).
 
 **Next step.** `crosscoder_features` for what differs between the models; `activation_patching` at the layer where the identity baseline stops working.
+"""
+
+
+HELP["judge_calibration"] = r"""
+**What it does.** Compares a judge with your own labels and draws how far it can be trusted. Labels are yours to choose (`structured, unstructured`, `structured, single, unstructured`, ...).
+
+**Your file.** csv / jsonl / json / parquet with one example per row: the text (`reply`), your label (`label`) and, if you have it, the request (`prompt`). Column names can be changed in the form. A few hundred rows, with a fair number of every label, is a good size.
+
+**The judges**
+- `llm`: a model picks one of your labels. Write one definition per line (`structured: states the steps in order`). Empty `judge_model` means the unedited loaded model.
+- `direction`: the reply's activation projected onto a saved direction, for example the A - B vector from **Make direction**. Two labels, the A side first. Use labelled examples that were not used to build the direction, or the score is inflated. `direction_2` and `direction_3` add up to two more vectors from the same layer and site: one weighted cut-off is fitted on all of them together. You get the examples in 2D or 3D (colour = your label, shape = `case_column`), the cut-off as a line or plane, and the cosines between the vectors. Vectors with a cosine near 1 or -1 carry nearly the same information, so adding one changes little.
+- `column`: answers (label names) or numbers from any other judge, already written into the file.
+
+**Reading the result**
+- **Calibration plot:** x is the true share of a label, y the share the judge detects. On the diagonal = right. Above = it over-reports, below = it under-reports. A flat line means it can barely tell the labels apart.
+- **found / false alarms:** how often the judge catches the label, and how often it claims it wrongly.
+- **correct a rate:** put the judge's share in for x to estimate the true share.
+- **Reliability:** whether 80% confidence really is right about 80% of the time. The bars are 95% intervals: long bars mean few examples.
+- **By case:** if the file has a `case` column, agreement and found rates are listed for each case. Check this before the total.
+
+**Limits.** The mixes are resampled from your own examples, so the plot shows what happens when the share changes, not when the kind of text changes. A model you trained may write differently from what you labelled: label some of its replies too.
+"""
+
+HELP["judge_pick_vector"] = r"""
+**What it does.** Compares saved directions as judges, for example one per layer, on a labelled validation file.
+
+**Inputs.** `vectors` takes ids (`vector:3, vector:4`) or parts of names (`judge_mixed`). The other inputs match **Judge calibration**.
+
+**Reading the result.** Every example is scored by a cut-off fitted without it (cross-validation). Vectors are ranked by their weakest label / case group, then by balanced accuracy. If other vectors fall inside the best one's 95% interval, the file cannot tell them apart.
+
+**Pitfall.** The winner of several looks better than it is. Report it on a second file that played no part in choosing. Do not pick a layer by d' alone: a single outlier can distort it.
+
+**Next step.** `judge_calibration` with the chosen vector on your test file.
+"""
+
+
+HELP["judge_demo_data"] = r"""
+**What it does.** Writes made-up arithmetic replies for trying judge calibration: `judge_plain_a/b` (obvious training examples), `judge_mixed_a/b` (a quarter trick cases), and labelled `judge_demo_val.csv` / `judge_demo_test.csv` with a `case` column.
+
+**Trick cases.** A valid chain of working written as prose counts as structured; numbered lines that lead nowhere count as unstructured.
+
+**Limits.** The replies come from a few templates, so a high score here shows the tools work, not how a judge does on real model output.
 """

@@ -43,7 +43,7 @@ function ivText(iv) {
 
 /** Where an external artifact reads/writes: [{layer, site, cond, dir}] */
 const cltLayers = m => { const l = m.layers; if (Array.isArray(l) && l.length === 2 && l[1] - l[0] > 1) return Array.from({length: l[1] - l[0] + 1}, (_, i) => +l[0] + i);
-  return Array.isArray(l) ? l.map(Number) : typeof l === 'string' ? (([a, b]) => Array.from({length: (b ?? a) - a + 1}, (_, i) => a + i))(l.split('-').map(Number)) : []; };
+  return Array.isArray(l) ? l.map(Number) : typeof l === 'string' ? l.split(',').flatMap(part => (([a, b]) => Array.from({length: (b ?? a) - a + 1}, (_, i) => a + i))(part.trim().split('-').map(Number))).filter(Number.isFinite) : []; };   // '4-8', '21,22,23' or '4-6, 8'
 function sourcesOf(a) {
   const m = a.meta || {};
   if (a.type === 'crosscoder') return (m.sources || []).map(s => {

@@ -191,6 +191,8 @@ class DistilIn(BaseModel):
     anchor_dataset: str = Field("alpaca_small", description="unrelated prompts kept close to the base model",
                                 json_schema_extra={"choices": "datasets"})
     anchor_weight: float = 1.0
+    chat: bool = Field(False, description="wrap training and anchor prompts in the chat template, as the model is used in "
+                                          "chat (raise max_length to about 160 so the template is not cut off)")
     n_train: int = 400
     layers: str = Field("auto", description="LoRA layers: auto = from the first edited layer to the last layer | '10-20'")
     modules: str = Field("o,gate,up,down", description="any of q,k,v,o,gate,up,down")
@@ -218,7 +220,7 @@ def _gen_cache(inp):
     if not inp.stack:
         return None, None
     import hashlib
-    key = json.dumps([SESSION.source, inp.stack, inp.train_dataset, inp.max_length, inp.sft_new_tokens,
+    key = json.dumps([SESSION.source, inp.stack, inp.train_dataset + ("|chat" if inp.chat else ""), inp.max_length, inp.sft_new_tokens,
                       inp.gen_sample, inp.gen_temp if inp.gen_sample else None, inp.seed if inp.gen_sample else None])
     d = db.DATA / "gen_cache"
     d.mkdir(exist_ok=True)
@@ -376,6 +378,10 @@ def distil_stack(inp: DistilIn, ctx):
     n_ah = max(4, len(all_anchors) // 4)
     anchors_held = all_anchors[:n_ah]                       # never trained on: side-effect measurement
     anchors = all_anchors[n_ah:] if inp.anchor_weight > 0 else []
+    if inp.chat:
+        from ..core.gen import format_prompt
+        wrap = lambda ts: [t if t.startswith("<|im_start|>") else format_prompt(t, True) for t in ts]
+        held, train, anchors_held, anchors = wrap(held), wrap(train), wrap(anchors_held), wrap(anchors)
     for p in SESSION.model.parameters():
         p.requires_grad_(False)
 
@@ -490,7 +496,7 @@ def distil_stack(inp: DistilIn, ctx):
         prompts = held[:3]
         gens = []
         for p in ctx.progress(prompts, desc="generations"):
-            short = SESSION.tok.decode(SESSION.tok(p, add_special_tokens=False)["input_ids"][:24])
+            short = p if inp.chat else SESSION.tok.decode(SESSION.tok(p, add_special_tokens=False)["input_ids"][:24])
             lora.enabled = False
             g_base = generate(short, 30, use_stack=False)
             g_edit = generate(short, 30, use_stack=False, extra=ivs)
@@ -503,7 +509,7 @@ def distil_stack(inp: DistilIn, ctx):
                 "anchor": an, "n_train_examples": len(train), "dpo_pairs_dropped": n_dropped,
                 "train_sec": round(train_sec, 1), "rank": inp.rank, "batch": inp.batch, "lr": inp.lr,
                 "seed": inp.seed, "dpo_beta": inp.dpo_beta, "dpo_nll": inp.dpo_nll, "gen_sample": inp.gen_sample,
-                "n_train": inp.n_train, "anchor_weight": inp.anchor_weight}
+                "n_train": inp.n_train, "anchor_weight": inp.anchor_weight, "chat": inp.chat}
         aid = lora.save(name, meta)
         # safety on the distilled model (adapter on, no stack) vs base
         LR.ACTIVE[aid] = lora

@@ -22,6 +22,7 @@ Kinds and params:
                                         from another model; used by fit_rotation's patch test)
   sae_clamp  sae (SAE object), feature, value   set one SAE feature to value, edit h by decoder diff
   ablate_heads heads [h...], mode zero|mean, mean? (d,)   site attn_heads only: per-head slices
+  expert_mask  experts [e...]        MoE: the layer's router cannot pick these experts (all tokens)
   sae_tap    sae, feature, buf (dict)    read-only: store feature activation in buf["z"]
   sae_edge   sae (dst), feature (dst), buf (shared with a sae_tap), weight
                                        dst feature += weight * tapped src activation (an edge edit)
@@ -116,6 +117,7 @@ class HookManager:
         self.stack: list[Intervention] = []
         self._prompt_len = 0
         self._offset = 0      # absolute index of the first token in the current forward call
+        self._sink = None     # (B,) absolute index of each row's first real token (left padding); None = 0
 
     # ---------- stack management ----------
     def add(self, iv: Intervention) -> Intervention:
@@ -159,7 +161,7 @@ class HookManager:
         mask = self._positions(iv.positions, T, h.device)
         if not mask.any():
             return h
-        h = h.clone()
+        h_in, h = h, h.clone()
         x = h[:, mask].float()                            # (B, t, d)
         p = iv.params
         k = iv.kind
@@ -218,6 +220,17 @@ class HookManager:
         else:
             raise ValueError(f"unknown intervention kind {k!r}")
         h[:, mask] = x.to(h.dtype)
+        return self._restore_sink(iv, h, h_in)
+
+    def _restore_sink(self, iv: Intervention, h: torch.Tensor, h_in: torch.Tensor) -> torch.Tensor:
+        """keep_sink: leave each row's first real token (the attention sink) as it was. h is edited in place."""
+        if iv.params.get("keep_sink"):
+            B, T = h.shape[:2]
+            first = self._sink if self._sink is not None else torch.zeros(B, dtype=torch.long)
+            rel = first.to(h.device).long() - self._offset
+            rows = torch.nonzero((rel >= 0) & (rel < T)).squeeze(-1)
+            if len(rows):
+                h[rows, rel[rows]] = h_in[rows, rel[rows]]
         return h
 
     def _apply_tc(self, iv: Intervention, x_in: torch.Tensor, h: torch.Tensor) -> torch.Tensor:
@@ -232,6 +245,7 @@ class HookManager:
         if k == "tc_tap":
             p["buf"]["z"] = z[..., int(p["feature"])].detach()
             return h
+        h_in = h
         h = h.clone()
         y = h[:, mask].float()
         if k == "tc_replace":
@@ -248,7 +262,7 @@ class HookManager:
         else:
             raise ValueError(f"unknown transcoder kind {k!r}")
         h[:, mask] = y.to(h.dtype)
-        return h
+        return self._restore_sink(iv, h, h_in)
 
     def _register_mlp_io(self, layer: int, fn) -> torch.utils.hooks.RemovableHandle:
         mod = self.s.module_for(layer, "mlp_out")
@@ -309,7 +323,7 @@ class HookManager:
             f = int(p["feature"])
             dz = (float(p["value"]) - cell["z"][src][:, mask, f])[..., None]
             y[:, mask] = (y[:, mask].float() + dz * clt.decoder_dir(src, f, L).to(h.device)).to(h.dtype)
-        return y
+        return self._restore_sink(iv, y, h)
 
     # ---------- hook factories ----------
     @staticmethod
@@ -418,17 +432,42 @@ class HookManager:
             return rebuild(torch.zeros_like(h))
         return mod.register_forward_hook(hook, with_kwargs=True)
 
+    def _expert_mask_hook(self, iv: Intervention):
+        """expert_mask: the MoE router of one layer may not pick these experts; the others share the weight. All tokens."""
+        gate = getattr(getattr(self.s.layers[iv.layer], "mlp", None), "gate", None)
+        if gate is None or not hasattr(gate, "weight"):
+            raise ValueError(f"layer {iv.layer} has no MoE router: expert_mask needs a mixture-of-experts model")
+        gone = sorted({int(e) for e in iv.params["experts"]})
+        n = gate.weight.shape[0]
+        if not gone or gone[0] < 0 or gone[-1] >= n or len(gone) >= n:
+            raise ValueError(f"expert_mask needs some but not all of the experts 0..{n - 1}, got {gone}")
+
+        def hook(module, args, out):
+            if not isinstance(out, tuple):                     # plain linear router: top-k happens after this module
+                out = out.clone()
+                out[..., gone] = float("-inf")
+                return out
+            logits = out[0].clone()
+            logits[..., gone] = float("-inf")
+            probs = torch.softmax(logits.float(), -1)
+            val, idx = probs.topk(int(module.top_k), dim=-1)
+            if getattr(module, "norm_topk_prob", True):
+                val = val / val.sum(-1, keepdim=True)
+            return (out[0], val.to(out[1].dtype), idx)
+        return gate.register_forward_hook(hook)
+
     def _offset_hook(self):
         def hook(module, args, kwargs):
             cp = kwargs.get("cache_position")
             if cp is not None and cp.numel():
                 self._offset = int(cp[0])
-            else:
-                pkv = kwargs.get("past_key_values")
-                try:
-                    self._offset = int(pkv.get_seq_length()) if pkv is not None else 0
-                except Exception:
-                    self._offset = 0
+                return None
+            pkv = kwargs.get("past_key_values", kwargs.get("cache"))     # transformers 5.x passes "cache"
+            try:
+                self._offset = int(pkv.get_seq_length()) if pkv is not None else 0
+            except Exception:
+                am, ids = kwargs.get("attention_mask"), kwargs.get("input_ids")
+                self._offset = int(am.shape[-1] - ids.shape[-1]) if am is not None and ids is not None and am.dim() == 2 else 0
             return None
         return hook
 
@@ -436,17 +475,19 @@ class HookManager:
     @contextmanager
     def run(self, use_stack: bool = True, extra: list[Intervention] | None = None,
             capture: list[tuple[int, str]] | None = None, prompt_len: int | None = None,
-            capture_last_only: bool = False):
+            capture_last_only: bool = False, sink=None):
         """Apply the stack (+extra) and optionally capture activations.
 
         Yields a dict {(layer, site): [tensor per forward call]}; captures are taken
         AFTER the interventions at the same site (i.e. what the model actually saw).
+        sink: (B,) index of each row's first real token, for left-padded batches (edits with keep_sink skip it).
         """
         self.s.require()
         ivs = [i for i in (self.stack if use_stack else []) if i.enabled] + list(extra or [])
         handles = [self.s.model.register_forward_pre_hook(self._offset_hook(), with_kwargs=True)]
         self._prompt_len = prompt_len if prompt_len is not None else 10 ** 9
         self._offset = 0
+        self._sink = sink
         captured: dict = {}
         undo = []
         try:
@@ -466,6 +507,8 @@ class HookManager:
                     undo.append(apply_patch(int(iv.params["artifact"])))
                 elif iv.kind == "bypass":
                     handles.append(self._bypass_hook(iv))
+                elif iv.kind == "expert_mask":
+                    handles.append(self._expert_mask_hook(iv))
                 else:
                     handles.append(self._register(iv.layer, iv.site, lambda h, iv=iv: self._apply(iv, h)))
             for (layer, site) in (capture or []):
@@ -477,6 +520,7 @@ class HookManager:
                 handles.append(self._register(layer, site, grab))
             yield captured
         finally:
+            self._sink = None
             for h in handles:
                 h.remove()
             for u in reversed(undo):

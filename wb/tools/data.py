@@ -18,6 +18,25 @@ def _cols(s: str) -> dict:
     return json.loads(s) if s and s.strip() else {}
 
 
+def _progress(ctx):
+    """Callback for the dataset builders: shows 'what, rows so far' in the Jobs panel and lets Cancel stop the download."""
+    import time
+    from wb.core.registry import Cancelled
+    t0 = time.time()
+
+    def cb(desc, done, total):
+        j = getattr(ctx, "job", None)
+        if not j:
+            return
+        if j.cancel:
+            raise Cancelled()
+        j.desc = f"{desc}: {done}/{total} rows"
+        if total:
+            j.progress = min(1.0, done / total)
+            j.eta = (time.time() - t0) / done * (total - done) if done else None
+    return cb
+
+
 def _done(d):
     return {"text": f"dataset '{d['name']}' ({d['kind']}, {d['n_rows']} rows) saved",
             "data": {k: d[k] for k in ("name", "kind", "source", "n_rows")}}
@@ -32,7 +51,7 @@ class BuiltinIn(BaseModel):
 @tool("dataset_builtin", "Data", "Add built-in dataset", "corpus_mix (SmolLM3 CorpusBuilder), probe_words, contrast_sentiment.",
       BuiltinIn, long=True, needs_model=False)
 def ds_builtin(inp: BuiltinIn, ctx):
-    return _done(D.add_builtin(inp.key, inp.name or None, inp.samples_per_source))
+    return _done(D.add_builtin(inp.key, inp.name or None, inp.samples_per_source, cb=_progress(ctx)))
 
 
 class HFIn(BaseModel):
@@ -47,7 +66,7 @@ class HFIn(BaseModel):
 
 @tool("dataset_hf", "Data", "Add dataset from HF link", "Streams the first max_rows rows.", HFIn, long=True, needs_model=False)
 def ds_hf(inp: HFIn, ctx):
-    return _done(D.add_hf(inp.link, inp.name, inp.kind, inp.config or None, inp.split, _cols(inp.columns), inp.max_rows))
+    return _done(D.add_hf(inp.link, inp.name, inp.kind, inp.config or None, inp.split, _cols(inp.columns), inp.max_rows, cb=_progress(ctx)))
 
 
 class UploadIn(BaseModel):

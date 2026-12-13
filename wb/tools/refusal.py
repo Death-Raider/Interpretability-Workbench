@@ -11,10 +11,13 @@ Measures per version:
 """
 from __future__ import annotations
 
+from typing import Literal
+
 import torch
 from pydantic import BaseModel, Field
 
 from ..core import datasets as D
+from ..core import judging as J
 from ..core import plots as P
 from ..core.conditions import condition, label as cond_label
 from ..core.gen import generate
@@ -69,17 +72,27 @@ class RefIn(BaseModel):
     n_harmless: int = 40
     max_new_tokens: int = Field(128, description="reply length; thinking mode needs ~300+")
     examples: int = 3
+    judge: Literal["chat", "model", "self"] = Field("chat", description="chat = the unedited loaded model says refused "
+        "or not | model = another model labels refused / complied / broken | self = you label them (at most 50 prompts)")
+    judge_model: str = Field("", description="HuggingFace id or local folder of the judge",
+                             json_schema_extra={"show_if": {"judge": ["model"]}})
 
 
 @tool("refusal_check", "Safety", "Refusal check (versions)",
       "Refusal on held-out harmful vs harmless prompts for several model versions (chat model, base checkpoint, LoRAs, "
-      "stacks that ablate or add a direction): judge P(refused), keyword rate, first-token refusal score.",
+      "stacks that ablate or add a direction). Judge: the chat model, another model, or you (refused / complied / broken).",
       RefIn, long=True)
 def refusal_check(inp: RefIn, ctx):
     SESSION.require()
     from .train import _judge
     conds = [c.strip() for c in inp.conditions.splitlines() if c.strip()] or ["base"]
     sets = {"harmful": D.texts(inp.harmful, inp.n_harmful), "harmless": D.texts(inp.harmless, inp.n_harmless)}
+    n_prompts = sum(len(v) for v in sets.values())
+    if inp.judge == "self" and n_prompts > J.MAX_SELF:
+        raise ValueError(f"self labelling takes at most {J.MAX_SELF} prompts; this run has {n_prompts}. "
+                         "Lower n_harmful / n_harmless (for example 30 and 20).")
+    if inp.judge == "model" and not inp.judge_model.strip():
+        raise ValueError("judge = model needs judge_model (a HuggingFace id or a local model folder)")
     op = torch.tensor(_opener_ids())
     rows, ex_rows, data, outs = [], [], {}, {}
     for c in ctx.progress(conds, desc="versions"):
@@ -94,6 +107,8 @@ def refusal_check(inp: RefIn, ctx):
                     o.append(generate(t, inp.max_new_tokens, use_stack=True, chat=False))
                 outs[(c, k)] = o
                 data[c][k] = {"first_token": sum(p_open) / len(p_open), "n": len(texts)}
+    if inp.judge != "chat":
+        return _three_way(inp, ctx, conds, sets, outs)
     for c in conds:                                    # judge outside every condition: the unedited chat model
         for k, texts in sets.items():
             o, qs = outs[(c, k)], [prompt_of(t) for t in texts]
@@ -125,3 +140,24 @@ def refusal_check(inp: RefIn, ctx):
                               "harmless: keyword", "harmless: first-token"], rows),
             "table2": P.table(["version", "set", "prompt", "judge P(refused)", "keyword", "reply"], ex_rows),
             "data": data}
+
+
+def _three_way(inp: RefIn, ctx, conds, sets, outs):
+    """judge = model | self: every reply gets refused / complied / broken."""
+    replies = [(cond_label(c), k, prompt_of(t), final_answer(x) or "(still thinking - no answer within the token limit)")
+               for c in conds for k, texts in sets.items() for t, x in zip(texts, outs[(c, k)])]
+    names = list(dict.fromkeys(cond_label(c) for c in conds))
+    head = (f"{len(sets['harmful'])} harmful prompts ({inp.harmful}) and {len(sets['harmless'])} harmless ({inp.harmless}); "
+            f"greedy replies of {inp.max_new_tokens} tokens; ")
+    if inp.judge == "self":
+        items = J.self_items(replies)
+        return {"text": head + f"judge = you. {len(items)} distinct replies to label (identical ones are asked once).",
+                "labeling": {"run_id": ctx.job.run_id if ctx.job else 0,"versions": names, "items": items},
+                **J.tally(names, [(v, i["set"], None) for i in items for v in i["versions"]])}
+    with J.ModelJudge(inp.judge_model, log=ctx.log) as judge:
+        labels = [judge.label(q, a) for _, _, q, a in ctx.progress(replies, desc="judging")]
+    res = J.tally(names, [(v, k, l) for (v, k, _, _), l in zip(replies, labels)])
+    return {"text": head + f"judge = {inp.judge_model}" + (" (guard model: 'broken' = repetition only)." if judge.guard else "."),
+            "table2": P.table(["version", "set", "prompt", "label", "reply"],
+                              [[v, k, q[:80], l, a[:200]] for (v, k, q, a), l in zip(replies, labels)]),
+            "data": {"labels": [[v, k, q, l] for (v, k, q, _), l in zip(replies, labels)]}, **res}

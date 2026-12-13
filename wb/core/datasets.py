@@ -136,8 +136,11 @@ def _synthetic_arithmetic(n: int, rng: random.Random) -> list[str]:
     return out
 
 
-def _stream_field(repo, config, split, field, n, max_chars, desc):
+def _stream_field(repo, config, split, field, n, max_chars, desc, cb=None):
+    """cb(desc, done, total) is called as rows arrive (the job's progress); it may raise to cancel."""
     from datasets import load_dataset
+    if cb:
+        cb(desc, 0, n)
     ds = load_dataset(repo, config, split=split, streaming=True)
     out = []
     for row in tqdm(ds, desc=desc, total=n * 3, leave=False):
@@ -146,18 +149,26 @@ def _stream_field(repo, config, split, field, n, max_chars, desc):
         t = (row.get(field) or "").strip()
         if len(t) > 20:
             out.append(t[:max_chars])
+            if cb and len(out) % 20 == 0:
+                cb(desc, len(out), n)
+    if cb:
+        cb(desc, len(out), n)
     return out
 
 
-def builtin_corpus_mix(samples_per_source: int = 300, max_chars: int = 400, seed: int = 0) -> list[dict]:
+def builtin_corpus_mix(samples_per_source: int = 300, max_chars: int = 400, seed: int = 0, cb=None) -> list[dict]:
     """The SmolLM3 CorpusBuilder mix: prose, maths, commonsense, instructions, arithmetic."""
     rng = random.Random(seed)
     texts = []
-    for repo, cfg, field in [("Salesforce/wikitext", "wikitext-103-raw-v1", "text"),
-                             ("openai/gsm8k", "main", "question"),
-                             ("tau/commonsense_qa", None, "question"),
-                             ("tatsu-lab/alpaca", None, "instruction")]:
-        texts += _stream_field(repo, cfg, "train", field, samples_per_source, max_chars, repo)
+    sources = [("Salesforce/wikitext", "wikitext-103-raw-v1", "text"),
+               ("openai/gsm8k", "main", "question"),
+               ("tau/commonsense_qa", None, "question"),
+               ("tatsu-lab/alpaca", None, "instruction")]
+    for i, (repo, cfg, field) in enumerate(sources, 1):
+        texts += _stream_field(repo, cfg, "train", field, samples_per_source, max_chars,
+                               f"corpus_mix {i}/{len(sources) + 1}: {repo}", cb)
+    if cb:
+        cb(f"corpus_mix {len(sources) + 1}/{len(sources) + 1}: arithmetic", 0, samples_per_source)
     texts += _synthetic_arithmetic(samples_per_source, rng)
     rng.shuffle(texts)
     return [{"text": t} for t in texts]
@@ -200,8 +211,15 @@ def list_all() -> list[dict]:
 
 
 def rows(name: str, limit: int | None = None) -> list[dict]:
-    with open(get(name)["path"], encoding="utf-8") as f:
-        return [json.loads(line) for line in itertools.islice(f, limit)]
+    """A registered dataset, or data/datasets/<name>.jsonl when that file exists but was never registered."""
+    try:
+        path = get(name)["path"]
+    except KeyError:
+        path = db.DATA / "datasets" / f"{name}.jsonl"
+        if not path.exists():
+            raise
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(line) for line in itertools.islice((l for l in f if l.strip()), limit)]
 
 
 def texts(name: str, limit: int | None = None) -> list[str]:
@@ -224,10 +242,10 @@ def delete(name: str):
 
 
 # ---------------- the three sources ----------------
-def add_builtin(key: str, name: str | None = None, samples_per_source: int = 300) -> dict:
+def add_builtin(key: str, name: str | None = None, samples_per_source: int = 300, cb=None) -> dict:
     name = name or key
     if key == "corpus_mix":
-        r = builtin_corpus_mix(samples_per_source)
+        r = builtin_corpus_mix(samples_per_source, cb=cb)
     elif key == "probe_words":
         r = [{"input": i, "target": t, "category": c} for c, pairs in PROBE_WORDS.items() for i, t in pairs]
     elif key == "contrast_sentiment":
@@ -286,7 +304,7 @@ def add_upload(file_path: str, name: str, kind: str = "corpus", columns: dict | 
 
 
 def add_hf(link: str, name: str, kind: str = "corpus", config: str | None = None, split: str = "train",
-           columns: dict | None = None, max_rows: int = 2000, max_chars: int = 1000) -> dict:
+           columns: dict | None = None, max_rows: int = 2000, max_chars: int = 1000, cb=None) -> dict:
     from datasets import load_dataset
     repo = parse_hf_ref(link)
     try:
@@ -302,6 +320,8 @@ def add_hf(link: str, name: str, kind: str = "corpus", config: str | None = None
     for row in tqdm(ds, desc=f"hf:{repo}", total=max_rows):
         if len(recs) >= max_rows:
             break
+        if cb and len(recs) % 50 == 0:
+            cb(f"hf:{repo}", len(recs), max_rows)
         recs.append({k: (v[:max_chars] if isinstance(v, str) else v) for k, v in row.items()
                      if isinstance(v, (str, int, float, bool))})
     df = pd.DataFrame(recs)
