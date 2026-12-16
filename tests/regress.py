@@ -202,7 +202,7 @@ def main():
         if tool == "__rotplanes__":                 # canonical decomposition: R rebuilds from its planes, angles = eigenvalue angles, spheres file served
             import numpy as np
             sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-            from wb.core import rotplanes as RP
+            from intr_wrkbnch.core import rotplanes as RP
             rg = np.random.default_rng(1)
             Q, _ = np.linalg.qr(rg.standard_normal((96, 96)))
             B = np.eye(96)

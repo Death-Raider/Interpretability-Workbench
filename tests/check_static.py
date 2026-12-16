@@ -13,15 +13,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 bad = []
-for p in [ROOT / "app.py", *ROOT.glob("wb/**/*.py")]:
+for p in [ROOT / "app.py", *ROOT.glob("intr_wrkbnch/**/*.py")]:
     try:
         py_compile.compile(str(p), doraise=True)
     except py_compile.PyCompileError as e:
         bad.append(f"compile {p.name}: {e.msg}")
 
-import wb.tools as T                      # noqa: E402  registers every tool
-from wb.core.registry import TOOLS        # noqa: E402
-from wb import lessons, tool_help         # noqa: E402
+import intr_wrkbnch.tools as T                      # noqa: E402  registers every tool
+from intr_wrkbnch.core.registry import TOOLS        # noqa: E402
+from intr_wrkbnch import lessons, tool_help         # noqa: E402
 
 if T.LOAD_ERRORS:
     bad.append(f"tool load errors: {T.LOAD_ERRORS}")

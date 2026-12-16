@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "interpretability-workbench"
+version = "0.1.0"
+description = "Look inside a language model, edit it with a stack of interventions, and watch it in a 3D web app; scriptable from Python."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+# same as requirements.txt; for a CUDA build of torch, install it from pytorch.org first
+dependencies = [
+    "torch>=2.6",
+    "transformers>=5.0,<6",
+    "safetensors>=0.5",
+    "huggingface_hub>=1.0",
+    "datasets>=3.0",
+    "pyarrow>=16",
+    "fastapi>=0.110",
+    "uvicorn>=0.30",
+    "python-multipart>=0.0.9",
+    "pydantic>=2.7,<3",
+    "numpy>=1.26",
+    "pandas>=2.2",
+    "psutil>=5.9",
+    "tqdm>=4.66",
+]
+
+[project.optional-dependencies]
+plots = ["plotly>=5"]          # Result.figures()
+
+[project.urls]
+Homepage = "https://github.com/Death-Raider/Interpretability-Workbench"
+
+[project.scripts]
+interpretability-workbench = "intr_wrkbnch.server:main"
+
+[tool.setuptools.packages.find]
+include = ["interpretability_workbench*", "intr_wrkbnch*"]
+
+[tool.setuptools.package-data]
+# the web app ships inside the package; your data goes to WB_DATA or ~/.interpretability_workbench (see intr_wrkbnch/core/db.py)
+intr_wrkbnch = ["static/*.*", "static/**/*"]

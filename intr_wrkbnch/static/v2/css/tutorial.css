@@ -1,0 +1,49 @@
+/* Tutorial player (fake cursor, bubbles, control bar) and Learn coach marks (spotlight + popup). Tokens only. */
+.tour-lesson { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); margin: var(--sp-2) 0; padding: var(--sp-2) var(--sp-3);
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-m); }
+.tour-lesson-t { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.tour-lesson-btns { display: flex; gap: var(--sp-2); margin: var(--sp-2) 0; }
+
+/* Tutorial */
+.tour-shield { position: fixed; inset: 0; z-index: 9000; background: transparent; cursor: progress; }
+.tour-cursor { position: fixed; left: 0; top: 0; z-index: 9100; pointer-events: none; margin: -2px 0 0 -3px;
+  transition: transform var(--tour-dur, 650ms) cubic-bezier(.4, 0, .2, 1); filter: drop-shadow(0 2px 4px rgba(0, 0, 0, .6)); }
+.tour-cursor.press svg { transform: scale(.85); }
+.tour-cursor svg { transition: transform 120ms; transform-origin: 3px 2px; display: block; }
+.tour-ripple { position: fixed; z-index: 9099; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; pointer-events: none;
+  border: 2px solid var(--accent); animation: tour-rip 560ms ease-out forwards; }
+@keyframes tour-rip { to { transform: scale(5); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .tour-ripple { animation: none; opacity: .6; } .tour-cursor, .tour-cursor svg { transition: none; } }
+.tour-hl { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-s); }
+.tour-bubble { position: fixed; z-index: 9200; width: 280px; padding: var(--sp-2) var(--sp-3); font-size: var(--fs-s); line-height: 1.45;
+  background: var(--surface-3); border: 1px solid var(--accent); border-radius: var(--r-l); box-shadow: var(--shadow); pointer-events: none; }
+.tour-bubble[hidden] { display: none; }
+.tour-bubble-h { margin-bottom: 4px; color: var(--accent); }
+.tour-bar { position: fixed; z-index: 9300; left: 50%; bottom: 14px; transform: translateX(-50%); width: min(720px, calc(100vw - 24px));
+  max-height: 42vh; overflow: auto; padding: var(--sp-2) var(--sp-3); background: var(--surface-2); border: 1px solid var(--border-strong);
+  border-radius: var(--r-l); box-shadow: var(--shadow); }
+.tour-cap-t { font-weight: 600; margin-bottom: 2px; }
+.tour-cap-l { font-size: var(--fs-s); color: var(--text-2); margin: 2px 0; }
+.tour-cap-l b { color: var(--text); }
+.tour-ctl { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-2); }
+.tour-ctl .danger, .tour-bar .danger { border-color: var(--danger); color: var(--danger); }
+.tour-bar .md p, .tour-bar .md li { font-size: var(--fs-s); margin: 2px 0; }
+
+/* Learn */
+.tour-spot { position: fixed; z-index: 9000; pointer-events: none; border: 2px solid var(--accent); border-radius: var(--r-m);
+  box-shadow: 0 0 0 9999px rgba(4, 7, 12, .62); transition: left var(--t-med), top var(--t-med), width var(--t-med), height var(--t-med); }
+.tour-spot[hidden] { display: none; }
+.tour-pop { position: fixed; z-index: 9100; width: 330px; max-width: calc(100vw - 8px); max-height: 80vh; overflow: auto; padding: var(--sp-3);
+  background: var(--surface-2); border: 1px solid var(--accent); border-radius: var(--r-l); box-shadow: var(--shadow); }
+.tour-pop.center { width: 420px; }
+.tour-pop-head { display: flex; justify-content: space-between; align-items: center; font-size: var(--fs-xs); }
+.tour-pop-title { margin: 2px 0 var(--sp-2); font-size: var(--fs-l); }
+.tour-pop-body p { margin: 4px 0; }
+.tour-pop-body .md p, .tour-pop-body .md li { margin: 2px 0; }
+.tour-val { color: var(--accent); white-space: pre-wrap; overflow-wrap: anywhere; }
+.tour-note { color: var(--ok); font-size: var(--fs-s); }
+.tour-warn { color: var(--ablate); font-size: var(--fs-s); }
+.tour-pop-foot { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-3); }
+.tour-bar.at-top { bottom: auto; top: 56px; }
+.tour-bar.at-bl, .tour-bar.at-tl { left: 12px; transform: none; width: min(520px, calc(100vw - 24px)); }
+.tour-bar.at-tl { bottom: auto; top: 56px; }

@@ -23,3 +23,7 @@ deleted_artifacts_manifest.json
 Thumbs.db
 .claude/
 .github/modernize/
+
+# package builds
+dist/
+build/

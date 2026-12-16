@@ -15,14 +15,14 @@ from tqdm import tqdm
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-import wb.tools  # noqa: E402,F401  (registers the tools)
-from wb.core import db  # noqa: E402
-from wb.core.hooks import STACK, Intervention  # noqa: E402
-from wb.core.session import SESSION  # noqa: E402
-from wb.tools import circuits as C  # noqa: E402
-from wb.tools import inspect_tools as I  # noqa: E402
-from wb.tools import sae_tools as S  # noqa: E402
-from wb.tools import stack as ST  # noqa: E402
+import intr_wrkbnch.tools  # noqa: E402,F401  (registers the tools)
+from intr_wrkbnch.core import db  # noqa: E402
+from intr_wrkbnch.core.hooks import STACK, Intervention  # noqa: E402
+from intr_wrkbnch.core.session import SESSION  # noqa: E402
+from intr_wrkbnch.tools import circuits as C  # noqa: E402
+from intr_wrkbnch.tools import inspect_tools as I  # noqa: E402
+from intr_wrkbnch.tools import sae_tools as S  # noqa: E402
+from intr_wrkbnch.tools import stack as ST  # noqa: E402
 
 MODEL = "Qwen/Qwen3-0.6B"
 PROMPTS = ["The capital of France is", "When Mary and John went to the store, John gave a drink to", "2 + 2 ="]

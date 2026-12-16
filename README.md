@@ -4,35 +4,55 @@ A local, browser-based workbench for looking inside a transformer language model
 
 It runs on your machine (FastAPI backend + three.js/Plotly front end, no CDN, no account). The default model is `Qwen/Qwen3-0.6B`, which loads on CPU or GPU, so it works straight after install. Other Hugging Face causal LMs can be loaded with `WB_MODEL` (SmolLM3-3B has been used with it).
 
-![Transcoders, a cross-layer transcoder and a feature graph drawn on the model](docs/img/00-hero.png)
+There are three front ends on the same backend and the same API: **`/ui`** (the newest: the 3D view described below), `/` (the previous one) and `/classic` (a plain form-based one). The 3D screenshots in this README are from `/ui`; the tables and plots in the inspector are the same in all of them.
+
+![Transcoders, a cross-layer transcoder and a feature graph drawn on the model](docs/img/ui-hero.jpg)
 
 *Layers 21–23 of a mixture-of-experts version of Qwen3-0.6B, converted in the workbench: one transcoder per layer, a cross-layer transcoder over all three, and the feature graph from layer 21 to layer 23.*
 
 ## Workflow
 
-**1. Look at the model.** Layers, attention, MLPs and norms are boxes in 3D. Slide through layers, zoom, or drill from model to layer to component.
+**1. Look at the model.** There are three levels. *Model* shows every layer as one plate on the residual stream. *Layer* shows each layer's parts as plates (pink = attention, green = MLP, with the norms as small collars) and the stream passing through them. Slide through layers, zoom, or double-click to orbit a point. With **Residuals** on, the residual vector after every layer is drawn as a tile above the stream, and an edited block turns red. This is Qwen3-0.6B with a weight-pruning edit on layer 5.
 
-![Overview](docs/img/01-overview.png)
+![Layer view with residuals on](docs/img/ui-layer-residuals.jpg)
+
+*Component* opens one attention or MLP block. The layer splits apart in place and its parts take the block's place, so you see how the stream is changed inside it: the projections, the norms, the heads or the experts, and the add node where the result rejoins the stream. Click a part for its weights.
+
+![A dense MLP opened: gate_proj, up_proj, act_fn and down_proj; down_proj is red because it is edited](docs/img/ui-dense-bay.jpg)
+
+![Attention opened: q, k and v projections, the norms, a ring of 16 heads and o_proj](docs/img/ui-attention-bay.jpg)
+
+A mixture-of-experts block opens into its router and every expert; the lines are the router's weights for the chosen token, and the card shows the score of each expert for each token of a prompt you choose.
+
+![A mixture-of-experts block opened: router and four experts](docs/img/ui-moe-bay.jpg)
 
 **2. Pick a tool and run it.** There are 77 tools (logit lens, attention maps, activation patching, head ablation, SAEs, transcoders, crosscoders, steering, LoRA, rotations, mixture-of-experts, and more). Tool runs can also be queued: queued transcoders with the same settings collect their activations in one pass, and queued MoE trainings train jointly. Each has a form with a short "how do I read the result" note. Long ones run as background jobs with progress and cancel.
 
-**3. Read the result on the model.** Results render as tables and plots in the inspector and, where it makes sense, directly above the model. This is the logit lens: the top tokens at every layer for "The capital of France is", with the top-1 probability curve over the layers.
+**3. Read the result on the model.** Results render as tables and plots in the inspector and, where it makes sense, directly above the model. This is the logit lens: a playhead sweeps the layers, and its card shows what the model would predict at that layer for "The capital of France is". Here the answer is " Paris" at 95% by layer 24; the full table and the probability-and-rank curves are in the inspector. (The lens was run with the Stack off, so the red layer-5 edit does not affect it.) While a tool is running, the layer being computed lights up and a pulse travels along the stream.
 
-![Logit lens](docs/img/03-logit-lens.png)
+![Logit lens playhead at layer 24](docs/img/ui-logit-lens.jpg)
 
 **4. Open any weight matrix.** Click a layer's component and open a tensor. Zoom and pan the full matrix, split it by attention head, click a single weight to change it, or drag the threshold slider to see only large weights. "Confirm weight limit" turns the slider into an edit (zero everything below the threshold, or invert to keep only the small weights), for the whole tensor or for one head.
 
-![Weight view](docs/img/04-weight-view.png)
+The card of an MLP or attention part also has a **Weights / Output** switch. Output shows what that part produced for a prompt, one cell per MLP neuron or attention-head dimension, for one token or the largest over all tokens. Click or drag to pick cells, or let the slider pick everything above a size, then "Add to Stack" scales the picks (×0 switches them off, as in neuron ablation), or everything except them. The picture is read again with the Stack applied, and units the Stack already changes get a blue frame.
+
+![Weight view: only weights with |w| above the threshold are drawn](docs/img/ui-weight-view.jpg)
 
 **5. Edit the model without touching its weights, then compare.** Edits (weight edits, weight pruning, neuron zeroing, per-head scaling, steering vectors, skipping a whole block or its attention / MLP, MoE router and expert training results) go on a **Stack** in the left panel. In the 3D view the parts an edit touches are highlighted; queued work is outlined. They are applied as forward hooks, so stored weights stay unchanged and every edit can be toggled, paused or removed. Run `generate` with `compare_base` to see the output with and without the stack. "See through" shows neuron activity or weights inside each block, and "Residuals" shows the residual stream after every layer as a matrix, updating token by token while it generates.
 
-![Stack, generate and residuals](docs/img/05-stack-generate-residuals.png)
+![Stack, generate and residuals](docs/img/ui-stack-generate.jpg)
 
 The example above prunes `mlp.down_proj` of layer 5 (77% of its weights have |w| < 0.03) and generates with and without that edit. With this threshold the output for this prompt is unchanged.
 
+"See through" cycles the plates between blocks, neurons and weights. Neurons shows the prompt's activations on each box (attention heads, MLP neurons), and weights shows the box's own weights, drawn on the plate.
+
+![See through: weights](docs/img/ui-see-weights.jpg)
+
+![See through: neurons](docs/img/ui-see-neurons.jpg)
+
 **6. Check a judge before you trust it.** A direction (or a second model, or a column of answers) can be used to sort replies into two kinds. `judge_calibration` compares it with your own labels and shows agreement, a calibration and a reliability plot, and the results for each kind of example. With two or three directions from one layer they are fitted together and drawn in 2D or 3D, colour for your label and marker shape for the case, with the cut-off as a line or plane. `judge_pick_vector` compares directions from different layers on a validation file.
 
-![Judge calibration](docs/img/06-judge-calibration.png)
+![Judge calibration](docs/img/ui-judge-calibration.jpg)
 
 Here two layer 14 directions are fitted together on made-up arithmetic replies. Diamonds are trick cases: prose that reasons properly, and numbered lines that lead nowhere. They sit much closer to the cut-off than the plain cases. These replies come from a few templates, so this shows how to use the tool, not how a judge does on real model output.
 
@@ -40,19 +60,19 @@ Here two layer 14 directions are fitted together on made-up arithmetic replies. 
 
 **Layer trajectories.** How the last token's residual moves through the layers, for several prompts at once. Height and depth are the first two components of a joint PCA. The two "capital of" prompts stay together, and so do "I hate this so much" and "I love this so much".
 
-![Layer trajectories](docs/img/07-trajectories.png)
+![Layer trajectories](docs/img/ui-trajectories.jpg)
 
 **Activation patching.** Run a clean and a corrupted prompt ("The Eiffel Tower is in the city of" / "The Colosseum is in the city of"), copy one clean activation into the corrupted run, and see how much of the answer comes back. Here patching the landmark's name recovers much of it up to about layer 19, and from about layer 20 the last token does.
 
-![Activation patching](docs/img/08-activation-patching.png)
+![Activation patching](docs/img/ui-patching.jpg)
 
-**Feature graph.** Features of a layer 21 transcoder on the left, features of a layer 23 transcoder on the right, each labelled with its top tokens. A line shows how much the target's activation changes when the source is set to zero, and its thickness is the size of that change.
+**Feature graph.** Features of cross-layer transcoder 67 at the layer 21 MLP input on the left, and at the layer 23 MLP input on the right, each labelled with its top tokens (this one is on the upcycled mixture-of-experts model). A line shows how much the target's activation changes when the source is set to zero, and its thickness is the size of that change.
 
-![Feature graph](docs/img/09-feature-graph.png)
+![Feature graph](docs/img/ui-feature-graph.jpg)
 
 **Rotation between two models.** `fit_rotation` fits a rotation that maps one model's residual states onto another's, here Qwen3-0.6B to its pretrained base. Left: the full 1024 × 1024 matrix for layer 12. Right: its most rotated plane (106°) as a sphere, with held-out tokens moving from their state in one model to the mapped state. These two models are very close: leaving the states unchanged already matches 98.1% of held-out tokens, against 100% with the rotation, and this plane holds only about 2% of the state norm.
 
-![Rotation](docs/img/10-rotation.png)
+![Rotation](docs/img/ui-rotation.png)
 
 ## More tools
 
@@ -76,7 +96,9 @@ pip install -r requirements.txt   # install torch from pytorch.org first if you 
 python app.py
 ```
 
-Open <http://localhost:8770> (the older interface is at `/classic`). The first start downloads the default model from the Hugging Face Hub, so it needs internet once.
+Or install it as a package: `pip install interpretability-workbench` (or `pip install -e .` in the clone), then start the server with `interpretability-workbench` or from Python (see [Python API](#python-api)).
+
+Open <http://localhost:8770/ui> (the previous interface is at `/` and `/v2`, the form-based one at `/classic`). The first start downloads the default model from the Hugging Face Hub, so it needs internet once.
 
 ## Quick start
 
@@ -93,6 +115,35 @@ To try judge calibration, run **Data → Add judge demo data** (`judge_demo_data
 You can also import your own text (txt, csv, jsonl, json, parquet) with the other Data tools.
 
 Then open the **Learning** tab. A sensible first 10 minutes: lesson 0 (set up datasets), lesson 9 (logit lens), lesson 10 (heads and neurons), lesson 13 (train an SAE). *Tutorial* replays a lesson without running anything; *Learn* walks you through it and you press Run yourself.
+
+## Python API
+
+Everything the web app does can be scripted, and the web app shows what your script does.
+
+```python
+import interpretability_workbench as iwb
+
+iwb.load("Qwen/Qwen3-0.6B")
+iwb.start_server()                     # the web app, on this same model and Stack (opens the browser)
+
+tokens, acts = iwb.read("The capital of France is", layer=4, site="mlp_neurons")   # numpy, tokens x neurons
+iwb.stack.push("scale", layers=4, site="mlp_neurons", dims=[20, 274, 63, 116], factor=0)
+iwb.preview_stack("The capital of France is")   # the Stack, and the output with it off and on
+iwb.stack                              # every edit: push / toggle / enable / disable / remove / clear / scoped()
+
+r = iwb.run("logit_lens", prompt="The capital of France is")   # any tool of the web app
+r.df(), r.figures(), r.data            # its table as a DataFrame, its plots as plotly figures, its data
+```
+
+- `iwb.run(name, **inputs)` runs a tool exactly as its Run button does: the run is logged in History, and a long tool shows as a job with a progress bar (Ctrl+C cancels it). `iwb.list_tools()` lists the tools and `iwb.help(name)` shows their inputs. Python values are fine where the form takes text: `layers=4`, `dims=[3, 9]` or an array, `direction=<a vector>`.
+- `iwb.stack.push(kind, ...)` takes the kinds of **Stack → Add intervention** (`add`, `scale`, `zero`, `ablate_heads`, `sae_clamp`, `patch`, ...) and also `bypass`, `weight_mask`, `weight_edit` and `head_curve`. Edits pushed inside `with iwb.stack.scoped():` are removed when the block ends.
+- `iwb.session()` gives the loaded torch model and tokenizer for your own code (when the model runs in your process).
+
+**Syncing with the web app.** On first use the API looks for a running server at `WB_URL` (default `http://127.0.0.1:8770`).
+- If a server is running (`python app.py` or `interpretability-workbench`), every call goes to it, and its page shows each push and run within a few seconds.
+- If no server is running, the model loads in your process. `iwb.start_server()` then serves the web app from that same process, so the page and your code share one model, one Stack and one job list: edits made on either side show on the other.
+
+Runs and artifacts go to the same data folder either way. `WB_MODE=local` or `remote`, `iwb.connect(url)` and `iwb.use_local()` choose the mode yourself. A server started from Python stops when Python exits; end a script with `iwb.serve(block=True)` to keep it open. A longer example is in [`examples/pipeline.py`](examples/pipeline.py).
 
 ## Supported models
 
@@ -123,19 +174,24 @@ A model you convert has either identical experts (`upcycle`) or a router that se
 | `WB_DEVICE` | `cuda` if available, else `cpu` | Device for the model |
 | `WB_PORT` | `8770` | Server port |
 | `WB_AUTOLOAD` | `1` | Set to `0` to start without loading a model |
+| `WB_HOST` | `0.0.0.0` (`127.0.0.1` for `iwb.start_server()`) | Address the server listens on |
+| `WB_DATA` | `data/` in a clone, else `~/.interpretability_workbench` | Where runs, artifacts and datasets are stored |
+| `WB_URL` | `http://127.0.0.1:8770` | Server the Python API looks for |
+| `WB_MODE` | `auto` | Python API: `local` (model in your process) or `remote` (use the server at `WB_URL`) |
 
 ## Data
 
-Everything the app creates (run history database, saved artifacts such as SAEs/LoRAs/transcoders, datasets, uploads) lives in `data/`, which is created on first run and is not part of the repository. Artifacts you train show up in the Library on the right.
+Everything the app creates (run history database, saved artifacts such as SAEs/LoRAs/transcoders, datasets, uploads) lives in `data/` (or `WB_DATA`; `~/.interpretability_workbench` for an installed package), which is created on first run and is not part of the repository. Artifacts you train show up in the Library on the right.
 
 ## Layout
 
-- `app.py` – FastAPI server and API routes
-- `wb/core/` – model session, hooks (the Stack), generation, datasets, database
-- `wb/tools/` – the tools, one module per family
-- `static/v2/` – the front end (3D scene, inspector, weight viewer)
+- `app.py` – starts the server (`intr_wrkbnch/server.py` holds the FastAPI app and API routes)
+- `interpretability_workbench/` – the package you import (`import interpretability_workbench as iwb`); `intr_wrkbnch/` – its internals, with the Python API in `intr_wrkbnch/api.py`
+- `intr_wrkbnch/core/` – model session, hooks (the Stack), generation, datasets, database
+- `intr_wrkbnch/tools/` – the tools, one module per family
+- `intr_wrkbnch/static/ui/` – the newest front end (3D scene, inspector, weight viewer); `intr_wrkbnch/static/v2/` – the previous one; both use the same API
 - `tests/` – static checks and regression tests
-- `examples/` – small made-up files for the judge lesson
+- `examples/` – small made-up files for the judge lesson, and `pipeline.py` (the Python API)
 - `docs/` – screenshots and the verification report
 
 ## Verification
