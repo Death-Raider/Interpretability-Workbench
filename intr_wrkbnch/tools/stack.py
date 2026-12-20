@@ -251,7 +251,7 @@ def _rng(txt, n):
 
 @tool("stack_weight_mask", "Stack", "Prune weights by size (as a stack item)",
       "Zero every weight of one Linear (or one block of it, e.g. one attention head) below a size threshold, or only keep the small ones. "
-      "Stored as a stack item (a hook subtracts the removed weights' contribution); the stored weights stay untouched.", WeightMaskIn)
+      "Stored as a stack item. A forward hook applies the mask without changing the stored weights.", WeightMaskIn)
 def stack_weight_mask(inp: WeightMaskIn, ctx):
     import re
     if not inp.param.endswith(".weight"):

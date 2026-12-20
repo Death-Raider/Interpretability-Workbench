@@ -402,16 +402,46 @@ class HookManager:
             return out
         return mod.register_forward_hook(hook)
 
+    @staticmethod
+    def _masked_linear_hook(mod, masks):
+        """Recompute the base projection before other hooks add adapters or weight edits."""
+        cache = None
+
+        def hook(module, args, kwargs, output):
+            nonlocal cache
+            weight = module.weight
+            # Never reuse a detached copy for training or across a weight swap.
+            cacheable = not torch.is_grad_enabled() and not weight.is_inference()
+            if cacheable and cache is not None and cache[0] is weight and cache[1] == weight._version:
+                masked = cache[2]
+            else:
+                masked = weight.clone()
+                for r0, r1, c0, c1, thr, inv in masks:
+                    a = weight.detach()[r0:r1, c0:c1].float().abs()
+                    masked[r0:r1, c0:c1].masked_fill_((a >= thr) if inv else (a < thr), 0)
+                if cacheable:
+                    cache = weight, weight._version, masked
+            x = args[0] if args else kwargs["input"]
+            return torch.nn.functional.linear(x, masked, module.bias)
+
+        return mod.register_forward_hook(hook, prepend=True, with_kwargs=True)
+
     def _mask_hook(self, iv: Intervention, masks_by_module):
-        """weight_mask: zero every weight of a Linear (or of one block of it: rows r0:r1, cols c0:c1) whose |w| is below threshold
-        (invert: at or above it). Done as out -= x @ Wz^T with Wz = the weights to remove, so the stored weights stay untouched."""
+        """Prune a block by magnitude without modifying stored weights."""
         p = iv.params
         mod = self.s.model.get_submodule(p["module"])
         r0, r1, c0, c1 = int(p["r0"]), int(p["r1"]), int(p["c0"]), int(p["c1"])
         thr, inv = float(p["threshold"]), bool(p.get("invert"))
+        previous = masks_by_module.setdefault(mod, [])
+        # Subtracting from an already rounded output can lose the entire retained signal.
+        # For a standard low-precision Linear, apply all masks before rounding once.
+        if (mod.weight.dtype in (torch.bfloat16, torch.float16)
+                and getattr(mod.forward, "__func__", None) is torch.nn.Linear.forward):
+            previous.append((r0, r1, c0, c1, thr, inv))
+            return self._masked_linear_hook(mod, previous) if len(previous) == 1 else None
+
         # Each hook subtracts from the output using the original weights. Only subtract
         # entries that earlier masks on this module have not already removed.
-        previous = masks_by_module.setdefault(mod, [])
         overlaps = []
         for top, bottom, left, right, cutoff, inverted in previous:
             row0, row1 = max(r0, top), min(r1, bottom)
