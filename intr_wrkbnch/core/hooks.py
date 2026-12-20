@@ -402,12 +402,27 @@ class HookManager:
             return out
         return mod.register_forward_hook(hook)
 
-    def _mask_hook(self, iv: Intervention):
+    def _mask_hook(self, iv: Intervention, masks_by_module):
         """weight_mask: zero every weight of a Linear (or of one block of it: rows r0:r1, cols c0:c1) whose |w| is below threshold
         (invert: at or above it). Done as out -= x @ Wz^T with Wz = the weights to remove, so the stored weights stay untouched."""
         p = iv.params
         mod = self.s.model.get_submodule(p["module"])
-        r0, r1, c0, c1, thr, inv = int(p["r0"]), int(p["r1"]), int(p["c0"]), int(p["c1"]), float(p["threshold"]), bool(p.get("invert"))
+        r0, r1, c0, c1 = int(p["r0"]), int(p["r1"]), int(p["c0"]), int(p["c1"])
+        thr, inv = float(p["threshold"]), bool(p.get("invert"))
+        # Each hook subtracts from the output using the original weights. Only subtract
+        # entries that earlier masks on this module have not already removed.
+        previous = masks_by_module.setdefault(mod, [])
+        overlaps = []
+        for top, bottom, left, right, cutoff, inverted in previous:
+            row0, row1 = max(r0, top), min(r1, bottom)
+            col0, col1 = max(c0, left), min(c1, right)
+            if row0 >= row1 or col0 >= col1:
+                continue
+            covers_block = (row0, row1, col0, col1) == (r0, r1, c0, c1)
+            if covers_block and inv == inverted and (thr >= cutoff if inv else thr <= cutoff):
+                return None  # No additional weights to remove.
+            overlaps.append((slice(row0 - r0, row1 - r0), slice(col0 - c0, col1 - c0), cutoff, inverted))
+        previous.append((r0, r1, c0, c1, thr, inv))
         cache = {}
 
         def hook(module, args, output):
@@ -415,7 +430,12 @@ class HookManager:
             if "Wz" not in cache:
                 W = module.weight.detach()[r0:r1, c0:c1].float()
                 a = W.abs()
-                cache["Wz"] = W * ((a >= thr) if inv else (a < thr))
+                selected = (a >= thr) if inv else (a < thr)
+                for rows, cols, cutoff, inverted in overlaps:
+                    block = a[rows, cols]
+                    removed = (block >= cutoff) if inverted else (block < cutoff)
+                    selected[rows, cols].masked_fill_(removed, False)
+                cache["Wz"] = W * selected
             d = torch.nn.functional.linear(x[..., c0:c1].float(), cache["Wz"].to(x.device))
             out = output.clone()
             out[..., r0:r1] = (out[..., r0:r1].float() - d).to(out.dtype)
@@ -504,6 +524,7 @@ class HookManager:
         self._sink = sink
         captured: dict = {}
         undo = []
+        masks_by_module = {}
         try:
             for iv in ivs:
                 if iv.kind in TC_KINDS:
@@ -515,7 +536,9 @@ class HookManager:
                 elif iv.kind == "weight_edit":
                     handles.append(self._weight_hook(iv))
                 elif iv.kind == "weight_mask":
-                    handles.append(self._mask_hook(iv))
+                    handle = self._mask_hook(iv, masks_by_module)
+                    if handle is not None:
+                        handles.append(handle)
                 elif iv.kind == "moe_patch":
                     from .moe_train import apply_patch
                     undo.append(apply_patch(int(iv.params["artifact"])))
