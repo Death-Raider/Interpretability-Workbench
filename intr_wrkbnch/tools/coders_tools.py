@@ -16,11 +16,14 @@ import json
 import time
 from pathlib import Path
 
+from typing import Literal
+
 import torch
 from pydantic import BaseModel, Field
 from safetensors.torch import load_file, save_file
 
 from ..core import coders as C
+from ..core import visacts as VA
 from ..core import datasets as D
 from ..core import db
 from ..core import plots as P
@@ -56,6 +59,17 @@ def _split_texts(dataset: str, n_texts: int, n_held: int = N_HELD) -> tuple[list
     return allt[:-n_held], held
 
 
+def _split_images(dataset: str, n_images: int) -> tuple[list, list]:
+    """Training pictures first, held-out pictures right after (about a tenth, 2..N_HELD). Each item is (name, path)."""
+    allf = D.image_files(dataset, n_images + N_HELD)
+    if len(allf) < 4:
+        raise ValueError(f"image dataset {dataset!r} has only {len(allf)} pictures: need at least 4 (a few dozen is better)")
+    n_held = max(2, min(N_HELD, len(allf) // 10))
+    if len(allf) >= n_images + n_held:
+        return allf[:n_images], allf[n_images:n_images + n_held]
+    return allf[:-n_held], allf[-n_held:]
+
+
 def _check_layer(layer: int):
     if not 0 <= layer < SESSION.n_layers:
         raise ValueError(f"layer {layer} out of range 0..{SESSION.n_layers - 1}")
@@ -80,12 +94,15 @@ def _estimate_text(what: str, n_expected: int, t_collect: float, t_step: float, 
     return "\n".join(lines)
 
 
-def _estimate_run(train_texts, srcs, inp, dev, n_vec: int, train_steps):
+def _estimate_run(train_texts, srcs, inp, dev, n_vec: int, train_steps, vision: bool = False):
     """Collect a small sample, time 50 training steps (train_steps(Xs, batch)), extrapolate memory + time to the full run.
-    Returns (Xs, n_expected, collect_sec, sec_per_step, mem)."""
-    n_s = min(40, len(train_texts))
+    Returns (Xs, n_expected, collect_sec, sec_per_step, mem). vision: train_texts are (name, path) pictures, srcs (layer, site, cond)."""
+    n_s = min(8 if vision else 40, len(train_texts))
     t0 = time.time()
-    Xs, _, _ = C.collect_aligned(train_texts[:n_s], srcs, 10 ** 9, inp.max_length)
+    if vision:
+        Xs = VA.collect(train_texts[:n_s], [(L_, s_) for L_, s_, _ in srcs], outlier_x=8.0)[0]
+    else:
+        Xs, _, _ = C.collect_aligned(train_texts[:n_s], srcs, 10 ** 9, inp.max_length)
     per_tok = (time.time() - t0) / max(1, len(Xs))
     n_exp = int(min(inp.max_tokens, len(Xs) / n_s * len(train_texts)))
     cuda = _is_cuda(dev)
@@ -98,7 +115,7 @@ def _estimate_run(train_texts, srcs, inp, dev, n_vec: int, train_steps):
     if cuda:
         torch.cuda.synchronize()
     t_step = (time.time() - t0) / 50
-    row_bytes = n_vec * SESSION.d_model * 4
+    row_bytes = n_vec * Xs.shape[-1] * 4
     mem = {"data_bytes": n_exp * row_bytes}
     if cuda:
         peak = torch.cuda.max_memory_allocated() - base_mem
@@ -121,22 +138,28 @@ def _kl_rows(a: torch.Tensor, b: torch.Tensor) -> float:
 # =====================================================================================
 # 1. train_transcoder
 # =====================================================================================
+# a transcoder reads / writes one of these points; the vis_* ones (vision-encoder blocks) are hidden by the form for text-only models
+TCSite = Literal["resid_pre", "attn_out", "mlp_in", "mlp_out", "resid_post",
+                 "vis_resid_pre", "vis_attn_out", "vis_mlp_in", "vis_mlp_out", "vis_resid_post"]
+
+
 class TCIn(BaseModel):
-    layer: int = Field(14, description="input layer: the transcoder reads (layer, in_site); default = that MLP's input (after the norm)")
-    in_site: str = Field("mlp_in", description="where it reads: resid_pre | attn_out | mlp_in | mlp_out | resid_post",
-                         json_schema_extra={"choices": "sites:transcoder"})
+    layer: int = Field(14, description="input layer: the transcoder reads (layer, in_site); default = that MLP's input (after the norm). "
+                                       "For vision sites (vis_*): the vision-encoder block")
+    in_site: TCSite = Field("mlp_in", description="where it reads: resid_pre | attn_out | mlp_in | mlp_out | resid_post; with a vision-language "
+                                                  "model also vis_mlp_in (an image-encoder block's MLP input) and the other vis_* sites")
     more_layers: str = Field("", description="extra layers, e.g. 5,7: one separate transcoder per layer, all with these settings. The "
                                              "activations of every layer are collected in ONE pass, then the transcoders train one by one")
     out_layer: int = Field(-1, description="layer it predicts at; -1 = same as layer. A later layer makes a SPAN transcoder "
                                            "(e.g. L4 mlp_in -> L6 mlp_out); the layers between are skipped over")
-    out_site: str = Field("mlp_out", description="what it predicts: resid_pre | attn_out | mlp_in | mlp_out | resid_post "
-                                                 "(must come later than the input point)",
-                          json_schema_extra={"choices": "sites:transcoder"})
+    out_site: TCSite = Field("mlp_out", description="what it predicts: resid_pre | attn_out | mlp_in | mlp_out | resid_post "
+                                                    "(must come later than the input point); vision: vis_mlp_out etc., the same block family as in_site")
     skip: bool = Field(False, description="add a dense linear skip term (y_hat = decoder(z) + x_in @ W_skip, 'skip transcoder'); "
                                           "reports how much variance the skip term alone explains vs the sparse part")
-    dataset: str = Field("corpus_mix", json_schema_extra={"choices": "datasets"})
-    n_texts: int = 1500
-    max_tokens: int = 60000
+    dataset: str = Field("corpus_mix", description="a text dataset, or an image dataset when the sites are vision sites (vis_*)",
+                         json_schema_extra={"choices": "datasets"})
+    n_texts: int = Field(1500, description="texts (or images, for vision sites)")
+    max_tokens: int = Field(60000, description="tokens (or image patches, for vision sites) to train on")
     max_length: int = 64
     expansion: int = Field(4, description="n_features = d_model * expansion")
     k: int = 32
@@ -181,6 +204,9 @@ def _heldout_ev(tc, X: torch.Tensor, dev) -> float:
       "Run with confirm off first for a time + memory estimate.", TCIn, long=True)
 def train_transcoder_tool(inp: TCIn, ctx):
     SESSION.require()
+    vision = inp.in_site in VA.TC_SITES or inp.out_site in VA.TC_SITES or D.is_images(inp.dataset)
+    if vision:
+        return _train_vision_transcoder(inp, ctx)
     layers = list(dict.fromkeys([inp.layer] + [int(x) for x in inp.more_layers.replace(" ", "").split(",") if x]))
     for L_ in layers:
         _check_layer(L_)
@@ -235,41 +261,128 @@ def train_transcoder_tool(inp: TCIn, ctx):
                              [[row[0]] + [r["table"]["rows"][i][1] for r in results] for i, row in enumerate(results[0]["table"]["rows"])])}
 
 
+def _train_vision_transcoder(inp: TCIn, ctx):
+    """train_transcoder on vision-encoder sites: patches of an image dataset, both sites in the same vision tower."""
+    if not SESSION.is_vlm:
+        raise ValueError("vision sites need a vision-language model (e.g. LLaVA): load one first")
+    for s_ in (inp.in_site, inp.out_site):
+        if s_ not in VA.TC_SITES:
+            raise ValueError(f"vision transcoder: site {s_!r} is not a vision-block site; use both of {list(VA.TC_SITES)} "
+                             f"(e.g. vis_mlp_in -> vis_mlp_out), or text sites with a text dataset")
+    if not D.is_images(inp.dataset):
+        raise ValueError(f"vision sites need an image dataset, but {inp.dataset!r} holds text (Data > Add image dataset)")
+    if inp.condition.strip() != "base":
+        raise ValueError("condition must stay 'base' for vision transcoders")
+    layers = list(dict.fromkeys([inp.layer] + [int(x) for x in inp.more_layers.replace(" ", "").split(",") if x]))
+    if len(layers) > 1 and inp.out_layer >= 0:
+        raise ValueError("more_layers trains one transcoder inside each block: leave out_layer at -1")
+    lo = inp.layer if inp.out_layer < 0 else inp.out_layer
+    for L_ in [*layers, lo]:
+        VA.check_layer(inp.in_site, L_)
+    if VA.site_order(lo, inp.out_site) <= VA.site_order(inp.layer, inp.in_site):
+        raise ValueError(f"output (block {lo} {inp.out_site}) must be at a later block, or the same block and a later site, than "
+                         f"the input (block {inp.layer} {inp.in_site})")
+    span = (lo, inp.in_site, inp.out_site) != (inp.layer, "vis_mlp_in", "vis_mlp_out")
+    dev = _dev()
+    d_in, d_out = SESSION.site_dim(inp.in_site), SESSION.site_dim(inp.out_site)
+    n_feat = d_in * inp.expansion
+    srcs = [(inp.layer, inp.in_site, "base"), (lo, inp.out_site, "base")]
+    what = (f"block {inp.layer} {inp.in_site} -> block {lo} {inp.out_site}" if span else f"vision block {inp.layer}") + (" + skip" if inp.skip else "")
+    train_files, held = _split_images(inp.dataset, inp.n_texts)
+
+    if not inp.confirm:
+        Xs, n_exp, collect_sec, t_step, mem = _estimate_run(
+            train_files, srcs, inp, dev, 2,
+            lambda Xs, bs: C.train_transcoder(Xs[:, 0], Xs[:, 1], n_feat, inp.k, 50, inp.lr, bs, dev, skip=inp.skip), vision=True)
+        txt = _estimate_text(f"vision transcoder {what} ({n_feat} features, k={inp.k}, {len(train_files)} pictures)",
+                             n_exp, collect_sec, t_step, inp.steps, mem, dev)
+        return _estimate_result(txt, Xs, n_exp, collect_sec, t_step, mem)
+
+    all_srcs = list(dict.fromkeys([(L_, s_, "base") for L_ in layers for s_ in (inp.in_site, inp.out_site)] if len(layers) > 1 else srcs))
+    pairs = [(L_, s_) for L_, s_, _ in all_srcs]
+    X_all, _, info = VA.collect(train_files, pairs, max_patches=inp.max_tokens, ctx=ctx)
+    H_all, _, _ = VA.collect(held, pairs)
+    ctx.log(f"collected {len(X_all)} patches from {info['n_images']} pictures (patch grid {info['grid']}), {len(H_all)} held-out patches")
+    results = []
+    for n, L_ in enumerate(layers):
+        lo_ = L_ if inp.out_layer < 0 else inp.out_layer
+        cols = [all_srcs.index((L_, inp.in_site, "base")), all_srcs.index((lo_, inp.out_site, "base"))]
+        if len(layers) > 1:
+            ctx.log(f"transcoder {n + 1} of {len(layers)}: vision block {L_}")
+        one = inp.model_copy(update={"layer": L_, "name": f"{inp.name}_B{L_}" if inp.name and len(layers) > 1 else inp.name})
+        results.append(_train_one_transcoder(one, ctx, lo_, _drop_outliers(X_all[:, cols]), _drop_outliers(H_all[:, cols]), held, span, dev,
+                                             vision=True))
+    if len(results) == 1:
+        return results[0]
+    return {"text": "\n\n".join(r["text"] for r in results), "plots": [pl for r in results for pl in r["plots"]],
+            "data": {f"B{L_}": r["data"] for L_, r in zip(layers, results)}, "artifacts": [a for r in results for a in r["artifacts"]],
+            "table": P.table(["metric"] + [f"B{L_}" for L_ in layers],
+                             [[row[0]] + [r["table"]["rows"][i][1] for r in results] for i, row in enumerate(results[0]["table"]["rows"])])}
+
+
+@torch.no_grad()
+def _eval_vision_transcoder(tc, out_layer: int, out_site: str, held: list, dev) -> dict:
+    """What the language model would see: the projector's output on held-out pictures, with the vision block's MLP replaced by the
+    transcoder vs zeroed. Reported as relative L2 error per patch against the unedited run."""
+    tc = tc.to(dev).eval().requires_grad_(False)
+    rep = Intervention("tc_replace", out_layer, out_site, "all", {"tc": tc})
+    zero = Intervention("zero", out_layer, out_site, "all", {})
+    key = [(0, "proj_out")]
+    er, ez, n = [], [], 0
+    for b in range(0, len(held), 4):
+        pv = VA.pixel_values([VA.load_image(p) for _, p in held[b:b + 4]])
+        base, a, z = (VA.run(pv, key, extra=e)[key[0]] for e in ([], [rep], [zero]))
+        den = base.norm(dim=-1).clamp(min=1e-6)
+        er.append(((a - base).norm(dim=-1) / den).flatten())
+        ez.append(((z - base).norm(dim=-1) / den).flatten())
+    er, ez = torch.cat(er), torch.cat(ez)
+    return {"rel_err_replace": float(er.mean()), "rel_err_zero_mlp": float(ez.mean()), "n_texts": len(held)}
+
+
 def _drop_outliers(X: torch.Tensor, outlier_x: float = 8.0) -> torch.Tensor:
     """The norm filter of collect_aligned, applied per layer pair so a joint run trains on the same tokens as a single run."""
     norms = X.float().norm(dim=-1)
     return X[(norms <= outlier_x * norms.median(0).values).all(1)]
 
 
-def _train_one_transcoder(inp: TCIn, ctx, lo: int, X: torch.Tensor, Xh: torch.Tensor, held: list[str], span: bool, dev) -> dict:
-    d = SESSION.d_model
+def _train_one_transcoder(inp: TCIn, ctx, lo: int, X: torch.Tensor, Xh: torch.Tensor, held: list, span: bool, dev, vision: bool = False) -> dict:
+    d = X.shape[-1]
     n_feat = d * inp.expansion
-    srcs = [(inp.layer, inp.in_site, inp.condition), (lo, inp.out_site, inp.condition)]
-    what = (f"L{inp.layer} {inp.in_site} -> L{lo} {inp.out_site}" if span else f"L{inp.layer}") + (" + skip" if inp.skip else "")
-    ctx.log(f"collected {len(X)} tokens")
+    unit = "patches" if vision else "tokens"
+    blk = "vision block " if vision else "L"
+    what = (f"{blk}{inp.layer} {inp.in_site} -> {blk}{lo} {inp.out_site}" if span else f"{blk}{inp.layer}") + (" + skip" if inp.skip else "")
+    ctx.log(f"collected {len(X)} {unit}")
     tc, hist, met = C.train_transcoder(X[:, 0], X[:, 1], n_feat, inp.k, inp.steps, inp.lr, inp.batch, dev, ctx, skip=inp.skip)
     n_tok = int(len(X))
     del X
+    sname = (f"tc_B{inp.layer}" if vision else f"tc_L{inp.layer}")
     cfg = {"layer": inp.layer, "out_layer": lo, "in_site": inp.in_site, "out_site": inp.out_site, "skip": inp.skip,
            "model": SESSION.source, "dataset": inp.dataset, "condition": inp.condition, "n_tokens": n_tok,
-           "expansion": inp.expansion,
-           "name": inp.name or (f"tc_L{inp.layer}" + (f"{inp.in_site}-L{lo}{inp.out_site}" if span else "") + ("_skip" if inp.skip else "")
+           "expansion": inp.expansion, **({"modality": "vision"} if vision else {}),
+           "name": inp.name or (sname + (f"{inp.in_site}-{'B' if vision else 'L'}{lo}{inp.out_site}" if span else "") + ("_skip" if inp.skip else "")
                                 + f"_{inp.condition.replace(':', '').replace('+', '_')}_{inp.dataset}")}
     tc.cfg.update(cfg)
     tc.cfg["site"] = inp.in_site
     aid, folder = _new_artifact_dir("transcoder", cfg["name"], {**cfg, "k": inp.k, "d_sae": n_feat, **met}, SESSION.source)
     tc.save(folder)
 
-    ctx.log("evaluating on held-out texts")
+    ctx.log("evaluating on held-out pictures" if vision else "evaluating on held-out texts")
     ev_held = _heldout_ev(tc, Xh, dev)
-    ev = _eval_transcoder(tc, lo, inp.out_site, inp.condition, held, inp.max_length, dev)
-    ratio = ev["kl_replace"] / max(ev["kl_zero_mlp"], 1e-12)
+    if vision:
+        ev = _eval_vision_transcoder(tc, lo, inp.out_site, held, dev)
+        ratio = ev["rel_err_replace"] / max(ev["rel_err_zero_mlp"], 1e-12)
+        ev.update(kl_replace=ev["rel_err_replace"], kl_zero_mlp=ev["rel_err_zero_mlp"])     # same keys as the text run, so UI readers keep working
+    else:
+        ev = _eval_transcoder(tc, lo, inp.out_site, inp.condition, held, inp.max_length, dev)
+        ratio = ev["kl_replace"] / max(ev["kl_zero_mlp"], 1e-12)
     steps_x = [round((i + 1) * inp.steps / len(hist["fvu"])) for i in range(len(hist["fvu"]))]
     plot = P.lines({"val FVU (1 - explained variance)": hist["fvu"], "never-fired fraction": hist["dead_frac"]},
                    x=steps_x, title="transcoder training", xlabel="step")
     res = {"artifact": aid, "val_explained_variance": met["val_explained_variance"], "heldout_explained_variance": ev_held,
            "kl_replace": ev["kl_replace"], "kl_zero_mlp": ev["kl_zero_mlp"], "kl_ratio": ratio, "n_tokens": n_tok,
            "n_heldout_texts": ev["n_texts"], "never_fired": met["never_fired_last_window"]}
+    if vision:
+        res.update(rel_err_replace=ev["rel_err_replace"], rel_err_zero_mlp=ev["rel_err_zero_mlp"], n_heldout_images=ev["n_texts"])
     res.update({k: met[k] for k in ("skip_only_explained_variance", "sparse_only_explained_variance") if k in met})
     db.q("UPDATE artifacts SET meta=? WHERE id=?", (json.dumps({**cfg, "k": inp.k, "d_sae": n_feat, **res}), aid))
     skip_txt = (f"\nskip term: alone it explains {met['skip_only_explained_variance']:.3f} of the variance, the sparse "
@@ -277,19 +390,28 @@ def _train_one_transcoder(inp: TCIn, ctx, lo: int, X: torch.Tensor, Xh: torch.Te
                 f"{met['val_explained_variance']:.3f} (the sparse features add {met['val_explained_variance'] - met['skip_only_explained_variance']:+.3f} "
                 f"on top of the skip term)"
                 if inp.skip else "")
-    txt = (f"transcoder artifact {aid}: {what}, {n_feat} features, k={inp.k}, {n_tok} tokens, "
-           f"condition {inp.condition}.\n"
-           f"explained variance of mlp_out: val {met['val_explained_variance']:.3f}, held-out texts {ev_held:.3f}\n"
-           f"next-token KL on {ev['n_texts']} held-out texts (mean/token): MLP replaced by transcoder {ev['kl_replace']:.4f}  vs  "
-           f"MLP zero-ablated {ev['kl_zero_mlp']:.4f}  (transcoder = {ratio:.1%} of the damage of deleting the MLP)\n"
-           f"never-fired features in the last window: {met['never_fired_last_window']:.1%}" + skip_txt)
+    if vision:
+        txt = (f"vision transcoder artifact {aid}: {what}, {n_feat} features, k={inp.k}, {n_tok} patches.\n"
+               f"explained variance of {inp.out_site}: val {met['val_explained_variance']:.3f}, held-out pictures {ev_held:.3f}\n"
+               f"what the language model would see (projector output, {ev['n_texts']} held-out pictures, mean relative error per patch): "
+               f"MLP replaced by transcoder {ev['rel_err_replace']:.4f}  vs  MLP zero-ablated {ev['rel_err_zero_mlp']:.4f}  "
+               f"(transcoder = {ratio:.1%} of the damage of deleting the MLP)\n"
+               f"never-fired features in the last window: {met['never_fired_last_window']:.1%}" + skip_txt)
+        rows = [["val explained variance", round(met["val_explained_variance"], 4)], ["held-out explained variance", round(ev_held, 4)],
+                ["projector rel. error, MLP replaced", round(ev["rel_err_replace"], 5)],
+                ["projector rel. error, MLP zeroed", round(ev["rel_err_zero_mlp"], 5)]]
+    else:
+        txt = (f"transcoder artifact {aid}: {what}, {n_feat} features, k={inp.k}, {n_tok} tokens, "
+               f"condition {inp.condition}.\n"
+               f"explained variance of mlp_out: val {met['val_explained_variance']:.3f}, held-out texts {ev_held:.3f}\n"
+               f"next-token KL on {ev['n_texts']} held-out texts (mean/token): MLP replaced by transcoder {ev['kl_replace']:.4f}  vs  "
+               f"MLP zero-ablated {ev['kl_zero_mlp']:.4f}  (transcoder = {ratio:.1%} of the damage of deleting the MLP)\n"
+               f"never-fired features in the last window: {met['never_fired_last_window']:.1%}" + skip_txt)
+        rows = [["val explained variance", round(met["val_explained_variance"], 4)], ["held-out explained variance", round(ev_held, 4)],
+                ["KL replace", round(ev["kl_replace"], 5)], ["KL zero-ablate MLP", round(ev["kl_zero_mlp"], 5)]]
     del tc
     _free()
-    return {"text": txt, "plots": [plot], "data": res, "artifacts": [aid],
-            "table": P.table(["metric", "value"], [["val explained variance", round(met["val_explained_variance"], 4)],
-                                                    ["held-out explained variance", round(ev_held, 4)],
-                                                    ["KL replace", round(ev["kl_replace"], 5)],
-                                                    ["KL zero-ablate MLP", round(ev["kl_zero_mlp"], 5)]])}
+    return {"text": txt, "plots": [plot], "data": res, "artifacts": [aid], "table": P.table(["metric", "value"], rows)}
 
 
 # =====================================================================================

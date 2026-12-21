@@ -124,14 +124,74 @@ def model_structure():
     return structure()
 
 
+@app.get("/api/model/image")
+def model_image(maxpx: int = 256, v: int | None = None):
+    """The active image as the vision encoder sees it (processor-resized, PNG); 404 when none is set or the model is text-only.
+    `v` is the image version (info()["image_version"]): it only busts the client's cache, the response is always the active image."""
+    import io
+    from fastapi.responses import Response
+    if SESSION.model is None or not SESSION.is_vlm or SESSION.image is None:
+        raise HTTPException(404, "no image is set")
+    img = SESSION.image
+    try:
+        import numpy as np
+        from PIL import Image
+        ip = SESSION.processor.image_processor
+        px = ip(images=SESSION.image, return_tensors="pt")["pixel_values"]
+        while px.dim() > 3:
+            px = px[0]                                            # first tile of a multi-tile (anyres) batch
+        a = px.float().numpy().transpose(1, 2, 0) * np.array(ip.image_std) + np.array(ip.image_mean)
+        img = Image.fromarray((a.clip(0, 1) * 255).astype("uint8"))
+    except Exception:                                             # unusual processor: the plain image is a fine stand-in
+        pass
+    img = img.copy()
+    img.thumbnail((max(16, min(maxpx, 1024)),) * 2)
+    buf = io.BytesIO(); img.save(buf, "PNG")
+    return Response(buf.getvalue(), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/dataset/image")
+def dataset_image(name: str, file: str, maxpx: int = 320, raw: bool = False):
+    """One picture of an image dataset by its display name (the "image" column of the feature tables), JPEG. By default it is shown as the
+    vision encoder sees it (processor-resized / cropped), because the patch grid lies on exactly that; raw=1 gives the original."""
+    import io
+    from fastapi.responses import Response
+    from intr_wrkbnch.core import visacts as VA
+    if not D.is_images(name):
+        raise HTTPException(404, f"{name!r} is not an image dataset")
+    root = (db.DATA / "datasets").resolve()
+    for r in D.rows(name):
+        if file in (r.get("name"), Path(r["image"]).name):
+            path = (root / r["image"]).resolve()
+            if root not in path.parents or not path.is_file():
+                raise HTTPException(404, f"picture {file!r} of {name!r} is missing on disk")
+            img = VA.load_image(path)
+            if not raw and SESSION.model is not None and SESSION.is_vlm and SESSION.processor is not None:
+                img = VA.encoder_view(img)
+            img.thumbnail((max(16, min(maxpx, 1024)),) * 2)
+            buf = io.BytesIO(); img.save(buf, "JPEG", quality=88)
+            return Response(buf.getvalue(), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"})
+    raise HTTPException(404, f"no picture {file!r} in dataset {name!r}")
+
+
+def _param(name: str):
+    """A parameter by name. The 3D views name layer weights 'model.layers.N...'; other layouts (LLaVA's
+    model.language_model.layers, GPT-2's transformer.h, ...) are mapped onto the loaded model's real layer path."""
+    params = dict(SESSION.model.named_parameters(remove_duplicate=False))
+    p = params.get(name)
+    if p is None:
+        p = params.get(SESSION.real_name(name))
+    if p is None:
+        raise ValueError(f"no parameter {name!r}")
+    return p
+
+
 @app.get("/api/model/tensor")
 @_locked
 def model_tensor(name: str, r0: int = 0, c0: int = 0, rows: int = 16, cols: int = 16):
     """A real slice of one parameter (rows x cols from (r0, c0)) plus whole-tensor stats. Read-only."""
     import torch
-    p = dict(SESSION.model.named_parameters(remove_duplicate=False)).get(name)
-    if p is None:
-        raise ValueError(f"no parameter {name!r}")
+    p = _param(name)
     t = p.detach()
     t2 = t if t.dim() == 2 else t.reshape(1, -1)
     rows, cols = max(1, min(rows, 64)), max(1, min(cols, 64))
@@ -144,17 +204,116 @@ def model_tensor(name: str, r0: int = 0, c0: int = 0, rows: int = 16, cols: int 
             "note": "values are the stored weights; LoRA adapters and stack edits are not merged into them"}
 
 
+_SCALE_CACHE: dict = {}
+
+
+def _tensor_scale(key, t2):
+    """(scale, absmax) of a whole 2-D tensor: scale = 99.9th percentile of |w| (sampled for huge tensors), absmax = exact. Computed once per tensor,
+    so a heatmap's colour scale never depends on which region is on screen."""
+    import torch
+    if key in _SCALE_CACHE:
+        return _SCALE_CACHE[key]
+    mn, mx = torch.aminmax(t2)
+    absmax = max(abs(float(mn)), abs(float(mx))) or 1.0
+    flat = t2.reshape(-1)
+    scale = _qs(flat, [0.999], True)[0] if flat.numel() else absmax
+    if not scale > 0:
+        scale = absmax
+    if len(_SCALE_CACHE) > 256:
+        _SCALE_CACHE.clear()
+    _SCALE_CACHE[key] = (scale, absmax)
+    return scale, absmax
+
+
+def _pool_mean(reg, fy, fx, thr=0.0):
+    """Block-average a 2-D region by (fy, fx): returns (mean of w, mean of |w|, fraction of block with |w| >= thr or None, exact count of weights with |w| >= thr),
+    the first three float32 tensors. Partial blocks at the edge average only the real entries. Works in row bands so a 128256 x 2048 matrix never needs one big float copy."""
+    import torch
+    import torch.nn.functional as F
+    rows, cols = reg.shape
+    band = fy * max(1, int(16e6) // max(1, fy * cols))
+    ms, ma, mf, n_ge = [], [], [], 0
+    for i in range(0, rows, band):
+        x = reg[i:i + band].float()[None, None]
+        pool = lambda z: F.avg_pool2d(z, (fy, fx), (fy, fx), ceil_mode=True)[0, 0]
+        ms.append(pool(x)); ax = x.abs(); ma.append(pool(ax))
+        if thr > 0:
+            ge = ax >= thr
+            n_ge += int(ge.sum()); mf.append(pool(ge.float()))
+    return torch.cat(ms), torch.cat(ma), (torch.cat(mf) if thr > 0 else None), n_ge
+
+
+_BSTAT_CACHE: dict = {}
+
+
+def _qs(x, qs, absval=False):
+    """Quantiles of a tensor on ITS OWN device, as python floats. torch.quantile rejects > 16M elements, so a big tensor is reduced to a deterministic
+    pseudo-random subsample of <= 2M values (fixed seed; a strided sample could alias with the matrix width)."""
+    import torch
+    x = x.reshape(-1)
+    n = x.numel()
+    if n == 0:
+        return [0.0] * len(qs)
+    if n > 2_000_000:                                   # subsample BEFORE .float(): a 262M-element bf16 tensor must not be copied whole
+        g = torch.Generator(device="cpu"); g.manual_seed(1234)
+        x = x[torch.randint(0, n, (2_000_000,), generator=g).to(x.device)]
+    x = x.float()
+    if absval:
+        x = x.abs()
+    return [float(v) for v in torch.quantile(x, torch.tensor(qs, dtype=x.dtype, device=x.device)).cpu()]
+
+
+def _whole_pool(t2, fy, fx, thr):
+    """_pool_mean over the WHOLE tensor at one downsample factor. A tensor over 6e7 weights is sampled in evenly spaced chunks of 64 block-rows."""
+    import torch
+    R, C = t2.shape
+    if R * C <= 6e7:
+        return _pool_mean(t2, fy, fx, thr)
+    step = 64 * fy
+    n_chunks = max(1, int(6e7) // (step * C))
+    starts = sorted({(i * (-(-R // step))) // n_chunks * step for i in range(n_chunks)})
+    parts = [_pool_mean(t2[a:a + step], fy, fx, thr) for a in starts]
+    return (torch.cat([q[0] for q in parts]), torch.cat([q[1] for q in parts]), (torch.cat([q[2] for q in parts]) if thr > 0 else None), 0)
+
+
+def _block_stats(key, t2, fy, fx, thr):
+    """Colour scales of a whole tensor AT ONE DOWNSAMPLE FACTOR, so a zoomed-out view has real contrast and does not change when panning.
+    blo/bhi = 2nd / 99.5th percentile of the block mean|w|; vscale = 99.5th percentile of |block mean w| (signed means cancel, so they are far smaller);
+    fmed/fhi (only when thr > 0) = median / 99.5th percentile of the per-block fraction of weights with |w| >= thr. Cached per (tensor, factor[, thr])."""
+    k = (key, fy, fx)
+    if k not in _BSTAT_CACHE:
+        v, m, _, _ = _whole_pool(t2, fy, fx, 0.0)
+        blo, bhi = _qs(m, [0.02, 0.995]); (vs,) = _qs(v, [0.995], True)
+        if len(_BSTAT_CACHE) > 512:
+            _BSTAT_CACHE.clear()
+        _BSTAT_CACHE[k] = {"blo": blo, "bhi": bhi if bhi > blo else blo + 1e-12, "vscale": vs if vs > 0 else bhi}
+    out = dict(_BSTAT_CACHE[k])
+    if thr > 0:
+        kf = (key, fy, fx, float(f"{thr:.6g}"))
+        if kf not in _BSTAT_CACHE:
+            _, _, fr, _ = _whole_pool(t2, fy, fx, thr)
+            med, hi = _qs(fr, [0.5, 0.995])
+            if not hi > med:
+                hi = max(float(fr.max()), med + 1e-6)
+            _BSTAT_CACHE[kf] = {"fmed": med, "fhi": hi}
+        out.update(_BSTAT_CACHE[kf])
+    return out
+
+
 @app.get("/api/model/tensor_img")
 @_locked
-def model_tensor_img(name: str, r0: int = 0, c0: int = 0, rows: int = 0, cols: int = 0, maxpx: int = 512, expert: int = -1):
-    """A region of one 2-D parameter as at most maxpx x maxpx values (float16, base64). Block f x f is reduced to its largest-|value|
-    entry, so one pixel never hides an outlier; f == 1 means every pixel is one exact weight. Read-only."""
+def model_tensor_img(name: str, r0: int = 0, c0: int = 0, rows: int = 0, cols: int = 0, maxpx: int = 512, expert: int = -1, mode: str = "max", thr: float = 0.0):
+    """A region of one 2-D parameter as at most maxpx x maxpx values (float16, base64); f == 1 means every pixel is one exact weight.
+    mode="max" (scene thumbnails): each block f x f is reduced to its largest-|value| entry. mode="mean" (the weight inspector): each block is
+    AVERAGED, so a zoomed-out view is a blurred version of the zoomed-in one; b64 = mean of w, mag = mean of |w|, and when thr > 0 also frac =
+    fraction of the block with |w| >= thr (uint8, 0..255). "scale" (99.9th percentile of |w|) and "gmax" (exact max) describe the WHOLE tensor and
+    are the same for every region. For blocks, "blo"/"bhi" (percentiles of block mean|w|), "vscale" (of |block mean w|) and "fmed"/"fhi" (of the block
+    fractions) are the whole-tensor scales AT THIS FACTOR (at factor 1: 0/scale/scale), so colours do not change when panning. "n_ge" = exact count of
+    weights in the region with |w| >= thr, "n_tot" = weights in the region. Read-only."""
     import base64
     import numpy as np
     import torch
-    p = dict(SESSION.model.named_parameters(remove_duplicate=False)).get(name)
-    if p is None:
-        raise ValueError(f"no parameter {name!r}")
+    p = _param(name)
     t = p.detach()
     if t.dim() == 3:                                # fused expert weights (E, out, in): one expert's matrix
         e = max(0, min(expert if expert >= 0 else 0, t.shape[0] - 1))
@@ -173,6 +332,23 @@ def model_tensor_img(name: str, r0: int = 0, c0: int = 0, rows: int = 0, cols: i
     fy, fx = max(1, -(-rows // maxpx)), max(1, -(-cols // maxpx))     # each axis reduced on its own, so a 128256 x 2048 matrix is not squeezed to 2 px wide
     f = max(fy, fx) if fy == fx else 0
     reg = t2[r0:r0 + rows, c0:c0 + cols]
+    scale, gmax = _tensor_scale((name, int(expert), id(p), tuple(t2.shape)), t2)
+    res = {"name": name, "shape": list(t.shape), "expert": expert if p.dim() == 3 else None, "n_experts": int(p.shape[0]) if p.dim() == 3 else None, "view": [int(R), int(C)], "dtype": str(t.dtype).replace("torch.", ""), "r0": r0, "c0": c0, "rows": rows, "cols": cols,
+           "f": f if fy == fx else max(fy, fx), "fy": fy, "fx": fx, "scale": scale, "gmax": gmax}
+    if mode == "mean":
+        thr = float(thr)
+        if fy == 1 and fx == 1:
+            v = reg.float(); m = v.abs(); fr = (m >= thr).float() if thr > 0 else None; n_ge = int((m >= thr).sum()) if thr > 0 else 0
+            res.update({"blo": 0.0, "bhi": scale, "vscale": scale, "fmed": 0.0, "fhi": 1.0})
+        else:
+            v, m, fr, n_ge = _pool_mean(reg, fy, fx, thr)
+            res.update(_block_stats((name, int(expert), id(p), tuple(t2.shape)), t2, fy, fx, thr))
+        a = v.cpu().numpy()
+        res.update({"h": int(a.shape[0]), "w": int(a.shape[1]), "absmax": gmax, "thr": thr, "n_ge": int(n_ge), "n_tot": int(rows * cols), "b64": base64.b64encode(a.astype(np.float16).tobytes()).decode(),
+                    "mag": base64.b64encode(m.cpu().numpy().astype(np.float16).tobytes()).decode()})
+        if fr is not None:
+            res["frac"] = base64.b64encode((fr.cpu().numpy() * 255 + .5).astype(np.uint8).tobytes()).decode()
+        return res
     if fy == 1 and fx == 1:
         out = reg.float()
     elif rows * cols > 4e7:                       # huge (embedding / lm_head): sample instead of pooling
@@ -185,9 +361,8 @@ def model_tensor_img(name: str, r0: int = 0, c0: int = 0, rows: int = 0, cols: i
         out = b.gather(-1, b.abs().argmax(-1, keepdim=True)).squeeze(-1)
     a = out.cpu().numpy()
     mx = float(np.abs(a).max()) or 1.0
-    return {"name": name, "shape": list(t.shape), "expert": expert if p.dim() == 3 else None, "n_experts": int(p.shape[0]) if p.dim() == 3 else None, "view": [int(R), int(C)], "dtype": str(t.dtype).replace("torch.", ""), "r0": r0, "c0": c0, "rows": rows, "cols": cols,
-            "f": f if fy == fx else max(fy, fx), "fy": fy, "fx": fx, "h": int(a.shape[0]), "w": int(a.shape[1]), "absmax": mx,
-            "b64": base64.b64encode(a.astype(np.float16).tobytes()).decode()}
+    res.update({"h": int(a.shape[0]), "w": int(a.shape[1]), "absmax": mx, "b64": base64.b64encode(a.astype(np.float16).tobytes()).decode()})
+    return res
 
 
 _ACT_CACHE: dict = {}
@@ -324,6 +499,96 @@ def model_resid_seq(prompt: str = "The capital of France is", cont: str = "", ch
     return out
 
 
+_VIS_RESID_CACHE: dict = {}
+
+
+@app.get("/api/model/vis_resid")
+@_locked
+def model_vis_resid(patch: str = "", use_stack: bool = True):
+    """The residual stream of the VISION encoder for the active image (vision-language models): runs only the vision tower
+    (+ projector) once. Per block K: the per-patch L2 norm map of vis_resid_post (float32, R*C, row-major) and the d-dim residual
+    vector of ONE patch; the same for the embeddings (vis_resid_pre of block 0) and the projector output. `patch` = "row,col" in the
+    vision grid; empty = the patch with the largest final-block norm among the non-outliers (norm <= 4x the median), else the centre.
+    Towers without a square patch grid get a 1xN strip (grid_note says so). Honours the Stack when use_stack."""
+    import base64
+    import numpy as np
+    from intr_wrkbnch.core import visacts
+    if SESSION.model is None or not SESSION.is_vlm:
+        raise HTTPException(400, "the loaded model is not a vision-language model: it has no vision encoder residual stream")
+    if SESSION.image is None:
+        raise HTTPException(400, "no image is set: upload or set an image first")
+    want = None
+    if patch.strip():
+        try:
+            want = tuple(int(x) for x in patch.replace(";", ",").split(","))
+            assert len(want) == 2
+        except (ValueError, AssertionError):
+            raise HTTPException(400, f"patch must be 'row,col' (two integers), got {patch!r}")
+    key = (getattr(SESSION, "image_version", 0), use_stack, _model_state(), want)
+    if key in _VIS_RESID_CACHE:
+        return _VIS_RESID_CACHE[key]
+    n = len(SESSION.vision_layers)
+    keys = [(0, "vis_resid_pre")] + [(l, "vis_resid_post") for l in range(n)] + [(0, "proj_out")]
+    try:
+        cap = visacts.run(visacts.pixel_values([SESSION.image]), keys, use_stack=use_stack)
+    except ValueError as e:
+        raise HTTPException(400, f"vision residuals are not available for this vision tower: {e}")
+    A = {k: v[0].float().numpy() for k, v in cap.items()}                  # key -> (T, d), CLS dropped
+    emb, post, proj = A[(0, "vis_resid_pre")], [A[(l, "vis_resid_post")] for l in range(n)], A[(0, "proj_out")]
+    T, Tp, d = post[-1].shape[0], proj.shape[0], int(post[-1].shape[1])
+    grid, note = visacts.grid_of(T), None
+    if grid is None:
+        grid, note = (1, T), f"the vision tower has {T} patches and no square grid: shown as a 1x{T} strip"
+    pg = SESSION.image_grid()
+    pgrid = pg if pg and pg[0] * pg[1] == Tp else (visacts.grid_of(Tp) or (1, Tp))
+    R, C = grid
+    # which patch
+    last = np.linalg.norm(post[-1], axis=1)
+    if want is not None:
+        r, c = want
+        if not (0 <= r < R and 0 <= c < C):
+            raise HTTPException(400, f"patch ({r},{c}) is outside the {R}x{C} patch grid")
+        basis = "chosen by the client"
+    else:
+        med = float(np.median(last)) or 1.0
+        ok = np.where(last <= 4 * med, last, -1.0)
+        if ok.max() > 0:
+            i = int(ok.argmax()); basis = f"largest final-block norm among the non-outlier patches ({int((last > 4 * med).sum())} outliers > 4x the median skipped)"
+        else:
+            i = (R // 2) * C + C // 2; basis = "the centre patch (every patch is an outlier)"
+        r, c = divmod(i, C)
+    idx = r * C + c
+    if (R, C) == pgrid or T == Tp:
+        pidx = min(idx, Tp - 1)
+    elif pgrid[0] == 1 or R == 1:
+        pidx = min(Tp - 1, idx * Tp // T)
+    else:
+        pidx = min(pgrid[0] - 1, r * pgrid[0] // R) * pgrid[1] + min(pgrid[1] - 1, c * pgrid[1] // C)
+    b64 = lambda a: base64.b64encode(np.ascontiguousarray(a, dtype=np.float32).tobytes()).decode()
+    p99 = lambda a: float(np.percentile(np.abs(a), 99)) or 1.0
+
+    def level(a, extra=None):
+        nm = np.linalg.norm(a, axis=1)
+        return {**(extra or {}), "norm_map_b64": b64(nm), "p99": p99(nm), "mean": float(nm.mean()), "max": float(nm.max())}
+
+    def vector(a, i, extra=None):
+        v = a[i]
+        return {**(extra or {}), "b64": b64(v), "p99": p99(v), "norm": float(np.linalg.norm(v)), "d": int(v.shape[0]),
+                "patch": list(divmod(i, (pgrid if a is proj else grid)[1]))}
+
+    out = {"grid": [R, C], "proj_grid": list(pgrid), "d": d, "grid_note": note, "patch": [r, c], "patch_basis": basis, "patch_user": want is not None,
+           "patch_px": visacts.patch_dims()[0], "image_px": visacts.patch_dims()[1], "use_stack": use_stack,
+           "image": SESSION.image_name, "image_version": getattr(SESSION, "image_version", 0),
+           "embed": level(emb, {"index": -1}), "embed_vector": vector(emb, idx, {"index": -1}),
+           "blocks": [level(post[k], {"index": k}) for k in range(n)], "vectors": [vector(post[k], idx, {"index": k}) for k in range(n)],
+           "proj": level(proj, {"grid": list(pgrid)}), "proj_vector": vector(proj, pidx, {"d": int(proj.shape[1])})}
+    out["proj_vector"]["d"] = int(proj.shape[1])
+    if len(_VIS_RESID_CACHE) >= 8:
+        _VIS_RESID_CACHE.pop(next(iter(_VIS_RESID_CACHE)))
+    _VIS_RESID_CACHE[key] = out
+    return out
+
+
 _MOE_CACHE: dict = {}
 
 
@@ -411,7 +676,7 @@ def model_moe_expert_act(layer: int, prompt: str = "The capital of France is", t
     x = got["x"].reshape(-1, got["x"].shape[-1])
     t = max(0, min(token if token >= 0 else x.shape[0] - 1, x.shape[0] - 1))
     xt = x[t].float()
-    act = ACT2FN[getattr(SESSION.model.config, "hidden_act", "silu")]
+    act = ACT2FN[getattr(SESSION.cfg, "hidden_act", "silu")]
     ex = getattr(mod, mi["experts"])
     with torch.no_grad():
         if mi["fused"] and hasattr(ex, "gate_up_proj_bias"):                       # gpt-oss: (E, H, 2I) + bias, interleaved gate/up, clamped
@@ -450,6 +715,31 @@ def activity():
     return SESSION.activity()
 
 
+def _vis_resid_norm(layer: int, site: str):
+    """resid_norm for vis_* / proj_out: mean L2 norm over the patches of the active image (CLS dropped), plain model. An explicit
+    {"norm": None, "available": False, "note": ...} when it cannot be measured, so the UI can say so instead of showing nothing."""
+    import torch
+    from intr_wrkbnch.core import visacts
+    na = lambda why: {"layer": layer, "site": site, "norm": None, "available": False, "vision": True, "note": why}
+    if not SESSION.is_vlm:
+        return na("n/a for vision sites: the loaded model has no vision encoder")
+    if SESSION.image is None:
+        return na("n/a for vision sites until an image is set (upload one first)")
+    try:
+        visacts.check_layer(site, layer)
+        key = ("vis", SESSION.source, id(SESSION.model), tuple(_lora.ACTIVE), getattr(SESSION, "image_version", 0), site)
+        if key not in _NORM_CACHE:
+            n = 1 if site in SESSION.PROJ_SITES else len(SESSION.vision_layers)
+            keys = [(l, site) for l in range(n)]
+            cap = visacts.run(visacts.pixel_values([SESSION.image]), keys)
+            _NORM_CACHE[key] = [float(cap[k][0].float().reshape(cap[k].shape[1], -1).norm(dim=-1).mean()) for k in keys]
+        norms = _NORM_CACHE[key]
+        return {"layer": layer, "site": site, "norm": norms[0 if site in SESSION.PROJ_SITES else layer], "n_texts": 1, "vision": True,
+                "available": True, "note": "mean over the active image's patches"}
+    except Exception as e:
+        return na(f"n/a for this vision site: {e}")
+
+
 _NORM_CACHE: dict = {}
 _NORM_TEXTS = ["The weather today is", "I went to the market and bought some bread.", "The capital of France is",
                "She opened the door and looked outside.", "Numbers like 3, 7 and 12 are", "In the morning we usually"]
@@ -464,6 +754,8 @@ def resid_norm(layer: int, site: str = "resid_post"):
     import torch
     from intr_wrkbnch.core.gen import forward
     SESSION.require()
+    if site.startswith("vis_") or site in SESSION.PROJ_SITES:     # vision sites: per-patch norm on the ACTIVE image (not the text sentences)
+        return _vis_resid_norm(layer, site)
     key = (SESSION.source, id(SESSION.model), tuple(_lora.ACTIVE), site)
     if key not in _NORM_CACHE:
         cap_keys = [(l, site) for l in range(SESSION.n_layers)]
@@ -609,9 +901,9 @@ def choices(kind: str):
     if kind == "builtins":
         return [{"value": k, "label": f"{k} — {v[1]}"} for k, v in D.BUILTINS.items()]
     if kind.startswith("datasets"):
-        want = kind.split(":")[1] if ":" in kind else None
+        want = kind.split(":")[1].split(",") if ":" in kind else None      # "datasets:corpus,images" = several kinds in one picker
         return [{"value": d["name"], "label": f"{d['name']} ({d['kind']}, {d['n_rows'] if d['n_rows'] is not None else 'built on first use'})"}
-                for d in D.list_all() if want in (None, d["kind"])]
+                for d in D.list_all() if want is None or d["kind"] in want]
     if kind == "uploads":
         return [{"value": p.name, "label": p.name} for p in sorted((db.DATA / "uploads").iterdir())]
     if kind.startswith("artifacts:"):
@@ -631,7 +923,10 @@ def choices(kind: str):
         sites = ("resid_post", "resid_pre", "attn_out", "mlp_out", "attn_heads", "mlp_neurons")
         return [{"value": s, "label": s} for s in sites]
     if kind == "sites:transcoder":
-        return [{"value": s, "label": s} for s in ("resid_pre", "attn_out", "mlp_in", "mlp_out", "resid_post")]
+        sites = ["resid_pre", "attn_out", "mlp_in", "mlp_out", "resid_post"]
+        if SESSION.model is not None and SESSION.is_vlm:        # vision-language model: the vision-encoder block sites too
+            sites += ["vis_resid_pre", "vis_attn_out", "vis_mlp_in", "vis_mlp_out", "vis_resid_post"]
+        return [{"value": s, "label": s + (" (vision block)" if s.startswith("vis_") else "")} for s in sites]
     if kind == "directions":
         out = [{"value": "random", "label": "random"}, {"value": "paste", "label": "paste numbers"}]
         out += [{"value": f"vector:{a['id']}", "label": f"vector #{a['id']} {a['name']}"} for a in db.list_artifacts("vector")]

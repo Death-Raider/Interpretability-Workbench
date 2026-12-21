@@ -260,7 +260,7 @@ def _make_ivs(mode, layers, coefs, u, pos, label):
 def steer_curve(inp: CurveIn, ctx):
     u = _unit(resolve_direction(inp.direction, inp.pasted))
     layers = sorted(parse_layers(inp.layers))
-    pos = parse_positions(inp.positions)
+    pos = parse_positions(inp.positions, roles=False)
     req = parse_curve(inp.curve, len(layers))
     text = format_prompt(inp.prompt, inp.chat)
     allL = list(range(SESSION.n_layers))
@@ -357,7 +357,7 @@ class SweepIn(BaseModel):
 def steer_sweep(inp: SweepIn, ctx):
     u = _unit(resolve_direction(inp.direction, inp.pasted))
     layers = sorted(parse_layers(inp.layers))
-    pos = parse_positions(inp.positions)
+    pos = parse_positions(inp.positions, roles=False)
     coefs = [float(x) for x in inp.coefs.replace(" ", "").split(",") if x]
     text = format_prompt(inp.prompt, inp.chat)
     base = _acts(text, layers)

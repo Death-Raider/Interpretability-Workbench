@@ -3,6 +3,7 @@
   corpus    {"text"}                         activations, SAE training
   probe     {"input", "target", "category"}  probabilities, evals, perturbation
   contrast  {"a", "b"}                       difference-of-means directions
+  images    {"image", "name"}                vision-encoder SAEs / transcoders (the files live in datasets/<name>_images/)
 
 Three sources: built-in, uploaded file (txt/csv/jsonl/json/parquet), HF link.
 """
@@ -12,7 +13,9 @@ import itertools
 import json
 import random
 import re
+import shutil
 import time
+import zipfile
 from pathlib import Path
 
 import pandas as pd
@@ -21,7 +24,8 @@ from tqdm import tqdm
 from . import db
 from .session import parse_hf_ref
 
-KINDS = ("corpus", "probe", "contrast")
+KINDS = ("corpus", "probe", "contrast", "images")
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff")
 
 
 # ---------------- built-ins (ported from the SmolLM3 notebooks) ----------------
@@ -237,7 +241,7 @@ def _unregistered() -> list[dict]:
             lines = [l for l in f if l.strip()]
         try:
             first = json.loads(lines[0])
-            kind = "probe" if "target" in first else "contrast" if "a" in first else "corpus"
+            kind = "images" if "image" in first else "probe" if "target" in first else "contrast" if "a" in first else "corpus"
         except (IndexError, ValueError, TypeError):
             continue
         out.append({"id": None, "name": p.stem, "kind": kind, "source": "file", "spec": {}, "path": str(p),
@@ -269,8 +273,27 @@ def rows(name: str, limit: int | None = None) -> list[dict]:
         return [json.loads(line) for line in itertools.islice((l for l in f if l.strip()), limit)]
 
 
+def is_images(name: str) -> bool:
+    """True when the dataset holds images (kind 'images'), False for any text dataset."""
+    try:
+        return get(name)["kind"] == "images"
+    except KeyError:
+        return False
+
+
+def image_files(name: str, limit: int | None = None) -> list[tuple[str, Path]]:
+    """(display name, file path) of every image of an image dataset."""
+    if not is_images(name):
+        raise ValueError(f"dataset {name!r} holds text, not images: vision sites need an image dataset "
+                         f"(Data > Add image dataset: upload several images or a .zip)")
+    return [(r.get("name") or Path(r["image"]).name, db.DATA / "datasets" / r["image"]) for r in rows(name, limit)]
+
+
 def texts(name: str, limit: int | None = None) -> list[str]:
     """Text view of any dataset: corpus text, probe input, or both sides of contrast."""
+    if is_images(name):
+        raise ValueError(f"dataset {name!r} holds images, not text: text sites need a text dataset "
+                         f"(vision sites like vis_resid_post take an image dataset)")
     out = []
     for r in rows(name, limit):
         if "text" in r:
@@ -284,6 +307,8 @@ def texts(name: str, limit: int | None = None) -> list[str]:
 
 def delete(name: str):
     d = get(name)
+    if d["kind"] == "images":
+        shutil.rmtree(db.DATA / "datasets" / f"{name}_images", ignore_errors=True)
     Path(d["path"]).unlink(missing_ok=True)
     db.q("DELETE FROM datasets WHERE name=?", (name,))
 
@@ -352,6 +377,71 @@ def add_upload(file_path: str, name: str, kind: str = "corpus", columns: dict | 
     if max_rows:
         df = df.head(max_rows)
     return _save(name, kind, "upload", {"file": p.name, "columns": columns or {}}, _map_columns(df, kind, columns))
+
+
+def add_images(files: list[Path], name: str, max_images: int | None = None) -> dict:
+    """An image dataset from picture files, .zip archives of pictures (all images inside a zip, any folder depth) and/or .parquet files
+    of an HF image dataset (an image column of {bytes, path}; e.g. a file already in the local HF cache).
+    The pictures are copied to datasets/<name>_images/ (unreadable ones are skipped); rows are {"image": rel path, "name": file name}."""
+    if not name.strip() or name.startswith(".") or re.search(r'[\\/:*?"<>|]', name):
+        raise ValueError(f"dataset name {name!r} cannot contain path characters")
+    from PIL import Image
+    folder = db.DATA / "datasets" / f"{name}_images"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    out, skipped = [], 0
+
+    def keep(fname: str, data: bytes | None, src: Path | None):
+        nonlocal skipped
+        stem = re.sub(r"[^\w.\-]", "_", Path(fname).name)
+        if Path(stem).suffix.lower() not in IMAGE_EXT:
+            return
+        if max_images and len(out) >= max_images:
+            return
+        dst = folder / f"{len(out):04d}_{stem}"
+        try:
+            if data is not None:
+                dst.write_bytes(data)
+            else:
+                shutil.copyfile(src, dst)
+            with Image.open(dst) as im:
+                im.verify()
+        except Exception:
+            dst.unlink(missing_ok=True)
+            skipped += 1
+            return
+        out.append({"image": f"{name}_images/{dst.name}", "name": Path(fname).name})
+
+    for f in files:
+        f = Path(f)
+        if f.suffix.lower() == ".parquet":          # an HF image dataset file (local / already in the HF cache): an image column of {bytes, path}
+            import pyarrow.parquet as pq
+            pf = pq.ParquetFile(f)
+            col = next((c.name for c in pf.schema_arrow if c.name.lower() in ("image", "img", "images", "picture", "jpg", "png")), None) or next(
+                (c.name for c in pf.schema_arrow if "bytes" in str(c.type)), None)
+            if col is None:
+                raise ValueError(f"{f.name}: no image column (a struct with bytes) found; columns are {pf.schema_arrow.names}")
+            i = 0
+            for rb in pf.iter_batches(batch_size=64, columns=[col]):
+                for cell in rb.column(0).to_pylist():
+                    if max_images and len(out) >= max_images:
+                        break
+                    if cell and cell.get("bytes"):
+                        keep(Path(cell.get("path") or "").name or f"{f.stem}_{i}.jpg", cell["bytes"], None)
+                    i += 1
+                if max_images and len(out) >= max_images:
+                    break
+        elif f.suffix.lower() == ".zip":
+            with zipfile.ZipFile(f) as z:
+                for info in sorted(z.infolist(), key=lambda i: i.filename):
+                    if not info.is_dir() and not Path(info.filename).name.startswith((".", "__")):
+                        keep(info.filename, z.read(info), None)
+        else:
+            keep(f.name, None, f)
+    if not out:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise ValueError(f"no readable images found (png, jpg, webp, bmp, gif, tiff; skipped {skipped} unreadable)")
+    return _save(name, "images", "upload", {"files": [Path(f).name for f in files], "skipped": skipped}, out)
 
 
 def add_hf(link: str, name: str, kind: str = "corpus", config: str | None = None, split: str = "train",

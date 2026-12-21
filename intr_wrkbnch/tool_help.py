@@ -14,6 +14,97 @@ HELP: dict[str, str] = {}
 # =====================================================================================
 # Model
 # =====================================================================================
+HELP["image_lens"] = r"""
+**What it does.** The logit lens applied to the image tokens: for every patch of the picture, the word the language model would predict if it read out that patch's vector there. Drawn as a grid over the image, with each patch's top word and its probability as the colour.
+
+**When to use it**
+- Seeing what the projector hands the language model: `site = proj_out` reads the image tokens before any decoder layer.
+- Watching meaning form: compare `resid_post` at an early, middle and last `layer`.
+- Finding where something is: set `target` (e.g. ` red`) to colour each patch by P(that word).
+
+**Inputs that matter**
+- `prompt`: must contain `<image>`; the first image in it is read. `chat` on for chat-tuned models.
+- `site`, `layer`: where to read. `layer = -1` is the last decoder layer.
+- `target`: one word; mind the leading space most tokenizers want (` red`, not `red`).
+
+**How to read the output.** The overlay (hover a patch for its top 3 words) and a table of the words that win most patches. Early layers often give word fragments; the readable words usually appear in the middle and late layers. Needs a vision-language model and an image (`set_image`).
+"""
+
+HELP["vision_layers"] = r"""
+**What it does.** One pass over the image through the vision encoder, measuring after each block the mean size of the patches' residual stream and how much that block rewrote it (1 − cosine to the state before).
+
+**When to use it**
+- Getting the shape of the encoder before reading or editing its sites (`vis_resid_post`, `vis_attn_out`, `vis_mlp_out`, `vis_mlp_neurons` in `iwb.read` and the Stack).
+- Seeing which hidden state the projector reads (dotted line): blocks after it run but are never used, so edits there do nothing.
+
+**How to read the output.** Bars = residual size per block, line = rewrite per block, and the image the encoder saw.
+"""
+
+HELP["image_attention"] = r"""
+**What it does.** For one text token (by default the last token of the prompt, the one that predicts the answer), shows how much attention it pays to every patch of the picture at one decoder layer, drawn over the image. The attention weights are the model's own.
+
+**When to use it**
+- Checking that the model looks at the right region when it answers a question about the picture (ask about "the red shape" and see if the circle lights up).
+- Finding the layers and heads that carry image information to the answer: the bar chart shows, per head, the share of the token's attention that lands on the image.
+
+**Inputs that matter**
+- `prompt`: must contain `<image>`; the first image in it is read. `chat` on for chat-tuned models.
+- `layer`: decoder layer (-1 = the last). Image reading usually happens in the middle layers.
+- `heads`: `mean` averages all heads; a list such as `3,7` averages just those (pick them from the bar chart).
+- `query` / `query_text`: which token attends. `-1` is the last token; `query_text` picks the last token whose text contains it.
+
+**How to read the output.** Percentages are the share of the chosen token's whole attention (all keys) that goes to each patch. The text line says how much goes to the image in total versus an even spread. Most attention often sits on the first token (an attention sink), so small percentages on patches are normal; look at where the brightest patches are.
+"""
+
+HELP["patch_activations"] = r"""
+**What it does.** For each patch of the picture, the size (norm) of any site's vector, or the value of one chosen unit, drawn over the image.
+
+**When to use it**
+- Seeing which parts of the picture the vision encoder or the language model treats as active or unusual (`vis_resid_post`, `vis_mlp_out`, `resid_post` ...).
+- Following one neuron (`unit`) over the picture to see what it responds to.
+
+**Inputs that matter**
+- `site`, `layer`: decoder sites are read at the image tokens; `vis_*` sites on the vision encoder's patches; `proj_out` is the projector's output (layer ignored). `layer = -1` is the last.
+- `unit`: `-1` draws the norm of the whole vector; a number draws that one coordinate (red = positive, blue = negative).
+
+**How to read the output.** One cell per patch; hover for the value. The norm's colour scale is clipped at the 99th percentile so a few outlier patches do not hide the rest; the table lists the strongest patches. If the vision encoder has an extra CLS vector it is dropped.
+"""
+
+HELP["occlusion_scan"] = r"""
+**What it does.** Hides the picture block by block and measures how much the answer suffers. Each block of patches (`block` x `block`, stride = `block`) is ablated at the projector output, i.e. in the image-token vectors the language model is fed, and the log-probability of a target token at the last position is compared with the clean run. The result is drawn over the image.
+
+**When to use it**
+- Finding which part of the picture the answer depends on ("What color is the circle?" should light up the circle), a causal check on `image_attention`.
+- Choosing the patches to edit afterwards with `stack_add` (`site` proj_out or a decoder site, `positions` = `image`).
+
+**Inputs that matter**
+- `prompt`: must contain `<image>`; `chat` on for chat-tuned models.
+- `target`: the token whose log-prob is measured at the last position (mind a leading space, e.g. ` Red`). Blank = the model's own top-1 next token from the clean run. A multi-token target uses its first token.
+- `block`: side of the square block (3 = 3x3 patches). One run per block, so a 27x27 grid takes 81 runs at block 3 but 729 at block 1.
+- `mode`: `zero` sets the block's image-token vectors to 0; `mean` sets them to the mean of all image-token vectors (usually a gentler, less out-of-distribution ablation).
+- `metric`: `logprob` (default) or `logit`. Log-prob saturates when the model is already near-certain (P close to 1 hides any dependence); the raw logit does not, so use `logit` for confident answers.
+- `use_stack`: whether the current stack edits are applied in every run.
+
+**How to read the output.** Colour = clean minus ablated log-prob (or logit), so positive (red) means the model needed that block. The label sits on the middle patch of each block. The table lists the 10 blocks with the biggest drop. Values near 0 mean the answer does not depend on that region; negative values mean removing it made the target more likely. Needs a plain patch grid (not anyres tiles).
+
+**Next step.** `image_attention` to see whether attention agrees, `stack_add` with `positions` `image` to edit those tokens.
+"""
+
+HELP["set_image"] = r"""
+**What it does.** For a vision-language model (LLaVA-style), sets the image that each `<image>` in a prompt stands for. Every tool that runs a prompt (logit lens, attention, patching, the Stack, generate) then sees the image's tokens in the sequence.
+
+**When to use it**
+- Asking a question about a picture: set the image, then use a prompt such as `<image>\nWhat is in this picture?` (with `chat` on for chat-tuned models).
+- Comparing runs with and without the image: drop `<image>` from the prompt to run text-only.
+
+**Inputs that matter**
+- `file`: an uploaded image or a local path. Leave it empty to clear the image.
+
+**How to read the output.** The image as the model sees it (resized and cropped by the processor) with its patch grid. Image tokens appear in token lists as `<img r,c>`: the row and column of the patch they came from. Loading another model clears the image.
+
+The vision encoder's blocks and the projector are sites too (`vis_resid_post`, `vis_attn_out`, `vis_mlp_out`, `vis_mlp_neurons`, `proj_out`) in `iwb.read` and the Stack; see `image_lens`, `image_attention`, `patch_activations`, `occlusion_scan`.
+"""
+
 HELP["load_model"] = r"""
 **What it does.** Loads a Hugging Face causal language model (or a local folder, or an uploaded zip) and makes it the one model every other tool works on. Only one model is held in memory at a time.
 
@@ -126,6 +217,23 @@ HELP["dataset_upload"] = r"""
 **Background.** """ + _DS + r"""
 
 **Next step.** `dataset_preview`.
+"""
+
+HELP["dataset_images"] = r"""
+**What it does.** Makes an **image dataset** from pictures you upload (several files at once, or a `.zip` of pictures). The pictures are copied under the data folder and listed with the other datasets (kind `images`). Nothing is downloaded.
+
+**When to use it**
+- Before training an SAE or transcoder on a **vision encoder** (sites `vis_*` and `proj_out`) of a vision-language model such as LLaVA: those dictionaries are trained on image patches, not text.
+
+**Inputs that matter**
+- `files`: use **Upload files...** (select many) or pick uploaded names, comma-separated. `.zip` files are unpacked; every png / jpg / webp / bmp / gif / tiff inside counts, at any folder depth. Unreadable files are skipped and counted.
+- `name`, `max_images` (0 = all).
+
+**How to read the output.** A confirmation with the picture count. A few dozen varied pictures give enough patches for a small test (each LLaVA picture is 729 patches); hundreds of pictures are better for real features.
+
+**Pitfall.** Text tools refuse an image dataset (and vision sites refuse a text dataset) with a message saying which one is needed.
+
+**Next step.** `collect_activations` with a `vis_*` site, or `train_transcoder` with `in_site` `vis_mlp_in`.
 """
 
 HELP["dataset_paste"] = r"""
@@ -348,7 +456,7 @@ HELP["stack_add"] = r"""
 - Applying a single, precisely specified edit: add a vector, project it out, zero some dimensions, ablate heads, clamp an SAE feature, patch in activations from another prompt, or add an SAE edge.
 
 **Inputs that matter**
-- `kind` and where: `layers` (`14`, `20-27`, `all`), `site` (resid_post is the default), `positions` (`all`, `last`, `prompt`, `gen`, or indices).
+- `kind` and where: `layers` (`14`, `20-27`, `all`), `site` (resid_post is the default), `positions` (`all`, `last`, `prompt`, `gen`, or indices; on vision-language models also `image` = every image-token position and `text` = every other position, resolved against the prompt each time the edit runs; at the vision sites `proj_out` / `vis_*` only `all` and `image` select anything).
 - `add`: `direction` + `coef`. A coefficient of 20 on the unit sentiment vector at L14 gave KL about 0.3 vs the base model on this model; coefficients are in residual units, so check the residual size at your layer with `layer_stats`. One coefficient per layer gives a curve.
 - `set_proj` sets the projection onto the vector to `value`; `ablate_dir` removes it.
 - `scale`/`zero`/`set_dims`: specific residual `dims`.
@@ -461,6 +569,8 @@ HELP["stack_load"] = r"""
 HELP["collect_activations"] = r"""
 **What it does.** Runs a corpus through the model and stores the activation of every token at one (layer, site) as an **acts** artifact. This is the raw material for training an SAE.
 
+**Vision sites.** With a vision-language model, `site` can also be `vis_resid_pre`, `vis_resid_post`, `vis_attn_out`, `vis_mlp_in`, `vis_mlp_out`, `vis_mlp_neurons` (then `layer` is the **vision block** index, validated against the vision encoder's depth) or `proj_out` (the projector's output; `layer` ignored), and `dataset` must be an **image dataset** (`dataset_images`). The "tokens" are the image **patches**: only the vision tower (plus the projector for `proj_out`) runs, once per picture, so no language model pass is needed and it is fast. `patches_per_image` keeps a random subset of patches per picture; `drop_outlier_patches` drops the massive-norm patches. A text dataset with a vision site, or an image dataset with a text site, is an error.
+
 **When to use it**
 - Before `train_sae`, and before `sae_overview` / `feature_browser` (those need an acts artifact matching the SAE's layer and site).
 
@@ -495,6 +605,8 @@ HELP["train_sae"] = r"""
 - **dead**: fraction of features that never fired (43.6 percent for that L8 SAE; dead features are wasted capacity).
 - **dense** features fire on more than 1 percent of tokens and are usually uninformative.
 - Plots: reconstruction loss, L0 and EV over epochs.
+
+**Vision SAEs.** An acts artifact collected at a `vis_*` site or `proj_out` trains exactly the same way; the "tokens" are image patches and the name carries the block (`sae_vis_resid_post_B12_...`). Features are then viewed with `feature_browser` (top pictures with the patch outlined).
 
 **Pitfall.** High EV alone does not mean good features; look at `sae_overview` and `feature_browser`.
 
@@ -537,6 +649,8 @@ HELP["sae_overview"] = r"""
 
 HELP["feature_browser"] = r"""
 **What it does.** Names SAE features: for each feature it lists the texts where it fires hardest (the firing token marked `[[like this]]`), a histogram of its activation, and the tokens it promotes and suppresses through the output matrix.
+
+**Vision SAEs** (acts from a `vis_*` site or `proj_out`): instead of text it shows the **top pictures** of each feature, one panel per picture with the strongest patch outlined and the feature's activation over the whole picture drawn on top, plus a table of (image, patch row, patch col, activation). There is no logit lens for these features.
 
 **When to use it**
 - You have a feature id (from `feature_search`, a graph or a crosscoder) and want to know what it means.
@@ -1074,7 +1188,7 @@ HELP["expert_report"] = r"""
 """
 
 HELP["sae_feature_report"] = r"""
-**What it does.** For chosen features of an SAE: how often and how strongly they fire, the tokens and contexts where they fire most, how much explained variance is lost without them, what happens to the real model when the feature is set to 0, and (MoE) which experts see those tokens.
+**What it does.** For chosen features of an SAE (on a vision-encoder site: with an image `dataset`, per feature the top pictures with the strongest patch outlined and a table of image / patch row, col / activation; no ablation or routing): how often and how strongly they fire, the tokens and contexts where they fire most, how much explained variance is lost without them, what happens to the real model when the feature is set to 0, and (MoE) which experts see those tokens.
 
 **Inputs that matter**
 - `dataset`: use the kind of text the SAE was trained on.
@@ -1168,7 +1282,7 @@ HELP["lora_compare"] = r"""
 # Coders
 # =====================================================================================
 HELP["train_transcoder"] = r"""
-**What it does.** Trains a **transcoder** for one MLP: a sparse dictionary that reads the MLP's input (after the norm) and predicts its output with a few features. Unlike an SAE, which rebuilds the same activation it reads, a transcoder gives a sparse, interpretable stand-in for what the MLP computes, so features are directly connected to the layer's input.
+**What it does.** Trains a **transcoder** for one MLP: a sparse dictionary that reads the MLP's input (after the norm) and predicts its output with a few features. With a vision-language model it also trains transcoders for the **vision encoder's** MLPs (see "Vision transcoders" below). Unlike an SAE, which rebuilds the same activation it reads, a transcoder gives a sparse, interpretable stand-in for what the MLP computes, so features are directly connected to the layer's input.
 
 **When to use it**
 - You want features of the **computation** of a layer, e.g. for `feature_graph` with an MLP as source or target.
@@ -1186,6 +1300,8 @@ HELP["train_transcoder"] = r"""
 - **Explained variance** of the MLP output, on validation tokens and on held-out texts (30 texts after the training ones). Closer to 1 is better.
 - **Replacement KL**: next-token KL between the real model and the model with this MLP **replaced by the transcoder**, next to the KL when the MLP is **zeroed** (the "damage of deleting the MLP"). The text gives the transcoder's share of that damage, e.g. "12 percent of the damage": a small share means it is a good stand-in. Typical values on Qwen3-0.6B were not measured in the report.
 - Share of features that never fired in the last window (dead features).
+
+**Vision transcoders.** Set `in_site` `vis_mlp_in` and `out_site` `vis_mlp_out` (the other `vis_*` block sites work too, as long as the output comes later in the same or a later block); `layer` is then a **vision block** index (checked against the vision encoder's depth; `more_layers` and `out_layer` also count vision blocks), `dataset` must be an **image dataset** (`dataset_images`; `n_texts` = pictures, `max_tokens` = patches), and `condition` stays `base`. The training data are the patches of each picture, collected by running only the vision tower (fast). Instead of the next-token KL the output reports the **relative error of the projector's output** (what the language model would be fed) with the block's MLP replaced by the transcoder vs zeroed, on held-out pictures. View the features with `transcoder_features` on an image dataset: top pictures with the strongest patch outlined, and a table of image / patch / activation.
 
 **Pitfalls.** A transcoder fitted on the base model may not describe an edited model; train it under the condition you will analyse. In graphs, an edit on a transcoder target writes into its **output** point. For a span transcoder the "replaced" model swaps only the output at `(out_layer, out_site)`; the "zeroed" reference zeroes that same output. With `skip`, a low features-only variance is normal: the skip term carries the linear part.
 
@@ -1406,6 +1522,8 @@ HELP["transcoder_features"] = r"""
 - **Reconstruction contribution:** "EV lost if removed" = how much of the explained variance of the MLP output is lost when only this feature is taken out of the reconstruction.
 - **Ablation effect:** the feature is set to 0 in the real model, on the texts where it fires most. Reports the KL to the unedited model and the change in next-token loss on the tokens where it was active (positive = the model gets worse without it).
 - **Expert routing (MoE models only):** which experts the router at the transcoder's layer picks on the tokens where the feature fires, and how that compares with all tokens ("x2.0" = picked twice as often as usual).
+
+**Vision transcoders** (read at a `vis_*` site): give an **image dataset**. Each feature then shows how often it fires on image patches, the explained variance lost without it, and its top pictures: one panel per picture with the strongest patch outlined and the feature's activation over the whole picture on top, plus a table of (image, patch row, patch col, activation). Ablation in the model and routing are text-model measures and are skipped.
 
 **Inputs that matter**
 - `transcoder`: the artifact. `dataset`: use the kind of text it was trained on (`corpus_mix`); `max_texts` 300 is a start, more makes frequencies steadier.

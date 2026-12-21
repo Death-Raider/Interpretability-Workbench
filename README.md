@@ -174,7 +174,7 @@ A model you convert has either identical experts (`upcycle`) or a router that se
 | `WB_DEVICE` | `cuda` if available, else `cpu` | Device for the model |
 | `WB_PORT` | `8770` | Server port |
 | `WB_AUTOLOAD` | `1` | Set to `0` to start without loading a model |
-| `WB_HOST` | `0.0.0.0` (`127.0.0.1` for `iwb.start_server()`) | Address the server listens on |
+| `WB_HOST` | `0.0.0.0` | Address the server listens on |
 | `WB_DATA` | `data/` in a clone, else `~/.interpretability_workbench` | Where runs, artifacts and datasets are stored |
 | `WB_URL` | `http://127.0.0.1:8770` | Server the Python API looks for |
 | `WB_MODE` | `auto` | Python API: `local` (model in your process) or `remote` (use the server at `WB_URL`) |
@@ -200,12 +200,33 @@ The numbers from the core tools are compared with [TransformerLens](https://gith
 
 ## Limitations
 
-- **Local, single user.** There is no login, and the server can run jobs and delete saved models. It listens on `127.0.0.1` only; do not expose it to a network.
+- **Local, single user.** There is no login, and the server can run jobs and delete saved models. It listens on `0.0.0.0`, so other devices on your network (a phone, say) can open it: use it on networks you trust.
 - **The Stack is held in memory.** Restarting the server clears it. Save a stack first if you want it back; saved artifacts stay in `data/`.
 - **Dictionary training needs data.** SAEs, transcoders and crosscoders need tens of thousands of tokens or more. Small runs go ahead with a warning, and their features should not be trusted. The default `corpus_mix` is not present on a fresh install: add it with `dataset_builtin` (it downloads from the Hugging Face Hub), or import your own text. `country_capitals` is a small probe set, too small to train a dictionary on.
 - **Small hardware.** It is developed on a 4 GB GPU with models of about 1B parameters. Larger models work only if they fit.
 - **MoE expert weights cannot be edited by hand** in the weight viewer; change them by training. MoE training needs experts stored as one stacked tensor, as in current `transformers` MoE models.
 - **Research tool.** Interfaces and saved formats may change.
+
+## Future directions
+
+The workbench handles text models today, with early support for LLaVA-style vision-language models (load the model, `set_image`, then put `<image>` in a prompt). The step-by-step plan is in [ROADMAP.md](ROADMAP.md). In short:
+
+1. **Vision-language models.**
+   - Load multimodal checkpoints: LLaVA-style first, then InternVL, then Qwen-VL; Gemma 4 shares LLaVA's layout (`model.language_model.layers`) but adds a per-layer embedding input, norms after each block and layers that share attention keys.
+   - Allow images in prompts. Image patches become ordinary positions, so patching, attribution, the Stack and the dictionaries work on them, and attention and attribution can be drawn back onto the picture.
+   - Add a column for the vision encoder in the 3D scene.
+2. **Inside the vision encoder.**
+   - Hooks for its layers and heads, and patching with a corrupted image (masked or swapped patches).
+   - SAEs and transcoders on the encoder and on the projector that maps image features into the language model, so circuits can be followed from pixels to words. Audio would follow the same pattern.
+3. **Text diffusion models** (for example `diffusion_gemma` in `transformers`). They still have tokens and logits, so most tools carry over. Each view gains one new axis: the denoising step.
+4. **Image diffusion models** (DiTs, UNets).
+   - Hooks on patch-token blocks, with a timestep axis everywhere: early steps tend to settle layout, later ones texture.
+   - New metrics, because there are no next-token logits: concept classifiers, CLIP scores, or the change in the predicted clean image.
+   - The text prompt enters through cross-attention or joint attention, which is the natural first place to look.
+
+The main design change across all of these is that a position in the residual stream is no longer always a text token. Token type (text, image patch, noisy patch) becomes something every tool and view knows about.
+
+Larger mixture-of-experts models such as Qwen3-30B-A3B already use a supported model class. What limits them is memory (about 61 GB in bf16) and the single-GPU loading.
 
 ## License
 

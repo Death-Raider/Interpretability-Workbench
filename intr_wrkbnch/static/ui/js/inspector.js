@@ -1,7 +1,7 @@
 // Floating inspectors: one window per selected object (UI_SPEC "Inspector"). Talks to the rest of the UI only via store.js.
 import {addToQueue} from './queue.js';
 import {api, post, del, runTool, toggleEdit, removeEdit} from './api.js';
-import {store, parseId, editClass, loadArtifacts, poll} from './store.js';
+import {store, parseId, editClass, stackWhere, loadArtifacts, poll} from './store.js';
 import {esc, toast, confirmDialog} from './ui.js';
 import {md, renderResult, toolForm, collectForm, darkLayout} from './render.js';
 import {mountMatrix, mountSphere} from './rotview.js';
@@ -145,6 +145,7 @@ async function build(w) {
   const live = () => w.token === t;
   try {
     if (['mod', 'resid', 'embed', 'unembed', 'final_norm'].includes(p.kind)) buildModel(w, p);
+    else if (p.kind === 'vis' || p.kind === 'vproj') buildVision(w, key);
     else if (p.kind === 'iv') buildIv(w, p.id);
     else if (p.kind === 'art') buildArt(w, p.id);
     else if (p.kind === 'tool') buildTool(w, p.name);
@@ -354,7 +355,8 @@ function buildModel(w, p) {
     return actions(w, [{tool: 'logit_lens'}, {tool: 'layer_stats'}, {tool: 'make_direction', inputs: {layer: L}},
       {tool: 'steer_sweep', inputs: {layers: String(L)}}, {tool: 'collect_activations', inputs: {layer: L}},
       {tool: 'stack_add', label: 'Stack: add here', inputs: {layers: String(L), site: 'resid_post'}},
-      {tool: 'stack_bypass', label: 'Stack: skip this layer', inputs: {layers: String(L), part: 'block'}}]);
+      {tool: 'stack_bypass', label: 'Stack: skip this layer', inputs: {layers: String(L), part: 'block'}},
+      ...(st().model?.vlm ? [{tool: 'image_lens', label: 'Image lens (this layer)', inputs: {site: 'resid_post', layer: L}}, {tool: 'image_attention', label: 'Image attention (this layer)', inputs: {layer: L}}] : [])]);
   }
   if (!m) { facts.insertAdjacentHTML('beforeend', `<p class="muted">Module ${esc(p.path)} not found in layer ${L} of the measured structure.</p>`); return; }
   const full = p.kind === 'mod' ? `model.layers.${L}.${p.path}` : m.name;
@@ -403,6 +405,70 @@ function buildModel(w, p) {
     ? [{tool: 'weight_direction', inputs: {}}, {tool: 'weight_compare', inputs: {layers: String(L)}}] : []));
 }
 
+/** Vision-language models: a vision-encoder block (or one of its modules) or the projector, by real parameter name. Facts + stored weights, read-only. */
+function buildVision(w, key) {
+  const v = st().structure?.vision, [kind, a, ...rest] = key.split(':'), proj = kind === 'vproj';
+  const path = proj ? [a, ...rest].filter(x => x !== undefined && x !== '').join(':') : rest.join(':'), vl = proj ? null : +a;
+  if (!v) { setTitle(w, 'Vision'); w.body.innerHTML = '<p class="muted">This model has no vision encoder.</p>'; return; }
+  const kids = proj ? v.projector.children || [] : v.modules;
+  const find = (list, name) => { for (const c of list) { if (c.name === name) return c; const h = (c.children || []).find(x => x.name === name); if (h) return h; } return null; };
+  let m, full;
+  if (proj) { m = path ? find(kids, path) : v.projector; full = path ? `${v.projector.name}.${path}` : v.projector.name; }
+  else { m = path ? find(kids, path) : {type: `${v.type} block`, kind: 'layer', params: {}, children: kids}; full = `${v.layers_path}.${vl}${path ? '.' + path : ''}`; }
+  setTitle(w, proj ? `projector${path ? ' · ' + path : ''}${m ? ' · ' + m.type : ''}` : `vision block ${vl}${path ? ' · ' + path : ''}${m ? ' · ' + m.type : ''}`);
+  const facts = section(w, 'Facts');
+  if (!m) { facts.insertAdjacentHTML('beforeend', `<p class="muted">Module ${esc(path)} not found in the vision structure.</p>`); return; }
+  const img = st().model?.image, fl = v.feature_layers;
+  facts.insertAdjacentHTML('beforeend', kv([['module', `<code>${esc(full)}</code>`], ['type', esc(m.type)],
+    ...(proj && !path ? [['role', 'maps the vision features into the language model\'s embedding space; its output replaces the image tokens']] : []),
+    ...(!proj && !path ? [['role', `block ${vl} of ${v.n_layers} in the ${esc(v.type)} vision encoder (width ${v.d})${fl?.includes(vl + 1) ? ' · its output is read by the projector' : ''}`]] : []),
+    ...(fl && proj && !path ? [['reads encoder output', `after block ${fl.map(f => f - 1).join(', ')} (hidden state ${fl.join(', ')})`]] : []),
+    ...(img ? [['image', esc(img)]] : []),
+    ...Object.entries(m.params || {}).map(([k, sh]) => [k, shapeOf(sh)])]));
+  if (m.children?.length) {
+    const ch = el('div', 'insp-children');
+    for (const c of m.children) {
+      const nm = c.name.slice(c.name.lastIndexOf('.') + 1), id = proj ? `vproj:${c.name}` : `vis:${vl}:${c.name}`;
+      const b = el('button', 'link', `${esc(nm)} <span class="faint">${esc(Object.values(c.params || {}).map(shapeOf).join(' '))}</span>`);
+      b.type = 'button'; b.onclick = () => store.select(id); ch.append(b);
+    }
+    section(w, 'Children').append(ch);
+  }
+  for (const [k, shape] of Object.entries(m.params || {})) { const sec = section(w, `Tensor · ${k}`); sec.append(weightView(`${full}.${k}`, shape, w)); }
+  visionTrainActions(w, proj, vl, path);
+}
+
+/** Train SAE / transcoder buttons for a vision-encoder block (or the projector): the dictionaries are trained on the image PATCHES of an image dataset,
+ *  so the forms are prefilled with the vision site + block index and the first image dataset (the data of 'Add image dataset' appears there). */
+function visionTrainActions(w, proj, vl, path) {
+  api('/api/choices/datasets:images').catch(() => []).then(ds => {
+    if (!w.body.isConnected) return;
+    const dataset = ds[0]?.value, base = dataset ? {dataset} : {};
+    const isMlp = /mlp|feed_forward|fc[12]/.test(path), isAttn = /attn|attention/.test(path);
+    const collect = (site, label) => ({tool: 'collect_activations', label, inputs: {...base, site, layer: proj ? 0 : vl},
+      note: `Runs only the vision encoder on every picture and stores its per-patch vectors at ${site}${proj ? '' : `, block ${vl}`}; then Train SAE on that acts artifact.`});
+    const list = [];
+    if (proj) list.push(collect('proj_out', 'Collect patch activations (projector)'));
+    else if (isMlp) list.push(collect('vis_mlp_out', `Collect MLP-out patches (block ${vl}) for an SAE`),
+      {tool: 'train_transcoder', label: `Train transcoder (block ${vl} MLP)`, inputs: {...base, layer: vl, in_site: 'vis_mlp_in', out_site: 'vis_mlp_out', n_texts: 1500},
+        note: 'Reads the MLP input (after the norm) of this vision block and predicts its output, on image patches. Leave confirm off first for an estimate.'});
+    else if (isAttn) list.push(collect('vis_attn_out', `Collect attention-out patches (block ${vl}) for an SAE`));
+    else list.push(collect('vis_resid_post', `Collect residual patches (block ${vl}) for an SAE`),
+      {tool: 'train_transcoder', label: `Train transcoder (block ${vl} MLP)`, inputs: {...base, layer: vl, in_site: 'vis_mlp_in', out_site: 'vis_mlp_out', n_texts: 1500},
+        note: 'Reads the MLP input (after the norm) of this vision block and predicts its output, on image patches. Leave confirm off first for an estimate.'});
+    const vsite = proj ? 'proj_out' : isMlp ? 'vis_mlp_out' : isAttn ? 'vis_attn_out' : 'vis_resid_post';
+    list.push({tool: 'stack_add', label: proj ? 'Stack: edit the projector output' : `Stack: add at vision block ${vl}`, inputs: proj ? {site: 'proj_out', layers: '0', positions: 'all'} : {site: vsite, layers: String(vl), positions: 'all'},
+        note: 'Applies to every image patch (positions all). The edit is added to the Stack and changes later image runs.'},
+      {tool: 'patch_activations', label: proj ? 'Patch activations (projector)' : `Patch activations (block ${vl})`, inputs: proj ? {site: 'proj_out'} : {site: vsite, layer: vl}},
+      ...(proj ? [{tool: 'image_lens', label: 'Image lens (projector output)', inputs: {site: 'proj_out'}}] : []),
+      {tool: 'image_attention', label: 'Image attention (language-model side)', inputs: {}});
+    list.push({tool: 'train_sae', label: 'Train SAE (on the collected patches)', inputs: {}, note: 'Pick the acts artifact collected above (vision acts are listed with the others).'},
+      {tool: 'dataset_images', label: 'Add image dataset', inputs: {}},
+      {tool: 'transcoder_features', label: 'Browse transcoder features (top images)', inputs: base}, {tool: 'feature_browser', label: 'Browse SAE features (top images)', inputs: {}});
+    actions(w, list);
+  });
+}
+
 function buildModelInfo(w) {
   const m = st().model;
   setTitle(w, m?.loaded ? `Model · ${m.source}` : 'Model');
@@ -439,7 +505,7 @@ const summary = iv => ['direction', 'coef', 'value', 'factor', 'dims', 'heads', 
 function ivIdentity(iv) {
   const cls = editClass(iv), pos = TXT(iv.positions);
   return `<p class="insp-ident"><span class="tag ${cls}">${esc(iv.kind)} · ${CLASS_LABEL[cls]}</span> ${esc(summary(iv)) || 'no value params'}
-    <br>where: <b>L${iv.layer} · ${esc(iv.site)} · positions ${esc(pos)}</b> · type: <b>in-place</b> ·
+    <br>where: <b>${stackWhere(iv)} · ${esc(iv.site)} · positions ${esc(pos)}</b> · type: <b>in-place</b> ·
     <span class="tag ${iv.enabled ? 'ok' : ''}">${iv.enabled ? 'applied' : 'off'}</span></p>`;
 }
 
@@ -765,7 +831,12 @@ export function initInspector(container) {
   root = container;
   store.on('selection', id => { if (id) open(id); });
   store.on('openTool', ({name, inputs, note}) => open(`tool:${name}`, {inputs, note}));
-  store.on('structure', () => wins.filter(w => /^(mod|resid|embed|unembed|final_norm)/.test(w.key)).forEach(build));
+  store.on('structure', st => {
+    const nVis = st?.vision?.n_layers | 0, nL = st?.layers?.length | 0;
+    for (const w of wins.filter(w => /^(vis|vproj)/.test(w.key) && !nVis)) closeWin(w);                      // the new model has no vision encoder: its vision windows have nothing to show
+    for (const w of wins.filter(w => /^(mod|resid):\d+/.test(w.key) && +w.key.split(':')[1] >= nL)) closeWin(w);     // a layer the new model does not have
+    wins.filter(w => /^(mod|resid|embed|unembed|final_norm|vis|vproj)/.test(w.key)).forEach(build);
+  });
   store.on('stack', () => wins.forEach(w => w.key?.startsWith('iv:') && w.refresh?.()));
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape' || e.defaultPrevented || !focused || document.querySelector('.dialog-back')) return;

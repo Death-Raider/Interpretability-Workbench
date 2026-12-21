@@ -96,3 +96,62 @@ def gen(inp: GenIn, ctx):
     lor = f" + LoRA {list(LR.ACTIVE)}" if LR.ACTIVE else ""
     rows.append(["with stack (%d active)%s" % (sum(i.enabled for i in ctx.stack.stack), lor), edited])
     return {"table": {"columns": ["run", "output"], "rows": rows}}
+
+
+class ImageIn(BaseModel):
+    file: str = Field("", description="an uploaded image (png, jpg, ...), or a local file path. Empty = clear the image.",
+                      json_schema_extra={"choices": "uploads", "upload": True})
+
+
+def image_figure(title: str = "") -> dict | None:
+    """The active image as the model sees it (after the processor's resize/crop), with the patch grid drawn on."""
+    if SESSION.image is None:
+        return None
+    import base64
+    import io
+    img = SESSION.image
+    grid = SESSION.image_grid()
+    ip = getattr(SESSION.processor, "image_processor", None)
+    size = getattr(ip, "crop_size", None) or getattr(ip, "size", None)
+    if isinstance(size, dict) and size.get("height") and size.get("width"):
+        img = img.resize((size["width"], size["height"]))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    w, h = img.size
+    lay = {"title": {"text": title or f"{SESSION.image_name} ({w}x{h})"}, "margin": {"l": 10, "r": 10, "t": 40, "b": 10},
+           "xaxis": {"visible": False, "range": [0, w]}, "yaxis": {"visible": False, "range": [h, 0], "scaleanchor": "x"},
+           "images": [{"source": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode(), "xref": "x",
+                       "yref": "y", "x": 0, "y": 0, "sizex": w, "sizey": h, "layer": "below"}], "height": 460}
+    shapes = []
+    if grid:
+        r, c = grid
+        shapes += [{"type": "line", "x0": w * j / c, "x1": w * j / c, "y0": 0, "y1": h,
+                    "line": {"color": "rgba(255,255,255,0.35)", "width": 1}} for j in range(1, c)]
+        shapes += [{"type": "line", "x0": 0, "x1": w, "y0": h * i / r, "y1": h * i / r,
+                    "line": {"color": "rgba(255,255,255,0.35)", "width": 1}} for i in range(1, r)]
+    lay["shapes"] = shapes
+    return {"data": [{"type": "scatter", "x": [0, w], "y": [0, h], "mode": "markers", "marker": {"opacity": 0},
+                      "hoverinfo": "skip"}], "layout": lay}
+
+
+@tool("set_image", "Model", "Set image",
+      "Vision-language models: set the image that each <image> in a prompt stands for (every tool then sees it).", ImageIn)
+def set_image(inp: ImageIn, ctx):
+    SESSION.require()
+    if not SESSION.is_vlm:
+        raise ValueError(f"{SESSION.source} is a text-only model: images need a vision-language model (e.g. LLaVA).")
+    f = inp.file.strip()
+    if not f:
+        SESSION.set_image(None)
+        return {"text": "image cleared", "data": SESSION.info()}
+    up = db.DATA / "uploads" / f
+    path = up if up.exists() else Path(f)
+    if not path.exists():
+        raise ValueError(f"no uploaded file or local path {f!r}")
+    SESSION.set_image(str(path), name=path.name)
+    grid = SESSION.image_grid()
+    n = len(SESSION.encode(SESSION.image_token)["input_ids"][0]) if SESSION.image_token else None
+    text = (f"Image set: {path.name}. Put {SESSION.image_token} in a prompt where the image goes, e.g. "
+            f"\"{SESSION.image_token}\\nWhat is in this picture?\"."
+            + (f" One image = {n} tokens" if n else "") + (f" ({grid[0]}x{grid[1]} patch grid)." if grid else "."))
+    return {"text": text, "plots": [image_figure()], "data": SESSION.info()}

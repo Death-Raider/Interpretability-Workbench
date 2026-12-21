@@ -1,6 +1,7 @@
 """Dataset tools: built-in, uploaded file, HF link, pasted text; preview; delete."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -83,6 +84,37 @@ class UploadIn(BaseModel):
 def ds_upload(inp: UploadIn, ctx):
     return _done(D.add_upload(str(db.DATA / "uploads" / inp.file), inp.name, inp.kind, _cols(inp.columns),
                               inp.max_rows or None))
+
+
+class ImagesIn(BaseModel):
+    files: str = Field(..., description="uploaded pictures, comma-separated (png, jpg, webp, bmp, gif, tiff), and/or .zip files of pictures, "
+                                        "and/or .parquet files of an HF image dataset (also a local path, e.g. one in the HF cache). 'Upload files…' accepts several at once",
+                       json_schema_extra={"choices": "uploads", "upload": True, "multi_upload": True})
+    name: str = "my_images"
+    max_images: int = Field(0, description="keep at most this many (0 = all)")
+
+
+@tool("dataset_images", "Data", "Add image dataset",
+      "Pictures for vision-encoder SAEs and transcoders (sites vis_*, proj_out): upload several images or a .zip of them. "
+      "Stored like the other datasets and listed with them (kind images).", ImagesIn, needs_model=False)
+def ds_images(inp: ImagesIn, ctx):
+    names = [n.strip() for n in inp.files.split(",") if n.strip()]
+    if not names:
+        raise ValueError("no files given: upload pictures or a .zip first")
+    paths = []
+    for n in names:
+        p = db.DATA / "uploads" / n
+        if not p.is_file() and Path(n).is_file():       # a local path (e.g. a parquet in the HF cache) works too
+            p = Path(n)
+        if not p.is_file():
+            raise ValueError(f"no uploaded file or local path {n!r}")
+        paths.append(p)
+    d = D.add_images(paths, inp.name, inp.max_images or None)
+    res = _done(d)
+    sk = d["spec"].get("skipped") if isinstance(d.get("spec"), dict) else None
+    if sk:
+        res["text"] += f" ({sk} unreadable file(s) skipped)"
+    return res
 
 
 class InlineIn(BaseModel):

@@ -1,4 +1,4 @@
-// Weight viewer for the inspector: the WHOLE matrix as one image (block-reduced to <= 512 px, keeping the largest |value| of each block),
+// Weight viewer for the inspector: the WHOLE matrix as one image (block-AVERAGED to <= 512 px, so zoomed out is a blur of zoomed in; one fixed colour scale per tensor),
 // wheel-zoom / drag-pan down to single weights, a "show only |w| >= x" slider, attention-head split lines for q/k/v/o, and click-a-weight to
 // change it. Changes are collected as pending edits and only "Confirm changes" puts them on the Stack as ONE weight-edit item (a hook that adds
 // delta * input[col] to output[row]); the stored weights are never modified.
@@ -24,8 +24,19 @@ export function decode(b64, n) {
 }
 
 /** {axis: 'rows'|'cols', count, size} when this tensor is split into attention heads (q/k/v: output rows; o: input columns). */
+const visPath = () => store.state.structure?.vision?.layers_path || null;                 // real path of the vision-encoder blocks (VLMs only)
+const isVisName = name => { const lp = visPath(); return !!lp && (name === lp || name.startsWith(lp + '.')); };
+const normName = n => String(n).replace(/\blanguage_model\./, '');                         // LLaVA: real model.language_model.layers.N == the UI's model.layers.N
 function headLayout(name, shape) {
   const s = store.state.structure, m = s?.model, hd = s?.head_dim;
+  if (shape.length === 2 && isVisName(name)) {                                           // vision encoder: its own head count, head_dim = width / heads
+    const v = s.vision, nh = v.n_heads, d = v.d;
+    if (!nh || !d || d % nh) return null;
+    const vhd = d / nh, rows = /(^|\.)(q_proj|k_proj|v_proj|query|key|value)\.weight$/.test(name), cols = /(^|\.)(out_proj|o_proj)\.weight$/.test(name);
+    if (!rows && !cols) return null;
+    const total = rows ? shape[0] : shape[1];
+    return nh * vhd === total ? {axis: rows ? 'rows' : 'cols', count: nh, size: vhd} : null;
+  }
   if (!m || !hd || shape.length !== 2) return null;
   const q = name.endsWith('q_proj.weight') && ['rows', m.n_heads], kv = /[kv]_proj\.weight$/.test(name) && ['rows', m.n_kv_heads],
     o = name.endsWith('o_proj.weight') && ['cols', m.n_heads], pick = q || kv || o;
@@ -65,7 +76,8 @@ export function weightView(name, shape, w) {
   const cv = box.querySelector('.wv-cv'), ctx = cv.getContext('2d'), load = box.querySelector('.wv-loading'), read = box.querySelector('.wv-read'),
     thrIn = box.querySelector('.thr'), thrV = box.querySelector('.thrv'), meta = box.querySelector('.wv-meta'),
     selBox = box.querySelector('.wv-sel'), pendBox = box.querySelector('.wv-pend');
-  let gmax = 0;                                                  // |w| max of the whole tensor, so the slider means the same at every zoom
+  let gmax = 0;                                                  // |w| max of the whole tensor (from the server), so the slider means the same at every zoom
+  const thrAbs = () => (+thrIn.value / 100) * gmax;
   let reg = {r0: 0, c0: 0, rows: R, cols: C}, D = null, sel = null, tok = 0, timer = 0;
   const pending = new Map();                                  // "r,c" -> {r, c, cur, val}
   const off = document.createElement('canvas');
@@ -75,23 +87,25 @@ export function weightView(name, shape, w) {
 
   function stacked() {                                        // weight edits already on the Stack for this tensor
     const out = [];
-    for (const iv of store.state.stack || []) if (iv.kind === 'weight_edit' && iv.params?.param === name) for (const [r, c, d] of iv.params.edits || []) out.push([r, c, d, iv.enabled]);
+    for (const iv of store.state.stack || []) if (iv.kind === 'weight_edit' && normName(iv.params?.param) === normName(name)) for (const [r, c, d] of iv.params.edits || []) out.push([r, c, d, iv.enabled]);
     return out;
   }
 
   async function fetchRegion() {
     const my = ++tok; load.hidden = false;
     try {
-      const q = new URLSearchParams({name, r0: reg.r0, c0: reg.c0, rows: reg.rows, cols: reg.cols, maxpx: 512, ...(E ? {expert} : {})});
+      const q = new URLSearchParams({name, r0: reg.r0, c0: reg.c0, rows: reg.rows, cols: reg.cols, maxpx: 512, mode: 'mean', thr: thrAbs(), ...(E ? {expert} : {})});
       const d = await api(`/api/model/tensor_img?${q}`);
       if (my !== tok) return;
-      if (d.rows === R && d.cols === C) gmax = Math.max(gmax, d.absmax);
-      D = {...d, vals: decode(d.b64, d.h * d.w)}; reg = {r0: d.r0, c0: d.c0, rows: d.rows, cols: d.cols};
+      gmax = d.gmax;
+      const n = d.h * d.w;
+      D = {...d, vals: decode(d.b64, n), mag: decode(d.mag, n), frac: d.frac ? Uint8Array.from(atob(d.frac), ch => ch.charCodeAt(0)) : null}; reg = {r0: d.r0, c0: d.c0, rows: d.rows, cols: d.cols};
       draw();
+      if ((D.fy > 1 || D.fx > 1) && Math.abs(thrAbs() - D.thr) > 1e-9 * (gmax || 1)) refetch();      // the slider moved while this was loading (or gmax was unknown)
     } catch (e) { if (my === tok) box.querySelector('.wv-stage').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
     load.hidden = true;
   }
-  box.querySelector('.exp')?.addEventListener('change', e => { expert = +e.target.value; gmax = 0; sel = null; reg = {r0: 0, c0: 0, rows: R, cols: C}; fetchRegion(); });
+  box.querySelector('.exp')?.addEventListener('change', e => { expert = +e.target.value; sel = null; reg = {r0: 0, c0: 0, rows: R, cols: C}; fetchRegion(); });
   const refetch = () => { clearTimeout(timer); timer = setTimeout(fetchRegion, 90); };
 
   const geom = () => {
@@ -101,16 +115,27 @@ export function weightView(name, shape, w) {
 
   function draw() {
     if (!D) return;
-    const {sx, sy, W, H} = geom(), thr = (+thrIn.value / 100) * (gmax || D.absmax);
+    const {sx, sy, W, H} = geom(), blocks = D.fy > 1 || D.fx > 1, scale = D.scale || D.gmax || 1;
+    const useFrac = blocks && thrAbs() > 0 && D.frac && Math.abs(thrAbs() - D.thr) <= 1e-9 * (gmax || 1);   // the server's per-block fraction matches the slider
+    const thr = blocks && !useFrac ? 0 : thrAbs();             // blocks wait for their fraction from the server instead of guessing from the block mean
+    const lo = blocks ? D.blo : 0, span = Math.max(1e-30, (blocks ? D.bhi : scale) - lo);       // brightness scale of the whole tensor AT THIS FACTOR (factor 1: 0..99.9th pct of |w|)
+    const fmed = D.fmed ?? 0, fspan = Math.max(1e-9, (D.fhi ?? 1) - fmed);
     off.width = D.w; off.height = D.h;
     const octx = off.getContext('2d'), img = octx.createImageData(D.w, D.h), px = img.data;
     let shown = 0;
     for (let i = 0; i < D.vals.length; i++) {
-      const v = D.vals[i], a = Math.abs(v), o = i * 4;
-      if (a < thr) { px[o + 3] = 0; continue; }
+      const v = D.vals[i], m = D.mag[i], o = i * 4;
+      let t;
+      if (thr > 0) {                                      // highlight: a single weight is lit or not; a block's brightness = its share of weights >= thr, typical share dim, outliers bright
+        if (blocks) {
+          const fr = D.frac[i] / 255;
+          if (fr <= 0) { px[o + 3] = 0; continue; }
+          t = .2 + .8 * Math.max(0, Math.min(1, (fr - fmed) / fspan));
+        } else { if (m < thr) { px[o + 3] = 0; continue; } t = 1; }
+      } else t = Math.sqrt(Math.max(0, Math.min(1, (m - lo) / span)));
       shown++;
-      let t = Math.pow(a / D.absmax, 0.5); if (thr > 0) t = Math.max(.78, t);     // with a threshold the survivors are few: draw them bright, not scaled by size
-      const [r, g, b] = v >= 0 ? [90, 215, 255] : [255, 165, 70];
+      const q = m > 0 ? .5 + .5 * v / m : .5;            // hue: 1 = block all positive, 0 = all negative, in between = mixed signs (blur towards neutral)
+      const r = 255 + (90 - 255) * q, g = 165 + (215 - 165) * q, b = 70 + (255 - 70) * q;
       px[o] = 20 + (r - 20) * t; px[o + 1] = 22 + (g - 22) * t; px[o + 2] = 30 + (b - 30) * t; px[o + 3] = 255;
     }
     octx.putImageData(img, 0, 0);
@@ -148,10 +173,11 @@ export function weightView(name, shape, w) {
     stacked().forEach(([r, c, , en]) => mark(r, c, en ? '#5aa9ff' : '#667', 2));
     pending.forEach(p => mark(p.r, p.c, '#ffb347', 2));
     if (sel) mark(sel.r, sel.c, '#fff', 2);
-    const total = D.vals.length;
-    thrV.textContent = thr ? `${+thr.toPrecision(3)} (${shown} of ${total} px)` : `off (max ${+D.absmax.toPrecision(3)})`;
+    const nW = D.n_tot || D.rows * D.cols;
+    thrV.textContent = thrAbs() ? (!blocks || useFrac ? `${+thrAbs().toPrecision(3)} (${(blocks ? D.n_ge : shown).toLocaleString()} of ${nW.toLocaleString()} weights, ${(100 * (blocks ? D.n_ge : shown) / nW).toPrecision(3)}%)` : `${+thrAbs().toPrecision(3)} (updating…)`)
+      : `off (full brightness = ${+(blocks ? D.bhi : scale).toPrecision(3)}${blocks ? ' block mean |w|' : ''}, max |w| ${+gmax.toPrecision(3)})`;
     meta.innerHTML = `${esc(name)} · ${asGrid ? `[${shape.join('×')}] viewed as ${R}×${C} (row-major)` : `${R}×${C}`} ${esc(D.dtype)} · showing rows ${reg.r0}–${reg.r0 + reg.rows - 1}, cols ${reg.c0}–${reg.c0 + reg.cols - 1} · `
-      + (D.fy === 1 && D.fx === 1 ? 'one pixel = one weight' : `one pixel = the largest-|w| of a ${D.fy}×${D.fx} block (scroll to zoom in)`);
+      + (D.fy === 1 && D.fx === 1 ? 'one pixel = one weight' : `one pixel = the average of a ${D.fy}×${D.fx} block (scroll to zoom in)`);
   }
 
   const cell = ev => {                                        // pointer -> weight indices
@@ -181,7 +207,7 @@ export function weightView(name, shape, w) {
     }
     const p = cell(ev);
     if (p.v !== undefined && p.iy >= 0 && p.iy < D.h && p.ix >= 0 && p.ix < D.w)
-      read.textContent = (D.fy === 1 && D.fx === 1) ? `[row ${p.r}, col ${p.c}] = ${p.v}` : `block at [row ${p.r}.., col ${p.c}..] largest |w| = ${p.v}  (zoom in to see single weights)`;
+      read.textContent = (D.fy === 1 && D.fx === 1) ? `[row ${p.r}, col ${p.c}] = ${p.v}` : `block at [row ${p.r}.., col ${p.c}..] mean w = ${p.v}, mean |w| = ${D.mag[p.iy * D.w + p.ix]}  (zoom in to see single weights)`;
   });
   cv.addEventListener('pointerup', ev => {
     const d = drag; drag = null;
@@ -196,7 +222,7 @@ export function weightView(name, shape, w) {
   });
   cv.addEventListener('dblclick', () => { reg = {r0: 0, c0: 0, rows: R, cols: C}; refetch(); });
   box.querySelector('.reset').onclick = () => { reg = {r0: 0, c0: 0, rows: R, cols: C}; box.querySelector('.head') && (box.querySelector('.head').value = ''); refetch(); };
-  thrIn.addEventListener('input', draw);
+  thrIn.addEventListener('input', () => { draw(); if (D && (D.fy > 1 || D.fx > 1)) refetch(); });      // blocks need the server's per-block fraction for the new threshold
   const hs = box.querySelector('.head');
   if (hs) hs.onchange = () => {
     if (hs.value === '') { reg = {r0: 0, c0: 0, rows: R, cols: C}; }
@@ -206,7 +232,7 @@ export function weightView(name, shape, w) {
 
   // ---- change a weight -> pending list -> confirm -> Stack
   // MLP weights: a row of gate/up_proj or a column of down_proj IS one neuron, so offer neuron-level Stack edits too
-  const mlpM = name.match(/\.layers\.(\d+)\.mlp\.(gate|up|down)_proj\.weight$/);
+  const mlpM = isVisName(name) ? null : name.match(/\.layers\.(\d+)\.mlp\.(gate|up|down)_proj\.weight$/);
   function neuronBox() {
     if (!mlpM || !sel) return '';
     const L = mlpM[1], N = mlpM[2] === 'down' ? sel.c : sel.r;
@@ -270,10 +296,10 @@ export function weightView(name, shape, w) {
       const a = h * heads.size, b = a + heads.size;
       return heads.axis === 'rows' ? {rows: `${a}-${b}`, cols: '', text: `head H${h} only (rows ${a}-${b})`} : {rows: '', cols: `${a}-${b}`, text: `head H${h} only (columns ${a}-${b})`};
     };
-    const refreshScope = () => { const t = (+thrIn.value / 100) * (gmax || D?.absmax || 0); scopeEl.textContent = `${scope().text} · |w| ${invEl.checked ? '≥' : '<'} ${+t.toPrecision(3)}`; };
+    const refreshScope = () => { const t = thrAbs(); scopeEl.textContent = `${scope().text} · |w| ${invEl.checked ? '≥' : '<'} ${+t.toPrecision(3)}`; };
     thrIn.addEventListener('input', refreshScope); invEl.addEventListener('change', refreshScope); if (hs) hs.addEventListener('change', refreshScope); refreshScope();
     pb.onclick = async () => {
-      const thr = (+thrIn.value / 100) * (gmax || D?.absmax || 0), sc = scope();
+      const thr = thrAbs(), sc = scope();
       if (!(thr > 0)) return toast('move the slider above 0 first', 'err');
       const ok = await confirmDialog('Confirm weight limit', `Zero every weight in ${name} (${sc.text}) with |w| ${invEl.checked ? '≥' : '<'} ${+thr.toPrecision(3)} and add that to the Stack? The stored weights are not modified; switch it off or remove it from the Stack any time.`, 'Add to stack', false);
       if (!ok) return;

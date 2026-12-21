@@ -59,9 +59,23 @@ export function parseId(id) {
   const [kind, a, ...rest] = String(id).split(':');
   if (kind === 'mod') return {kind, layer: +a, path: rest.join(':')};
   if (kind === 'resid') return {kind, layer: +a};
+  if (kind === 'vis') return {kind, vl: +a, path: rest.join(':')};      // vision-encoder block (VLMs): 'vis:5' or 'vis:5:self_attn.q_proj'; 'vproj' = the projector
   if (['iv', 'art', 'run'].includes(kind)) return {kind, id: +a};
   if (kind === 'tool') return {kind, name: a};
   return {kind};
+}
+
+/** Where a stack edit sits, as a short label: "L5" (language-model layer), "V5" (vision block), "proj" (the projector). Text-only models always get "L<n>". */
+export function stackWhere(iv) {
+  const vs = store.state.structure?.vision, site = String(iv.site || ''), lp = vs?.layers_path;
+  if (site === 'proj_out') return 'proj';
+  if (site.startsWith('vis_')) return `V${[].concat(iv.layer).join(',')}`;
+  const pr = iv.params?.param;
+  if (vs && pr && iv.kind === 'weight_edit') {
+    if (lp && String(pr).startsWith(lp + '.')) return `V${iv.layer}`;
+    if (vs.projector?.name && String(pr).startsWith(vs.projector.name)) return 'proj';
+  }
+  return `L${iv.layer}`;
 }
 
 /** Semantic class for a stack edit kind (one colour meaning everywhere, see tokens.css). */

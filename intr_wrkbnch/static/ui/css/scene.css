@@ -107,3 +107,23 @@ button.sl:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px;
 .sc-resid[hidden] { display: none; }        /* display:flex below beat the hidden attribute, so an empty pill sat over the legend */
 .sc-resid { position: absolute; right: var(--sp-3); bottom: 34px; z-index: 20; display: flex; align-items: center; gap: 8px; padding: 4px 10px; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-l); font-size: var(--fs-s); }
 .sc-resid input { width: 220px; }
+
+/* vision residuals: docked 2D panel (bottom-left, above the legend / hint), one crisp canvas per vision state + one larger vector view */
+.sc-vres[hidden] { display: none; }
+.sc-vres { position: absolute; left: var(--sp-3); bottom: 56px; z-index: 3; min-width: 220px; max-width: calc(100% - 2 * var(--sp-3) - 316px); font-size: var(--fs-s); color: var(--text-2);
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-m); user-select: none; }
+.svr-h { display: flex; align-items: center; gap: var(--sp-2); padding: 3px 8px; min-width: 0; }
+.svr-t { flex: none; border: 0; background: none; padding: 0; color: var(--text); font: 600 var(--fs-s) var(--font); cursor: pointer; }
+.svr-t:hover { color: var(--accent); }
+.svr-c { color: var(--text-3, var(--text-2)); }
+.svr-sub { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--fs-xs) var(--mono); color: var(--text-2); }
+.svr-b { display: flex; align-items: flex-start; gap: var(--sp-2); padding: 4px 8px 6px; border-top: 1px solid var(--border); }
+.sc-vres.col .svr-b { display: none; }
+.svr-row { position: relative; display: flex; gap: 6px; flex: 1; min-width: 0; overflow-x: auto; padding-bottom: 4px; }
+.svr-f { margin: 0; flex: none; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: var(--r-s); }
+.svr-f.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.svr-f canvas, .svr-vec canvas { display: block; image-rendering: pixelated; }
+.svr-f canvas { cursor: crosshair; }
+.svr-f figcaption, .svr-vec figcaption { font: 10px/1.2 var(--mono); color: var(--text-2); white-space: nowrap; }
+.svr-vec { margin: 0; flex: none; display: flex; flex-direction: column; gap: 2px; padding: 0 0 0 var(--sp-2); border-left: 1px solid var(--border); }
+.svr-vec[hidden] { display: none; }

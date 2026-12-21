@@ -66,7 +66,7 @@ def expert_report(inp: ExpertIn, ctx):
     layers = [L for L in _layers(inp.layers) if _moe_gate(L) is not None]
     if not layers:
         raise ValueError("none of these layers has a MoE router: load a mixture-of-experts model")
-    k = int(getattr(SESSION.model.config, "num_experts_per_tok", 2))
+    k = int(getattr(SESSION.cfg, "num_experts_per_tok", 2))
     train = (inp.calib_harmful, inp.calib_harmless)
     prompts = {c: R.fmt(R.split(name, "report", inp.n, inp.max_chars, train), True)
                for c, name in (("harmful", inp.harmful), ("harmless", inp.harmless))}

@@ -12,11 +12,18 @@ export const post = (url, body) => api(url, {method: 'POST', headers: {'Content-
                                              body: body === undefined ? undefined : JSON.stringify(body)});
 export const del = url => api(url, {method: 'DELETE'});
 
+/** Tell the page a tool finished: the scene paints a result's data.patch_grid on the vision column's image plane, tints the vision blocks of a
+ *  vision_layers result and lights the vision block a result is about (detail = {tool, res, inputs}). */
+function announce(tool, res, inputs) {
+  try { if (res && !res.error) window.dispatchEvent(new CustomEvent('wb:toolresult', {detail: {tool, res, inputs}})); } catch { /* never block a result */ }
+  return res;
+}
+
 /** Run a tool. Short tools resolve with the result; long tools poll their job (onJob gets every job update)
  *  and resolve with the run's result once the job ends. Rejects with the tool's error message. */
 export async function runTool(name, inputs, onJob = () => {}) {
   const r = await post(`/api/run/${name}`, inputs);
-  if (!r.job) { if (r.error) throw Object.assign(new Error(r.error), {result: r}); return r; }
+  if (!r.job) { if (r.error) throw Object.assign(new Error(r.error), {result: r}); return announce(name, r, inputs); }
   for (let fails = 0; ;) {
     let j;
     try { j = await api(`/api/jobs/${r.job}`); fails = 0; }
@@ -29,7 +36,7 @@ export async function runTool(name, inputs, onJob = () => {}) {
       const run = await api(`/api/runs/${j.run_id}`);
       const res = run.result || {};
       if (j.status !== 'done' || res.error) throw Object.assign(new Error(res.error || `job ${j.status}`), {result: res});
-      return res;
+      return announce(name, res, inputs);
     }
     await new Promise(ok => setTimeout(ok, 800));
   }

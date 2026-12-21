@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Read the docs first
+    url: https://github.com/Death-Raider/Interpretability-Workbench#readme
+    about: The README covers install, configuration (WB_MODEL, WB_DEVICE, WB_PORT ...), supported models and known limitations.

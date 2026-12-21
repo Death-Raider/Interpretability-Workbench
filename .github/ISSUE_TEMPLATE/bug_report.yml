@@ -1,0 +1,55 @@
+name: Bug report
+description: Something does not work, or gives a wrong or surprising result
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. The more exactly you say what you did, the faster it can be reproduced. For a model that will not load, use the "Model support" form instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you got. Say which front end (`/ui`, `/`, `/classic`) or whether it was the Python API.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The tool and its inputs, the Stack contents, or a short Python snippet (`iwb.run(...)`).
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: Error text
+      description: The message shown in the app, or the traceback from the terminal (or `server.err.log`).
+      render: text
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: The Hugging Face model id you had loaded.
+      placeholder: Qwen/Qwen3-0.6B
+  - type: input
+    id: version
+    attributes:
+      label: Workbench version
+      description: "`pip show interpretability-workbench`, or the commit if you run a clone."
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Python, torch and transformers versions
+      placeholder: Python 3.11, torch 2.6.0, transformers 5.0.0
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and OS
+      placeholder: CUDA, 4 GB GPU, Windows 11 (or CPU, Ubuntu 22.04)

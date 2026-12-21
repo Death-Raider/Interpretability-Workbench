@@ -152,3 +152,20 @@ table.mm tr.sel th { color: var(--text); font-weight: 700; }
 .ov-cv { cursor: crosshair; }
 .insp-sec[hidden] { display: none; }
 .ov .wv-stage { overflow-x: auto; max-width: 100%; }
+
+/* vision dictionaries: text-only fields of a feature form fold away */
+.tf-row.tf-novis { display: none !important; }
+
+/* "show" box in tables that name a picture + patch, and its popup (patchview.js) */
+.rx-showh, .rx-showc { width: 1%; white-space: nowrap; text-align: center; }
+.rx-show { font-size: var(--fs-xs); line-height: 14px; padding: 0 5px; color: var(--accent); background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-s, 3px); cursor: pointer; }
+.rx-show:hover { background: var(--accent-soft); border-color: var(--accent); }
+.pv-pop { position: fixed; z-index: 9100; width: 320px; max-width: calc(100vw - 16px); background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-m); box-shadow: var(--shadow); padding: var(--sp-2); font-size: var(--fs-xs); }
+.pv-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); cursor: move; margin-bottom: var(--sp-1); color: var(--text-2); }
+.pv-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pv-x { background: none; border: 0; color: var(--text-2); font-size: 16px; line-height: 1; padding: 0 4px; cursor: pointer; }
+.pv-img { position: relative; width: 100%; line-height: 0; background: var(--bg); border-radius: var(--r-s, 3px); overflow: hidden; }
+.pv-img img { width: 100%; display: block; user-select: none; }
+.pv-grid { position: absolute; inset: 0; pointer-events: none; background-image: linear-gradient(to right, rgba(255,255,255,.14) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,.14) 1px, transparent 1px); }
+.pv-box { position: absolute; box-sizing: border-box; border: 2px solid #00e5ff; box-shadow: 0 0 0 1px rgba(0,0,0,.6), inset 0 0 0 1px rgba(0,0,0,.4); pointer-events: none; }
+.pv-cap { margin-top: var(--sp-1); color: var(--text-2); line-height: 1.4; }

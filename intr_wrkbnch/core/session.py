@@ -13,7 +13,7 @@ import threading
 from dataclasses import dataclass, field
 
 import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")  # Xet stalls on this network
 
@@ -34,12 +34,14 @@ _ARCH_PATHS = [
     ("transformer.h", "transformer.ln_f", "transformer.wte"),        # gpt2
     ("gpt_neox.layers", "gpt_neox.final_layer_norm", "gpt_neox.embed_in"),  # pythia
     ("model.decoder.layers", "model.decoder.final_layer_norm", "model.decoder.embed_tokens"),  # opt
+    ("model.language_model.layers", "model.language_model.norm", "model.language_model.embed_tokens"),  # llava/gemma4 VLMs
 ]
 
 
 SUPPORTED_HINT = ("Supported: text causal LMs (Llama, Qwen, Mistral, Gemma, SmolLM, GPT-2, Pythia, OPT and "
-                  "similar) whose decoder layers are a list at a known path (see README). Not supported: diffusion, "
-                  "image/audio models, plain MLPs, encoder-only models and models that need trust_remote_code.")
+                  "similar) whose decoder layers are a list at a known path (see README), and LLaVA-style "
+                  "vision-language models (early support, see ROADMAP.md). Not supported: diffusion, audio models, "
+                  "plain MLPs, encoder-only models and models that need trust_remote_code.")
 
 
 def _get(obj, path):
@@ -57,6 +59,11 @@ class ModelSession:
     dtype: torch.dtype = torch.bfloat16
     lock: threading.RLock = field(default_factory=threading.RLock)
     _paths: tuple | None = None
+    _pixels: object | None = None
+    processor: object | None = None     # vision-language models: the AutoProcessor (tok is its tokenizer)
+    image: object | None = None         # the active PIL image; each <image> in a prompt becomes its tokens
+    image_name: str | None = None
+    image_version: int = 0              # bumped by every set_image (incl. clearing): clients key image caches on it
 
     # ---------- loading ----------
     def load(self, source: str, device: str | None = None, dtype: str = "bfloat16"):
@@ -66,18 +73,32 @@ class ModelSession:
         with self.lock:
             # Build the new model first and swap only on success, so a failed load keeps the current one.
             try:
-                tok = AutoTokenizer.from_pretrained(ref, clean_up_tokenization_spaces=False)
+                vlm = getattr(AutoConfig.from_pretrained(ref), "vision_config", None) is not None
+            except Exception:
+                vlm = False
+            processor = None
+            try:
+                if vlm:
+                    from transformers import AutoProcessor
+                    processor = AutoProcessor.from_pretrained(ref)
+                    tok = processor.tokenizer
+                else:
+                    tok = AutoTokenizer.from_pretrained(ref, clean_up_tokenization_spaces=False)
             except Exception as e:
+                tv = " Qwen-VL / InternVL / Gemma-3+ processors need `pip install torchvision` (video processor)." \
+                    if vlm and "torchvision" in f"{e} {type(e).__name__}".lower() else ""
                 raise ValueError(
-                    f"Could not load a text tokenizer for {ref!r} ({type(e).__name__}). "
+                    f"Could not load a text tokenizer for {ref!r} ({type(e).__name__}).{tv} "
                     f"This workbench needs a causal language model with a tokenizer. {SUPPORTED_HINT}") from e
             if tok.pad_token is None:
                 tok.pad_token = tok.eos_token
             dt = getattr(torch, dtype)
             try:
                 # eager attention so attention weights can be returned
-                model = AutoModelForCausalLM.from_pretrained(
-                    ref, dtype=dt, attn_implementation="eager").to(device).eval()
+                cls = AutoModelForCausalLM
+                if vlm:
+                    from transformers import AutoModelForImageTextToText as cls
+                model = cls.from_pretrained(ref, dtype=dt, attn_implementation="eager").to(device).eval()
             except Exception as e:
                 raise ValueError(
                     f"{ref!r} could not be loaded as a causal language model ({type(e).__name__}: {str(e)[:200]}). "
@@ -97,6 +118,12 @@ class ModelSession:
                     f"({', '.join(p[0] for p in _ARCH_PATHS)}); its top-level modules are: {found}. {SUPPORTED_HINT}")
             self.unload()
             self.tok, self.dtype, self.model, self._paths = tok, dt, model, paths
+            self.processor = processor
+            self.image = self.image_name = None
+            self.image_version += 1
+            self._pixels = None
+            if processor is not None:
+                model.register_forward_pre_hook(self._supply_pixels, with_kwargs=True)
             self.device, self.source = device, shown
             from .conditions import invalidate_original_copy
             invalidate_original_copy()
@@ -119,21 +146,46 @@ class ModelSession:
         def mk(i):
             def pre(mod, args):
                 act["layer"], act["t"] = i, time.time()
+                if "phase" in act:
+                    act["phase"], act["proj"], act["vis"] = "lm", False, None
                 if i == 0:
                     act["forwards"] += 1
             return pre
         for i, L in enumerate(self.layers):
             L.register_forward_pre_hook(mk(i))
+        for k in ("vis", "proj", "phase", "vforwards"):      # keys of an earlier vision-language model must not leak into a text model
+            act.pop(k, None)
+        if self.is_vlm:                                      # image pass: vision blocks in order, then the projector, then the decoder layers
+            try:
+                def mkv(k):
+                    def pre(mod, args):
+                        act.update(layer=None, vis=k, proj=False, phase="vis", t=time.time())
+                        if k == 0:
+                            act["vforwards"] = act.get("vforwards", 0) + 1
+                    return pre
+
+                def prep(mod, args):
+                    act.update(layer=None, vis=None, proj=True, phase="proj", t=time.time())
+                for k, L in enumerate(self.vision_layers):
+                    L.register_forward_pre_hook(mkv(k))
+                self.projector.register_forward_pre_hook(prep)
+                act.update(vis=None, proj=False, phase="lm", vforwards=0)
+            except Exception as e:                           # the image-pass glow is cosmetic: never fail a model load for it
+                print(f"vision activity hooks skipped: {type(e).__name__}: {e}")
 
     def activity(self) -> dict:
         import time
         a = ModelSession.ACT
-        return {"layer": a["layer"], "age": round(time.time() - a["t"], 3) if a["t"] else None,
-                "forwards": a["forwards"], "n_layers": self.n_layers if self.model is not None else 0}
+        out = {"layer": a["layer"], "age": round(time.time() - a["t"], 3) if a["t"] else None,
+               "forwards": a["forwards"], "n_layers": self.n_layers if self.model is not None else 0}
+        if "phase" in a:                     # vision-language models only: where the image pass is (vision block / projector / decoder)
+            out.update(vis=a.get("vis"), proj=bool(a.get("proj")), phase=a["phase"], vforwards=a.get("vforwards", 0))
+        return out
 
     def unload(self):
         self.model = None
         self.tok = None
+        self.processor = None
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
@@ -164,13 +216,23 @@ class ModelSession:
         return len(self.layers)
 
     @property
+    def cfg(self):
+        """The language model's config: the text config of a vision-language model, else the model config."""
+        c = self.model.config
+        return getattr(c, "text_config", None) or c
+
+    @property
+    def is_vlm(self) -> bool:
+        return self.processor is not None
+
+    @property
     def d_model(self) -> int:
-        return self.model.config.hidden_size
+        return self.cfg.hidden_size
 
     def info(self) -> dict:
         if self.model is None:
             return {"loaded": False}
-        c = self.model.config
+        c = self.cfg
         return {
             "loaded": True,
             "source": self.source,
@@ -183,28 +245,219 @@ class ModelSession:
             "n_kv_heads": getattr(c, "num_key_value_heads", None),
             "vocab": getattr(c, "vocab_size", None),
             "params_M": round(sum(p.numel() for p in self.model.parameters()) / 1e6, 1),
+            **({"vlm": True, "image_token": self.image_token, "image": self.image_name, "image_version": self.image_version, "vision": self.vision_info()}
+               if self.is_vlm else {}),
         }
 
     # ---------- helpers ----------
     def encode(self, texts: str | list[str], max_length: int | None = None):
         single = isinstance(texts, str)
-        enc = self.tok([texts] if single else texts, return_tensors="pt", padding=True,
+        texts = [texts] if single else list(texts)
+        if self.is_vlm and any(self.image_token in t for t in texts):
+            if self.image is None:
+                raise ValueError(f"The prompt contains {self.image_token} but no image is set: run 'set_image' first.")
+            imgs = [[self.image] * t.count(self.image_token) for t in texts]
+            enc = self.processor(text=texts, images=[i for i in imgs if i] or None, return_tensors="pt",
+                                 padding=True)
+            if "pixel_values" in enc:
+                enc["pixel_values"] = enc["pixel_values"].to(self.dtype)
+            return enc.to(self.device)
+        enc = self.tok(texts, return_tensors="pt", padding=True,
                        truncation=max_length is not None, max_length=max_length)
         return enc.to(self.device)
 
     def tokens(self, text: str) -> list[str]:
-        ids = self.tok(text)["input_ids"]
-        return [self.tok.decode([i]) for i in ids]
+        return self.token_labels(self.encode(text)["input_ids"][0].tolist())
+
+    # ---------- vision-language models ----------
+    @property
+    def image_token(self) -> str | None:
+        return getattr(self.processor, "image_token", None) if self.processor is not None else None
+
+    @property
+    def image_token_id(self) -> int | None:
+        c = self.model.config if self.model is not None else None
+        tid = getattr(c, "image_token_id", None) or getattr(c, "image_token_index", None)
+        return tid if tid is not None else getattr(self.processor, "image_token_id", None)
+
+    def image_grid(self) -> tuple[int, int] | None:
+        """(rows, cols) of image patches the language model sees, when it is a plain grid."""
+        if self.image is None or self.processor is None:
+            return None
+        enc = self._image_enc()
+        thw = enc[0].get("image_grid_thw") if enc else None
+        if thw is not None and len(thw):           # Qwen-VL: dynamic grid; the merger folds merge_size x merge_size patches
+            ms = getattr(self.vision_cfg, "spatial_merge_size", None) or getattr(self.processor.image_processor, "merge_size", 1)
+            return (int(thw[0][1]) // ms, int(thw[0][2]) // ms)
+        ps = getattr(self.processor, "patch_size", None)
+        size = getattr(getattr(self.processor, "image_processor", None), "crop_size", None) or \
+            getattr(getattr(self.processor, "image_processor", None), "size", None)
+        if not ps or not size:                      # InternVL / Gemma: a square block of soft tokens per image (tile)
+            n = getattr(self.processor, "image_seq_length", None) or (enc[1] if enc else None)
+            r = int(n ** 0.5) if n else 0
+            return (r, r) if r and r * r == n else None
+        h = size.get("height") or size.get("shortest_edge") if isinstance(size, dict) else getattr(size, "height", None)
+        w = size.get("width") or size.get("shortest_edge") if isinstance(size, dict) else getattr(size, "width", None)
+        return (h // ps, w // ps) if h and w else None
+
+    def _image_enc(self):
+        """(extra processor outputs for the active image: pixel_values, image_grid_thw, ...; image tokens per image)."""
+        if self._pixels is None and self.image is not None and self.processor is not None:
+            try:
+                enc = self.processor(text=[self.image_token], images=[self.image], return_tensors="pt")
+                tid = self.image_token_id
+                extra = {k: v for k, v in enc.items() if torch.is_tensor(v) and k not in
+                         ("input_ids", "attention_mask", "token_type_ids", "mm_token_type_ids")}
+                self._pixels = (extra, int((enc["input_ids"] == tid).sum()), [k for k in ("token_type_ids", "mm_token_type_ids") if k in enc])
+            except Exception:
+                return None
+        return self._pixels
+
+    def _supply_pixels(self, mod, args, kwargs):
+        """Pre-hook on a VLM: a forward pass given image tokens but no pixel_values (tools that build input_ids
+        themselves) gets the active image's pixels, once per image in the batch."""
+        ids = kwargs.get("input_ids", args[0] if args else None)
+        if ids is None or not torch.is_tensor(ids) or any(
+                kwargs.get(k) is not None for k in ("pixel_values", "inputs_embeds", "mm_encoder_outputs", "image_features")):
+            return None
+        tid = self.image_token_id
+        n_tok = int((ids == tid).sum()) if tid is not None else 0
+        if not n_tok:
+            return None
+        if self.image is None:
+            raise ValueError(f"The input has image tokens but no image is set: run 'set_image' first.")
+        enc = self._image_enc()
+        if enc is None:
+            return None
+        extra, per, type_keys = enc
+        if not per or n_tok % per:
+            return None                     # a partial image (e.g. a cached generation step): leave it to the model
+        for k, v in extra.items():          # pixel_values, plus image_grid_thw (Qwen-VL) / image_position_ids (Gemma 4) ...
+            v = v.to(self.device, self.dtype) if v.is_floating_point() else v.to(self.device)
+            kwargs[k] = v.repeat(n_tok // per, *([1] * (v.dim() - 1)))
+        for k in type_keys:                 # Gemma 3 token_type_ids / Qwen3-VL mm_token_type_ids: 1 on image tokens, else 0
+            if kwargs.get(k) is None:
+                kwargs[k] = (ids == tid).to(ids.dtype)
+        return args, kwargs
+
+    def real_name(self, name: str) -> str:
+        """'model.layers.N...' (how the 3D views name layer weights) -> the loaded model's real path, e.g. LLaVA's
+        'model.language_model.layers.N...' or GPT-2's 'transformer.h.N...'. Other names are returned unchanged."""
+        if self._paths and name.startswith("model.layers.") and self._paths[0] != "model.layers":
+            return self._paths[0] + name[len("model.layers"):]
+        return name
+
+    def ids(self, text: str, add_special_tokens: bool = True) -> list[int]:
+        """Token ids of one text, with each <image> expanded to the active image's tokens (VLMs)."""
+        if self.is_vlm and self.image_token and self.image_token in text:
+            return self.encode(text)["input_ids"][0].tolist()
+        return self.tok(text, add_special_tokens=add_special_tokens)["input_ids"]
+
+    def set_image(self, img, name: str | None = None):
+        """img: a PIL image, a file path or raw bytes; None clears it."""
+        self._pixels = None
+        self.image_version += 1
+        if img is None:
+            self.image = self.image_name = None
+            return
+        from PIL import Image
+        import io
+        if isinstance(img, (bytes, bytearray)):
+            img = Image.open(io.BytesIO(img))
+        elif not hasattr(img, "convert"):
+            name = name or os.path.basename(str(img))
+            img = Image.open(img)
+        self.image, self.image_name = img.convert("RGB"), name or "image"
+
+    def token_labels(self, ids: list[int]) -> list[str]:
+        """Token strings; image tokens become <img r,c> (patch row, col) or <img i>."""
+        tid = self.image_token_id if self.is_vlm else None
+        if tid is None or tid not in ids:
+            return [self.tok.decode([i]) for i in ids]
+        grid = self.image_grid()
+        out, k = [], 0
+        n_img = ids.count(tid)
+        for i in ids:
+            if i == tid:
+                g = grid if grid and n_img % (grid[0] * grid[1]) == 0 else None
+                if g:
+                    j = k % (g[0] * g[1])
+                    out.append(f"<img {j // g[1]},{j % g[1]}>")
+                else:
+                    out.append(f"<img {k}>")
+                k += 1
+            else:
+                out.append(self.tok.decode([i]))
+        return out
 
     def logits_from_resid(self, h: torch.Tensor) -> torch.Tensor:
         """Logit lens: final norm + unembedding applied to a residual vector."""
         out = self.unembed(self.final_norm(h))
-        sc = getattr(self.model.config, "logits_scaling", None)      # Granite divides its logits by a constant
-        return out / sc if sc else out
+        sc = getattr(self.cfg, "logits_scaling", None)      # Granite divides its logits by a constant
+        out = out / sc if sc else out
+        cap = getattr(self.cfg, "final_logit_softcapping", None)    # Gemma 2/3/4: logits = cap * tanh(logits / cap)
+        return cap * torch.tanh(out / cap) if cap else out
+
+    # ---------- vision encoder + projector (vision-language models) ----------
+    VIS_SITES = ("vis_resid_pre", "vis_resid_post", "vis_attn_out", "vis_mlp_in", "vis_mlp_out", "vis_mlp_neurons")
+    PROJ_SITES = ("proj_out",)
+
+    @property
+    def vision_tower(self):
+        inner = getattr(self.model, "model", self.model)
+        return next((getattr(o, n) for o in (inner, self.model) for n in ("vision_tower", "vision_model", "visual")
+                     if hasattr(o, n)), None)
+
+    @property
+    def vision_layers(self):
+        """The vision encoder's block list (the first ModuleList in the tower: CLIP/SigLIP encoder.layers, ...)."""
+        vt = self.vision_tower
+        if vt is None:
+            raise ValueError("this model has no vision encoder")
+        for _, m in vt.named_modules():
+            if isinstance(m, torch.nn.ModuleList) and len(m) > 1:
+                return m
+        raise ValueError(f"no block list found in the vision encoder ({type(vt).__name__})")
+
+    @property
+    def projector(self):
+        inner = getattr(self.model, "model", self.model)
+        m = next((getattr(inner, n) for n in ("multi_modal_projector", "mm_projector", "connector", "merger", "embed_vision")
+                  if hasattr(inner, n)), None) or getattr(self.vision_tower, "merger", None)   # Qwen-VL: merger is in the tower
+        if m is None:
+            raise ValueError("this model has no vision-to-language projector")
+        return m
+
+    @property
+    def vision_cfg(self):
+        return getattr(self.model.config, "vision_config", None)
+
+    def vision_info(self) -> dict | None:
+        """Vision encoder summary for info() / the UI; None for text models."""
+        if not self.is_vlm:
+            return None
+        try:
+            c, vl = self.vision_cfg, self.vision_layers
+            fl = getattr(self.model.config, "vision_feature_layer", -1)
+            used = [(f if f >= 0 else len(vl) + 1 + f) for f in (fl if isinstance(fl, (list, tuple)) else [fl])]
+            return {"n_layers": len(vl), "d": getattr(c, "embed_dim", None) or getattr(c, "hidden_size", None), "type": type(self.vision_tower).__name__,
+                    "patch_size": getattr(c, "patch_size", None), "image_size": getattr(c, "image_size", None),
+                    "feature_layers": used,    # hidden_states index read by the projector (0 = embeddings, k = after block k-1)
+                    "select": getattr(self.model.config, "vision_feature_select_strategy", None),
+                    "projector": type(self.projector).__name__, "grid": self.image_grid()}
+        except ValueError as e:
+            return {"error": str(e)}
 
     def module_for(self, layer: int, site: str) -> torch.nn.Module:
-        """resid_post/resid_pre -> decoder layer; attn_out -> attention block; mlp_out -> MLP block."""
-        L = self.layers[layer]
+        """resid_post/resid_pre -> decoder layer; attn_out -> attention block; mlp_out -> MLP block.
+        vis_* -> the same sites on vision-encoder block `layer`; proj_out -> the projector (layer is ignored)."""
+        if site in self.PROJ_SITES:
+            return self.projector
+        if site in self.VIS_SITES:
+            L = self.vision_layers[layer]
+            site = site[4:]
+        else:
+            L = self.layers[layer]
 
         def first(obj, names):
             return next((getattr(obj, n) for n in names if hasattr(obj, n)), None)
@@ -217,23 +470,32 @@ class ModelSession:
         elif site in ("mlp_out", "mlp_in"):     # mlp_in = the MLP's input (after the pre-MLP norm), a pre-hook
             found = first(L, ("mlp", "feed_forward", "block_sparse_moe", "moe"))
         elif site == "attn_heads":     # input of the attention output projection: (.., n_heads*head_dim)
-            found = first(self.module_for(layer, "attn_out"), ("o_proj", "c_proj", "dense", "out_proj"))
+            att = first(L, ("self_attn", "attn", "attention"))
+            found = att is not None and first(att, ("o_proj", "c_proj", "dense", "out_proj"))
         elif site == "mlp_neurons":    # input of the MLP down projection: (.., d_mlp)
-            found = first(self.module_for(layer, "mlp_out"), ("down_proj", "c_proj", "dense_4h_to_h", "fc2", "w2"))
-        if found is None:
+            mlp = first(L, ("mlp", "feed_forward", "block_sparse_moe", "moe"))
+            found = mlp is not None and first(mlp, ("down_proj", "c_proj", "dense_4h_to_h", "fc2", "w2"))
+        if not found:
             raise ValueError(f"Unknown site {site!r} for {type(L).__name__}")
         return found
 
     @property
     def n_heads(self) -> int:
-        return self.model.config.num_attention_heads
+        return self.cfg.num_attention_heads
 
     @property
     def head_dim(self) -> int:
-        c = self.model.config
-        return getattr(c, "head_dim", None) or c.hidden_size // c.num_attention_heads
+        c = self.cfg
+        try:
+            hd = getattr(c, "head_dim", None)
+        except Exception:                               # Gemma 4: head_dim varies per layer, so the global read raises
+            hd = c.__dict__.get("head_dim")
+        return hd or c.hidden_size // c.num_attention_heads
 
     def site_dim(self, site: str) -> int:
+        if site in self.VIS_SITES:
+            return self.module_for(0, site).in_features if site == "vis_mlp_neurons" else \
+                (getattr(self.vision_cfg, "embed_dim", None) or self.vision_cfg.hidden_size)   # Qwen2-VL: hidden_size = LM dim
         if site == "attn_heads":
             return self.n_heads * self.head_dim
         if site == "mlp_neurons":

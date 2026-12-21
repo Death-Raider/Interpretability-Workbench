@@ -12,6 +12,8 @@ license = { file = "LICENSE" }
 # same as requirements.txt; for a CUDA build of torch, install it from pytorch.org first
 dependencies = [
     "torch>=2.6",
+    "torchvision>=0.21",        # image processors of Qwen-VL, InternVL, Gemma
+    "pillow>=10",
     "transformers>=5.0,<6",
     "safetensors>=0.5",
     "huggingface_hub>=1.0",

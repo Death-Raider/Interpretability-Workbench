@@ -120,6 +120,7 @@ class HookManager:
         self._prompt_len = 0
         self._offset = 0      # absolute index of the first token in the current forward call
         self._sink = None     # (B,) absolute index of each row's first real token (left padding); None = 0
+        self._img = None      # (T0,) bool: which tokens of the prompt (first forward call) are image tokens; for positions "image"/"text"
 
     # ---------- stack management ----------
     def add(self, iv: Intervention) -> Intervention:
@@ -145,8 +146,23 @@ class HookManager:
         return [i.describe() for i in (self.stack if self.hidden_stack is None else self.hidden_stack)]
 
     # ---------- position mask ----------
-    def _positions(self, spec, T: int, device) -> torch.Tensor:
+    def _role_mask(self, spec: str, absolute: torch.Tensor, site: str) -> torch.Tensor:
+        """positions "image" / "text": image-token positions of the prompt, or everything else (generated tokens are text)."""
+        if site in self.s.PROJ_SITES or site in self.s.VIS_SITES:      # these sites hold only image patches
+            return torch.full(absolute.shape, spec == "image", dtype=torch.bool, device=absolute.device)
+        if self._img is None:
+            raise ValueError(f"positions {spec!r} needs a prompt with image tokens (a vision-language model with an image set)")
+        if spec == "image" and not bool(self._img.any()):
+            raise ValueError("positions 'image' needs a prompt with image tokens: this prompt has none")
+        img = torch.zeros(absolute.shape, dtype=torch.bool, device=absolute.device)
+        inside = absolute < self._img.shape[0]
+        img[inside] = self._img.to(absolute.device)[absolute[inside]]
+        return img if spec == "image" else ~img
+
+    def _positions(self, spec, T: int, device, site: str = "resid_post") -> torch.Tensor:
         absolute = torch.arange(self._offset, self._offset + T, device=device)
+        if spec in ("image", "text"):
+            return self._role_mask(spec, absolute, site)
         if spec == "all":
             return torch.ones(T, dtype=torch.bool, device=device)
         if spec == "last":
@@ -163,8 +179,10 @@ class HookManager:
     # ---------- the edit itself ----------
     def _apply(self, iv: Intervention, h: torch.Tensor) -> torch.Tensor:
         """h: (B, T, d). Returns edited copy."""
+        if h.dim() == 2:                                  # Qwen-VL's vision blocks are unbatched: (patches, d)
+            return self._apply(iv, h[None])[0]
         B, T, d = h.shape
-        mask = self._positions(iv.positions, T, h.device)
+        mask = self._positions(iv.positions, T, h.device, iv.site)
         if not mask.any():
             return h
         h_in, h = h, h.clone()
@@ -270,8 +288,8 @@ class HookManager:
         h[:, mask] = y.to(h.dtype)
         return self._restore_sink(iv, h, h_in)
 
-    def _register_mlp_io(self, layer: int, fn) -> torch.utils.hooks.RemovableHandle:
-        mod = self.s.module_for(layer, "mlp_out")
+    def _register_mlp_io(self, layer: int, fn, site: str = "mlp_out") -> torch.utils.hooks.RemovableHandle:
+        mod = self.s.module_for(layer, site)
 
         def hook(module, args, kwargs, out):
             x_in = args[0] if args else kwargs.get("hidden_states", kwargs.get("x"))
@@ -283,6 +301,8 @@ class HookManager:
         li, si, lo, so = tc_sites(iv.params["tc"])
         if (li, si, lo, so) == (li, "mlp_in", li, "mlp_out"):          # same MLP block: one hook sees both
             return [self._register_mlp_io(iv.layer, lambda xi, h: self._apply_tc(iv, xi, h))]
+        if (li, si, lo, so) == (li, "vis_mlp_in", li, "vis_mlp_out"):  # a vision block's MLP (vision-encoder transcoder)
+            return [self._register_mlp_io(iv.layer, lambda xi, h: self._apply_tc(iv, xi, h), "vis_mlp_out")]
         if iv.kind == "tc_tap":                                          # read-only: the input point is enough
             return [self._register(li, si, lambda h: self._apply_tc(iv, h, h))]
         cell: dict = {}
@@ -358,9 +378,11 @@ class HookManager:
 
     def _register(self, layer: int, site: str, fn) -> torch.utils.hooks.RemovableHandle:
         mod = self.s.module_for(layer, site)
-        if site in ("resid_pre", "attn_heads", "mlp_neurons", "mlp_in"):
+        if site in ("resid_pre", "attn_heads", "mlp_neurons", "mlp_in", "vis_resid_pre", "vis_mlp_in", "vis_mlp_neurons"):
             return mod.register_forward_pre_hook(self._pre_hook(fn), with_kwargs=True)
-        return mod.register_forward_hook(self._post_hook(fn))
+        # prepend: transformers' own hidden-state recorders (vision towers feed hidden_states[k] to the projector) are forward
+        # hooks too; ours must run first or an edit would not reach what they record.
+        return mod.register_forward_hook(self._post_hook(fn), prepend=True)
 
     @torch.no_grad()
     def _weight_inplace(self, iv: Intervention):
@@ -481,6 +503,10 @@ class HookManager:
                 ids = ids if ids is not None else (args[0] if args else kwargs.get("inputs_embeds"))
                 if ids is not None:
                     self._prompt_len = ids.shape[1]
+            if self._offset == 0:                  # first call of a run: remember which tokens are image tokens
+                ids = kwargs.get("input_ids")
+                tid = self.s.image_token_id if self.s.is_vlm else None
+                self._img = (ids[0] == tid).cpu() if (tid is not None and torch.is_tensor(ids) and ids.dim() == 2) else None
             return None
         return hook
 
@@ -502,6 +528,7 @@ class HookManager:
         self._auto_len = prompt_len is None
         self._offset = 0
         self._sink = sink
+        self._img = None
         captured: dict = {}
         undo = []
         try:
@@ -529,6 +556,7 @@ class HookManager:
                 captured[(layer, site)] = []
 
                 def grab(h, key=(layer, site)):
+                    h = h[None] if h.dim() == 2 else h        # unbatched Qwen-VL vision blocks
                     captured[key].append((h[:, -1:] if capture_last_only else h).detach().float().cpu())
                     return None
                 handles.append(self._register(layer, site, grab))

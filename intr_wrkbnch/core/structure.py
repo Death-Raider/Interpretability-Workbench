@@ -40,7 +40,7 @@ def moe_info(mod: torch.nn.Module, cfg=None) -> dict | None:
     if w is None or w.dim() != 2:
         return None
     E = w.shape[0]
-    cfg = cfg or SESSION.model.config
+    cfg = cfg or SESSION.cfg
     top_k = next((getattr(cfg, k) for k in ("num_experts_per_tok", "top_k", "moe_top_k") if getattr(cfg, k, None)), None)
     if isinstance(exp, torch.nn.ModuleList):
         fused, eparams = False, {k: list(p.shape) for k, p in exp[0].named_parameters()}
@@ -102,6 +102,30 @@ def _tree(layer: torch.nn.Module, order: list[str]) -> list[dict]:
     return out
 
 
+def _vision() -> dict | None:
+    """Vision-language models: the vision encoder's blocks and the projector, by their real parameter paths (for the 3D scene).
+    Blocks of one encoder are identical, so block 0's module tree stands for all of them. None for text-only models."""
+    if not SESSION.is_vlm:
+        return None
+    try:
+        vl, proj, vt = SESSION.vision_layers, SESSION.projector, SESSION.vision_tower
+        names = {id(m): n for n, m in SESSION.model.named_modules()}
+        lp, pp = names.get(id(vl)), names.get(id(proj))
+        if lp is None or pp is None:
+            return None
+        vinfo = SESSION.vision_info() or {}
+        pnode = _node(pp, proj)
+        pnode["children"] = [_node(n, c) for n, c in proj.named_children()]
+        emb = getattr(vt, "embeddings", None)
+        return {"n_layers": len(vl), "d": vinfo.get("d"), "type": type(vt).__name__, "layers_path": lp,
+                "feature_layers": vinfo.get("feature_layers"), "n_heads": getattr(SESSION.vision_cfg, "num_attention_heads", None) or getattr(SESSION.vision_cfg, "num_heads", None), "grid": vinfo.get("grid"), "image_version": SESSION.image_version, "image": SESSION.image_name,
+                "modules": _tree(vl[0], [n for n, _ in vl[0].named_children()]),
+                "embed": _node(names.get(id(emb), "embeddings"), emb) if emb is not None else None,
+                "projector": pnode}
+    except ValueError:
+        return None
+
+
 def structure() -> dict:
     SESSION.require()
     key = (SESSION.source, id(SESSION.model))
@@ -136,6 +160,9 @@ def _trace() -> dict:
                      "attn_out": "what attention adds", "mlp_out": "what the MLP adds", "mlp_in": "MLP's normalised input",
                      "attn_heads": "input of the attention output projection", "mlp_neurons": "MLP hidden neurons"},
            "head_dim": SESSION.head_dim, "layers": per_layer}
+    vis = _vision()
+    if vis:                                  # only for vision-language models: text models get exactly the structure they always had
+        out["vision"] = vis
     _CACHE.clear()
     _CACHE[key] = out
     return out

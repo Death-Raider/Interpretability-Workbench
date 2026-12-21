@@ -47,7 +47,7 @@ def forward(text: str, use_stack: bool = True, extra=None, capture=None, chat: b
     n = enc["input_ids"].shape[1]
     with STACK.run(use_stack=use_stack, extra=extra, capture=capture, prompt_len=n) as cap:
         logits = SESSION.model(**enc).logits[0].float().cpu()
-    toks = [SESSION.tok.decode([i]) for i in enc["input_ids"][0].tolist()]
+    toks = SESSION.token_labels(enc["input_ids"][0].tolist())
     return logits, {k: v[0][0] for k, v in cap.items()}, toks   # captures: (T, d)
 
 
@@ -55,7 +55,7 @@ def forward(text: str, use_stack: bool = True, extra=None, capture=None, chat: b
 def target_logprob(prompt: str, target: str, use_stack: bool = True, extra=None) -> dict:
     """log P(target | prompt): first-token prob and full-sequence prob (sum of token logprobs)."""
     tok = SESSION.tok
-    p_ids = tok(prompt)["input_ids"]
+    p_ids = SESSION.ids(prompt)
     t_ids = tok(target, add_special_tokens=False)["input_ids"]
     ids = torch.tensor([p_ids + t_ids], device=SESSION.device)
     with STACK.run(use_stack=use_stack, extra=extra, prompt_len=len(p_ids)):
@@ -73,7 +73,7 @@ def _left_batch(texts: list[str]):
     old = tok.padding_side
     tok.padding_side = "left"
     try:
-        return tok(texts, return_tensors="pt", padding=True).to(SESSION.device)
+        return SESSION.encode(list(texts))            # expands <image> on vision-language models
     finally:
         tok.padding_side = old
 
@@ -84,6 +84,8 @@ def batchable(ivs) -> bool:
         if i.kind == "patch":
             return False
         if isinstance(i.positions, (list, tuple)) and any(p >= 0 for p in i.positions):
+            return False
+        if i.positions in ("image", "text"):          # resolved from row 0's tokens; padding would shift the other rows
             return False
     return True
 
