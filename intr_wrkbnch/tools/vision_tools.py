@@ -467,7 +467,17 @@ def occlusion_scan(inp: OcclusionIn, ctx):
     else:
         tid = int(clean.argmax())
     tname = _clean(SESSION.tok.decode([tid]))
+    raw = SESSION.tok.decode([tid])
+    if raw[:1].isspace() and not tname[:1].isspace():         # show the leading space the tokeniser kept (' lake' != 'lake')
+        tname = "\u2423" + tname.lstrip()
     base = float(clean[tid])
+    lp = clean.float() if inp.metric == "logprob" else clean.float().log_softmax(-1)
+    top5 = ", ".join(f"{_clean(SESSION.tok.decode([i]))!r} {math.exp(float(lp[i])):.2f}" for i in lp.topk(5).indices.tolist())
+    notes.append(f"Clean run top-5 next tokens: {top5}.")
+    if inp.target and math.exp(float(lp[tid])) < 1e-3:
+        notes.insert(0, f"WARNING: the model gives the target P = {math.exp(float(lp[tid])):.1e} here, so the deltas below are noise. "
+                        + ("Chat is off: chat-tuned models (e.g. LLaVA) usually only answer inside their template, tick chat. " if not inp.chat else "")
+                        + "Pick a target from the top-5 below, or leave target empty to use the top-1.")
     mean = proj[:r * c].mean(0) if inp.mode == "mean" else None
     b = inp.block
     blocks = [(i, j) for i in range(0, r, b) for j in range(0, c, b)]
@@ -487,10 +497,10 @@ def occlusion_scan(inp: OcclusionIn, ctx):
     mname = "logit" if inp.metric == "logit" else "log P"
     title = _title(f"Drop in {mname}({_short(tname, 12)!r})", f"{b}x{b} blocks ablated ({inp.mode}); red = mattered")
     plots = [_overlay(delta, grid, title, colorscale="RdBu", zmin=-m, zmax=m, hover=hov, colorbar_title="drop")]
-    plots[0]["data"][0]["reversescale"] = True               # RdBu reversed: positive = red
     top = sorted(res, key=lambda t: -t[2])[:10]
     rows = [[br, bc, f"patches ({br * b}-{min(br * b + b, r) - 1}, {bc * b}-{min(bc * b + b, c) - 1})", round(d, 5)] for br, bc, d in top]
-    text = (f"Target {tname!r} ({'given' if inp.target else 'the clean run top-1'}): clean {mname} = {base:.5f}" + (f" (P = {math.exp(base):.4f})" if inp.metric == "logprob" else "") + ". "
+    warn = [n for n in notes if n.startswith("WARNING")]; notes = [n for n in notes if not n.startswith("WARNING")]
+    text = ("".join(w + "\n" for w in warn)) + (f"Target {tname!r} ({'given' if inp.target else 'the clean run top-1'}): clean {mname} = {base:.5f}" + (f" (P = {math.exp(base):.4f})" if inp.metric == "logprob" else "") + ". "
             f"The final norm and lm_head are computed in float32 (the model's bf16 logits move in steps of 0.125, which would drown small deltas). "
             f"Ablated {len(blocks)} blocks of {b}x{b} of the {r}x{c} patch grid ({inp.mode}) at the projector output; "
             f"delta = clean - ablated {mname}, positive = the block mattered. Biggest: block ({top[0][0]}, {top[0][1]}) with {top[0][2]:+.4f}."
