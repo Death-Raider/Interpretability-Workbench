@@ -70,10 +70,11 @@ export function stackWhere(iv) {
   const vs = store.state.structure?.vision, site = String(iv.site || ''), lp = vs?.layers_path;
   if (site === 'proj_out') return 'proj';
   if (site.startsWith('vis_')) return `V${[].concat(iv.layer).join(',')}`;
-  const pr = iv.params?.param;
-  if (vs && pr && iv.kind === 'weight_edit') {
-    if (lp && String(pr).startsWith(lp + '.')) return `V${iv.layer}`;
-    if (vs.projector?.name && String(pr).startsWith(vs.projector.name)) return 'proj';
+  const pr = String(iv.params?.module || iv.params?.param || '');            // weight edits and weight masks name their tensor's module
+  if (vs && pr && (iv.kind === 'weight_edit' || iv.kind === 'weight_mask')) {
+    const m = lp && pr.startsWith(lp + '.') ? /^(\d+)\./.exec(pr.slice(lp.length + 1)) : null;
+    if (m) return `V${m[1]}`;
+    if (vs.projector?.name && pr.startsWith(vs.projector.name)) return 'proj';
   }
   return `L${iv.layer}`;
 }

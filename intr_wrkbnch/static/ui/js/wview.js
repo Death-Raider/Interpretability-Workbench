@@ -131,7 +131,7 @@ export function weightView(name, shape, w) {
           const fr = D.frac[i] / 255;
           if (fr <= 0) { px[o + 3] = 0; continue; }
           t = .2 + .8 * Math.max(0, Math.min(1, (fr - fmed) / fspan));
-        } else { if (m < thr) { px[o + 3] = 0; continue; } t = 1; }
+        } else { if (m < thr) { px[o + 3] = 0; continue; } t = Math.max(.3, Math.sqrt(Math.max(0, Math.min(1, (m - lo) / span)))); }   // kept weights keep their size-brightness (t = 1 for all of them saturated the map); floor so small kept ones stay visible
       } else t = Math.sqrt(Math.max(0, Math.min(1, (m - lo) / span)));
       shown++;
       const q = m > 0 ? .5 + .5 * v / m : .5;            // hue: 1 = block all positive, 0 = all negative, in between = mixed signs (blur towards neutral)
@@ -142,7 +142,7 @@ export function weightView(name, shape, w) {
     cv.width = W; cv.height = H; cv.style.width = `${W}px`; cv.style.height = `${H}px`;
     ctx.imageSmoothingEnabled = false; ctx.fillStyle = css('--bg') || '#10131a'; ctx.fillRect(0, 0, W, H);
     ctx.drawImage(off, 0, 0, W, H);
-    if (thr > 0 && Math.min(sx, sy) < 4) {      // few single pixels on black were nearly invisible: thicken each one by a pixel all round, additively
+    if (thr > 0 && Math.min(sx, sy) < 4 && shown < .03 * D.vals.length) {   // only when the lit weights are sparse: on a dense selection the additive halo turned the whole map white      // few single pixels on black were nearly invisible: thicken each one by a pixel all round, additively
       ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = .55;
       for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) ctx.drawImage(off, dx, dy, W, H);
       ctx.restore();

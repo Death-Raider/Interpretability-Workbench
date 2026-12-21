@@ -176,6 +176,7 @@ export function toolForm(tool, prefill = {}) {
   wireVisLayerHelp(f, props);
   wireUpload(f);
   wireCurve(f);
+  wireImageBar(f, tool, props);
   if (tool.name === 'stack_add') wireCoefScale(f, prefill || {});
   f.ready = Promise.all([...f.querySelectorAll('datalist')].map(async dl => {
     const k = dl.dataset.for, inp = f.elements.namedItem(k), kind = dl.dataset.kind;
@@ -191,7 +192,8 @@ export function toolForm(tool, prefill = {}) {
 }
 
 async function loadOptions(dl) {
-  const opts = await api('/api/choices/' + dl.dataset.kind).catch(() => []);
+  let opts = await api('/api/choices/' + dl.dataset.kind).catch(() => []);
+  if (dl.dataset.ext) opts = opts.filter(o => new RegExp(`\\.(${dl.dataset.ext})$`, 'i').test(String(o.value)));   // e.g. only pictures
   dl.innerHTML = opts.map(o => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');
   return opts;
 }
@@ -401,6 +403,66 @@ function wireCurve(f) {
     if (store.on) { const off = store.on('model', () => (lay.isConnected ? draw() : off?.())); }
     draw();
   });
+}
+
+// Vision-language models: an "image" bar on top of a tool form (Vision tools, and tools with a prompt / text field) to see, pick, upload
+// or clear the active picture without leaving the form. It drives the set_image tool silently and follows store.state.model, so every
+// open bar shows the same picture. A prompt field without the image token gets a one-line hint + "insert" button.
+function wireImageBar(f, tool, props) {
+  const textKey = ['prompt', 'prompts', 'text', 'texts'].find(k => props[k] && props[k].type !== 'boolean' && !props[k].enum);
+  if (tool.name === 'set_image' || !store.state.model?.vlm || (tool.group !== 'Vision' && !textKey)) return;
+  const bar = document.createElement('div');
+  bar.className = 'tf-imgbar'; bar.dataset.tour = 'imagebar';
+  bar.innerHTML = `<img class="tf-imgthumb" alt="" hidden><span class="tf-imgname"></span>
+    <span class="tf-imgpickwrap"><input type="text" class="tf-imgpick" placeholder="pick an uploaded image…" autocomplete="off"><datalist data-kind="uploads" data-ext="png|jpe?g|gif|bmp|webp|tiff?"></datalist></span>
+    <button type="button" class="tf-imgup">Upload image…</button><input type="file" accept="image/*" hidden>
+    <button type="button" class="link tf-imgclear">clear</button><span class="tf-upmsg faint"></span>
+    <span class="tf-imghint" hidden>the picture is only seen where <code class="tf-imgtok"></code> appears in the prompt <button type="button" class="link tf-imgins">insert <span class="tf-imgtok"></span></button></span>`;
+  f.prepend(bar);
+  const q = s => bar.querySelector(s), thumb = q('.tf-imgthumb'), nameEl = q('.tf-imgname'), pick = q('.tf-imgpick'), dl = q('datalist'), file = q('input[type=file]'),
+        up = q('.tf-imgup'), clr = q('.tf-imgclear'), msg = q('.tf-upmsg'), hint = q('.tf-imghint'), field = textKey ? f.elements.namedItem(textKey) : null;
+  let shownVer = null, seen = false;
+  const draw = () => {
+    const m = store.state.model || {}, tok = m.image_token || '<image>';
+    bar.hidden = !m.vlm;
+    nameEl.textContent = m.image || 'no image set'; nameEl.title = m.image || '';
+    clr.hidden = !m.image;
+    const key = `${m.image || ''}|${m.image_version ?? 0}`;
+    if (key !== shownVer) { shownVer = key; if (m.image) thumb.src = `/api/model/image?maxpx=72&v=${m.image_version ?? 0}`; else thumb.removeAttribute('src'); }
+    thumb.hidden = !m.image;
+    bar.querySelectorAll('.tf-imgtok').forEach(e => { e.textContent = tok; });
+    hint.hidden = !field || !m.vlm || String(field.value).includes(tok);
+  };
+  thumb.onerror = () => { thumb.hidden = true; };
+  const setImage = async (name) => {
+    for (const b of [up, clr]) b.disabled = true; pick.disabled = true;
+    try { await runTool('set_image', {file: name}); await poll(); msg.textContent = ''; }
+    catch (e) { toast(e.message, 'err'); }
+    for (const b of [up, clr]) b.disabled = false; pick.disabled = false; draw();
+  };
+  wirePicker(pick, dl);
+  pick.addEventListener('change', () => {
+    const v = pick.value.trim(); pick.value = '';
+    if (v && [...dl.options].some(o => o.value === v)) setImage(v);   // half-typed text is not an image
+  });
+  up.onclick = () => file.click();
+  file.onchange = async () => {
+    const fl = file.files[0]; if (!fl) return;
+    up.disabled = true; msg.textContent = ` uploading ${fl.name}…`;
+    try { const fd = new FormData(); fd.append('file', fl); const r = await api('/api/upload', {method: 'POST', body: fd}); up.disabled = false; await setImage(r.file); }
+    catch (e) { toast(`upload failed: ${e.message}`, 'err'); msg.textContent = ''; }
+    up.disabled = false; file.value = '';
+  };
+  clr.onclick = () => setImage('');
+  q('.tf-imgins').onclick = () => {
+    if (!field) return;
+    field.value = `${store.state.model?.image_token || '<image>'}\n${field.value}`;
+    field.dispatchEvent(new Event('input', {bubbles: true})); field.dispatchEvent(new Event('change', {bubbles: true}));
+    field.focus(); draw();
+  };
+  if (field) field.addEventListener('input', draw);
+  const off = store.on('model', () => { if (bar.isConnected) seen = true; else if (seen) return off(); draw(); });   // every open bar follows the active image
+  draw();
 }
 
 // 'Upload file…' button next to a field flagged upload: send the picked file to /api/upload, then put its stored name in the field.

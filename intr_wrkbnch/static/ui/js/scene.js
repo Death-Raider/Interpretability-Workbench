@@ -744,7 +744,7 @@ export function initScene(el) {
     label(new THREE.Vector3((x0 - E + VIS.endX) / 2, vy + VIS.h * .5 + 2.6, z), `vision encoder · ${v.type} · ${n} blocks`, {cls: 'mod', aria: `vision encoder ${v.type}, ${n} blocks (width ${v.d})`});
     for (let i = 0; i < n; i++) {
       const before = K != null && i < K, after = K != null && i > K, x = ctr(i) - (before ? E : 0) + (after ? ER : 0), oid = `vis:${i}`, aria = `vision block ${i}${v.feature_layers?.includes(i + 1) ? ' (its output goes to the projector)' : ''}`;
-      const ve = visEdits[i], badges = (bx) => (ve?.badges || []).forEach((b, j) => { label(new THREE.Vector3(bx, vy + VIS.h / 2 + 1, z), b.text, {oid: b.oid, cls: `badge cl-${b.cls}${b.off ? ' off' : ''}`, dy: -j * 28}); if (before) earlyLabel(); else if (after) lateLabel(); });   // a stack item on this block: its badge, as above a language-model layer
+      const ve = visEdits[i], badges = (bx) => (ve?.badges || []).forEach((b, j) => { label(new THREE.Vector3(bx, vy + VIS.h / 2 + 1, z), b.text, {oid: b.oid, cls: `badge cl-${b.cls}${b.off ? ' off' : ''}`, dy: -j * 28, when: lv => lv !== 'model'}); if (before) earlyLabel(); else if (after) lateLabel(); });   // a stack item on this block: its badge, as above a language-model layer
       if (i === K) {
         buildVisBlock(K, v, plan, slotL, z, vy);
         label(new THREE.Vector3(slotL + .8, 0, z + VIS.d / 2 + 1.2), `V${i}`, {oid, aria: `${aria}: click to close`, cls: 'lay'});
@@ -765,7 +765,7 @@ export function initScene(el) {
     const pj = v.projector, pw = 2.2;
     const pe = visEdits.proj, pbox = box(PX, vy - 1.8, z, pw, 3.6, 4.4, C.io, {oid: 'vproj', aria: `projector ${pj?.type || ''}: vision features -> language model embeddings${pe ? ' · edited' : ''}`}); late(pbox);
     markBox(pbox, pickCls(pe?.hl.blk)); if (visFocus === 'proj') lightBlock(pbox);
-    (pe?.badges || []).forEach((b, j) => { label(new THREE.Vector3(PX, vy + 4.6, z), b.text, {oid: b.oid, cls: `badge cl-${b.cls}${b.off ? ' off' : ''}`, dy: -j * 28}); lateLabel(); });
+    (pe?.badges || []).forEach((b, j) => { label(new THREE.Vector3(PX, vy + 4.6, z), b.text, {oid: b.oid, cls: `badge cl-${b.cls}${b.off ? ' off' : ''}`, dy: -j * 28, when: lv => lv !== 'model'}); lateLabel(); });   // as on LM layers: in the model view the red tint marks it, the badge would cover the titles
     label(new THREE.Vector3(PX, vy + 2.4, z), 'projector', {oid: 'vproj', aria: `projector ${pj?.type || ''}`, cls: 'mod'}); lateLabel();
     // the link from the projector into the language model's input: its output replaces the image tokens' embeddings
     const a = new THREE.Vector3(PX + pw / 2, vy, z), b = new THREE.Vector3(-5.9, STREAM.y, -2.4), at = f => a.x + (b.x - a.x) * f;
@@ -1328,8 +1328,9 @@ export function initScene(el) {
     }
     // graphs: a lane of their own in front of every coder block (they used to share the first lane and get cut through)
     let gz = LANE_Z + (Math.max(-1, ...Object.values(slots)) + 1) * SLOT_Z;
-    for (const [a, src] of later) gz = buildGraph(a, src, gz);
-    frontZ = Math.max(frontZ, gz);
+    let vgz = VIS.z + VIS.d / 2 + 7 + (Math.max(-1, ...Object.entries(slots).filter(([k]) => +k * P < 0).map(([, v]) => v)) + 1) * SLOT_Z;   // graphs between vision blocks: their own lane in front of the vision column
+    for (const [a, src] of later) { if (src.every(s => s.vis)) vgz = buildGraph(a, src, vgz); else gz = buildGraph(a, src, gz); }
+    frontZ = Math.max(frontZ, gz, vgz);
     legendText.push(...buildRotations(colZ));
     return legendText;
   }
@@ -1638,8 +1639,9 @@ export function initScene(el) {
     const g = graphs[a.id];
     if (!g) { graphs[a.id] = 'loading'; api(`/api/artifacts/${a.id}/graph`).then(j => { graphs[a.id] = j; build(); }).catch(e => { graphs[a.id] = {error: e.message}; build(); }); }
     const oid = `art:${a.id}`, s0 = sitePoint(src[0].layer, src[0].site), s1 = sitePoint(src[1]?.layer ?? src[0].layer, src[1]?.site ?? 'resid_post');
+    const vis = src.every(s => s.vis), Ly = vis ? 'V' : 'L', rail = vis ? [VIS.y, VIS.z] : [STREAM.y, STREAM.z];     // vision graph: both node columns hang off their vision blocks, not off the language-model stream
     const n = Math.max(g?.src_feats?.length ?? 0, g?.dst_feats?.length ?? 0, 4), zEnd = gz + (n - 1) * 1.25;
-    label(new THREE.Vector3((s0.x + s1.x) / 2, 0, zEnd + 2), `graph #${a.id} · ${short(a.name, 24)} · L${src[0].layer}→L${src[1]?.layer}`, {oid, cls: 'ext ext-graph', aria: `circuit graph #${a.id} ${a.name}`});
+    label(new THREE.Vector3((s0.x + s1.x) / 2, 0, zEnd + 2), `graph #${a.id} · ${short(a.name, 24)} · ${Ly}${src[0].layer}→${Ly}${src[1]?.layer}`, {oid, cls: 'ext ext-graph', aria: `circuit graph #${a.id} ${a.name}`});
     if (!g || g === 'loading' || g.error) return zEnd + 5;
     const pos = (x, i) => new THREE.Vector3(x, .6, gz + i * 1.25), lift = Math.min(3.5, 1 + Math.abs(s1.x - s0.x) * .03);   // low arcs: high ones cross the coder blocks behind
     const P = gparts[a.id] = {nodes: {}, edges: {}, pos: {}, g};
@@ -1648,7 +1650,7 @@ export function initScene(el) {
       const m = new THREE.Mesh(new THREE.SphereGeometry(.38, 16, 12), mat(C.mixed, {transparent: true}));
       m.position.copy(p); m.userData = {oid, aria: `feature ${labOf(key)} — click to trace its paths`, gnode: {g: a.id, key}};
       world.add(m); pick.push(m); P.nodes[key] = m; P.pos[key] = p;
-      if (i === 0) tube([new THREE.Vector3(p.x, STREAM.y, STREAM.z), new THREE.Vector3(p.x, p.y, p.z - .4)], C.edge, .05);
+      if (i === 0) tube([new THREE.Vector3(p.x, rail[0], rail[1]), new THREE.Vector3(p.x, p.y, p.z - .4)], C.edge, .05);
     };
     g.src_feats.forEach((f, i) => node(`s:${i}`, pos(s0.x, i), i));
     g.dst_feats.forEach((f, j) => node(`d:${j}`, pos(s1.x, j), j));
@@ -1662,8 +1664,8 @@ export function initScene(el) {
       e.userData = {oid, base, w, aria: `edge ${labOf(`s:${i}`)} → ${labOf(`d:${j}`)} · weight ${w.toFixed(3)} — click to highlight`, gedge: {g: a.id, key: `${i}-${j}`}};
       P.edges[`${i}-${j}`] = e;
     }));
-    label(pos(s0.x, -1), `L${src[0].layer} ${g.src_site ?? ''} · ${g.src_clt ? `CLT #${g.src_clt}` : `SAE #${g.src_sae}`} features`, {cls: 'wire', when: lv => lv !== 'model'});
-    label(pos(s1.x, -1), `L${src[1].layer} ${g.dst_site ?? ''} · ${g.dst_clt ? `CLT #${g.dst_clt}` : `SAE #${g.dst_sae}`} features`, {cls: 'wire', when: lv => lv !== 'model'});
+    label(pos(s0.x, -1), `${Ly}${src[0].layer} ${g.src_site ?? ''} · ${g.src_clt ? `CLT #${g.src_clt}` : `SAE #${g.src_sae}`} features`, {cls: 'wire', when: lv => lv !== 'model'});
+    label(pos(s1.x, -1), `${Ly}${src[1].layer} ${g.dst_site ?? ''} · ${g.dst_clt ? `CLT #${g.dst_clt}` : `SAE #${g.dst_sae}`} features`, {cls: 'wire', when: lv => lv !== 'model'});
     legendShow.push(`graph #${a.id}: cyan = positive weight, white = negative · thickness = |weight| (${g.method ?? 'weights'}) · click a node (or one at each end) to trace paths, or click an edge · click empty space to clear`);
     // highlight: lit nodes/edges full strength + labelled, everything else of this graph dimmed
     const lit = litSets(a.id); if (!lit) return zEnd + 5;

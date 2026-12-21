@@ -95,7 +95,12 @@ def gen(inp: GenIn, ctx):
         raise Cancelled()
     lor = f" + LoRA {list(LR.ACTIVE)}" if LR.ACTIVE else ""
     rows.append(["with stack (%d active)%s" % (sum(i.enabled for i in ctx.stack.stack), lor), edited])
-    return {"table": {"columns": ["run", "output"], "rows": rows}}
+    note = ""
+    if any(not str(r[1]).strip() for r in rows):          # an empty cell explained, not left blank
+        note = ("The model ended at once (no tokens)." + ("" if inp.chat else " Chat-tuned models (most VLMs, e.g. LLaVA) "
+                "often only answer inside their chat template: tick chat."))
+        rows = [[r[0], r[1] if str(r[1]).strip() else "(empty)"] for r in rows]
+    return {"text": (note + "\n" if note else "") + edited, "table": {"columns": ["run", "output"], "rows": rows}}
 
 
 class ImageIn(BaseModel):

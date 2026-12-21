@@ -392,3 +392,42 @@ def test_vis_resid_endpoint_shape(image_set, iwb):
     with pytest.raises(HTTPException) as e:
         server.model_vis_resid(patch="")
     assert e.value.status_code == 400 and "no image" in e.value.detail
+
+
+def test_feature_graph_between_vision_saes(image_set, iwb, tmp_path):
+    """feature_graph on two SAEs trained on vision blocks 0 and 1: data = the pictures of an image dataset, labels = the feature
+    number (no logit lens), both methods; a text dataset and a vision/LM pair are refused with a clear message."""
+    import json
+    from pathlib import Path
+    from PIL import Image
+    from intr_wrkbnch.core import db
+    g = torch.Generator().manual_seed(1)
+    paths = []
+    for i in range(4):
+        p = tmp_path / f"g{i}.png"
+        Image.fromarray((torch.rand(60, 80, 3, generator=g) * 255).byte().numpy()).save(p)
+        paths.append(str(p))
+    iwb.run("dataset_images", files=",".join(paths), name="graph_imgs")
+    ids = []
+    for layer in (0, 1):
+        a = iwb.run("collect_activations", dataset="graph_imgs", layer=layer, site="vis_resid_post", max_texts=4,
+                    drop_outlier_patches=False)
+        s = iwb.run("train_sae", acts=a.artifacts[0], expansion=2, k=4, epochs=2, batch=32, device="cpu")
+        ids.append(s.artifacts[0])
+    for method in ("ablation", "virtual"):
+        r = iwb.run("feature_graph", src_sae=ids[0], dst_sae=ids[1], dataset="graph_imgs", max_texts=4, n_src=3, n_dst=3,
+                    method=method)
+        assert "V0" in r.text and "V1" in r.text and "images" in r.text
+        g = json.loads((Path(db.get_artifact(r.artifacts[0])["path"]) / "graph.json").read_text())
+        assert g["vision"] is True and g["dataset"] == "graph_imgs" and g["n_texts"] == 4
+        assert (g["src_layer"], g["dst_layer"], g["src_site"]) == (0, 1, "vis_resid_post")
+        assert len(g["W"]) == len(g["src_feats"]) == 3 and len(g["W"][0]) == len(g["dst_feats"]) == 3
+        assert g["src_labels"] == [str(f) for f in g["src_feats"]] and g["dst_labels"] == [str(f) for f in g["dst_feats"]]
+        assert db.get_artifact(r.artifacts[0])["meta"].get("vision") is True
+        if method == "ablation":
+            assert any(abs(w) > 0 for row in g["W"] for w in row)
+    assert not STACK.stack                                              # the ablation pass left nothing behind
+    with pytest.raises(Exception, match="image dataset"):
+        iwb.run("feature_graph", src_sae=ids[0], dst_sae=ids[1], dataset="probe_words")
+    with pytest.raises(Exception, match="later layer"):
+        iwb.run("feature_graph", src_sae=ids[1], dst_sae=ids[0], dataset="graph_imgs")

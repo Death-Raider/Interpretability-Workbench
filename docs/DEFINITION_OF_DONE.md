@@ -1,20 +1,47 @@
-# UI definition of done
+# Definition of done
 
-Every new tool, site, model family, panel or 3D element must pass this list **in `/ui`** before it counts as done.
-`/v2` and `/classic` are out of scope for now (tracked under "Later" at the end).
+The bare minimum for **anything new**: a tool, a site, a model family, a coder kind, a dataset type, a backend
+change, a Python-API call, a panel or a 3D element. Nothing counts as done until every line below is pass or n/a
+(with a reason). Sections that don't apply to a change are marked n/a as a whole, with one line saying why.
 
-Rule zero: **adding something must not change how anything that already exists looks or behaves.** A change that
-breaks an existing view is a bug in the change, not in the view.
+Rule zero: **adding something must not change how anything that already exists looks, behaves or computes.** A change
+that breaks an existing view, tool, number or API call is a bug in the change, not in the old code.
 
-How to use it: copy the section headings into the task, mark each line pass / fail / n/a with a note, and attach
-screenshots for every "look" item. "n/a" needs a reason.
+How to use it: copy the headings into the task, mark each line pass / fail / n/a with a note, attach numbers for
+"correct" items and screenshots for "look" items. Web UI checks are in `/ui`; `/v2` and `/classic` are under "Later".
 
 ---
 
-## A. Regression: everything that already existed still works
+## 0. Scope and design (before writing code)
+
+- [ ] 01 One sentence: what it is, who uses it, from where (UI, Python API, both).
+- [ ] 02 Where it lives: which module / tool group / site family; no second copy of logic that already exists.
+- [ ] 03 Which models it applies to (text, MoE, each VLM family); what it does on the others (hidden, clean error, n/a).
+- [ ] 04 Cost: memory and time on a 0.5B and a 7B-class model; does it need a background job, progress and cancel?
+
+## 1. Correctness (backend)
+
+- [ ] 11 Numbers checked against a reference (plain Hugging Face, a hand computation, or a published result), with the
+      tolerance stated; results in `docs/VERIFICATION*.md` when they are model-level.
+- [ ] 12 Devices and dtypes: cuda and cpu; bf16, fp16, fp32. No device-mismatch errors; precision-sensitive measures
+      (logit deltas, small differences) computed in fp32.
+- [ ] 13 Inputs at the edges: empty / very long prompts, batch of one, many image tokens, tensors > 16 M elements,
+      layer −1, out-of-range indices → a clear error message, never a stack trace in the UI.
+- [ ] 14 Interaction with the **Stack**: respects `use_stack`; edits from the Stack change its result when they should;
+      it never leaves hooks, edits or temporary state behind after it finishes or fails (check with a plain run after).
+- [ ] 15 Deterministic where it claims to be (seeds fixed, sampling stated).
+- [ ] 16 Memory freed after the run (no growing GPU memory over 20 runs); long runs report progress and can be cancelled.
+
+## 2. Regression: everything that already existed still works
 
 Check on **three models**: a dense text model (Qwen3-0.6B), an MoE model (a saved qwen3_moe), and the VLM
-(llava-interleave-qwen-0.5b). The new thing must not change A1–A12 on any of them.
+(llava-interleave-qwen-0.5b). The change must not alter A1–A18 on any of them, nor the backend checks R1–R4.
+
+- [ ] R1 `pytest` suite green (text tests + `tests/test_vlm.py`); the expected-failure list unchanged.
+- [ ] R2 `tests/verify/*` scripts still PASS (identical to HF) for the families they cover.
+- [ ] R3 Every existing tool still runs with its defaults on the three models (smoke run).
+- [ ] R4 Python API: `import interpretability_workbench as iwb`, `iwb.run(...)`, `iwb.stack`, `iwb.set_image`,
+      `iwb.start_server()` behave as before.
 
 - [ ] A1 **Boot**: `/ui` loads with no console errors; model name, status line, layer count correct; no 404s in the network log.
 - [ ] A2 **Model view**: all layers drawn, evenly spaced, labels readable, nothing overlapping, nothing floating below/behind the grid.
@@ -23,87 +50,98 @@ Check on **three models**: a dense text model (Qwen3-0.6B), an MoE model (a save
       click again / Esc closes, camera frames the opened part. Same on LM layers, MoE layers and vision blocks.
 - [ ] A5 **Camera**: wheel zooms toward the cursor and *stays*; drag orbits; right/middle/shift-drag and WASD/QE pan;
       double-click orbits around a point; arrows move focus; Alt+wheel slides layers; home button resets. No snap-back,
-      no sideways drift from trackpad scroll. Fly-to animations finish and a wheel cancels them.
+      no sideways drift from trackpad scroll. Fly-to animations finish and a wheel cancels them. Wheel over a window
+      scrolls the window, not the scene.
 - [ ] A6 **Trace / forward-pass animation**: Run plays the glow through every block in order (including any new blocks
-      on the path, e.g. vision → projector → LM); pause/stop work; the glow colour is the weight glow, not flat yellow;
-      the animation reflects the *current* run, not a stale one.
-- [ ] A7 **Residuals toggle**: tube thickness/colour per layer, arcs above (green = same direction, pink = cancel),
-      expanding a layer with residuals on does not push blocks into other layers.
+      on the path, e.g. vision → projector → LM); pause/stop work; the glow reflects the *current* run.
+- [ ] A7 **Residuals toggle**: LM tiles and the vision residual panel; expanding a layer with residuals on does not push
+      blocks into other layers.
 - [ ] A8 **See-through toggle**: blocks / parts transparency modes still apply to every block, new ones included.
 - [ ] A9 **Inspector**: clicking any part opens a panel with facts, children, and the weight view; panels can be
-      pinned, minimised, maximised, closed, and several can be open without overlapping the scene controls.
+      pinned, minimised, maximised, closed, and several can be open without overlapping the scene controls. Esc closes
+      only the topmost thing (popup → full-view plot → window).
 - [ ] A10 **Weights view** (wview.js) on every tensor kind (q/k/v/o, MLP up/gate/down, norms, biases, embeddings,
       experts, vision fc1/fc2, projector): sensible contrast zoomed out *and* zoomed in, scale fixed while panning,
       threshold slider readout = true weight count, per-head split where heads exist, "whole matrix", click a weight
       to select it, neuron filter, invert + "Confirm weight limit", edits go to the Stack. Works on cuda and cpu,
       bf16 and fp32, and on tensors > 16 M elements (embeddings).
 - [ ] A11 **Left panels**: Stack (items, toggle, remove, count), Model facts, Jobs (progress, cancel), collapsible.
-- [ ] A12 **Right library**: saved models, MoE training, transcoders, SAEs, CLTs, LoRAs, datasets, runs, filter box;
-      rows open their tools; connecting a transcoder/CLT draws its wires; nothing duplicated or missing.
+- [ ] A12 **Right library**: saved models, MoE training, transcoders, SAEs, CLTs, LoRAs, datasets, runs, filter box
+      (matches names, descriptions and group); rows open their tools; connecting a coder draws its wires.
 - [ ] A13 **Top bar**: Run / Pause / Stop, Queue, Residuals, See through, History (list renders, items reopen), classic-UI link.
 - [ ] A14 **Tool forms** (render.js): every tool opens, defaults are valid for the loaded model, autofill/linked fields,
-      pickers (datasets, artifacts, sites, layers), uploads, show-if fields, results render (tables, plotly figures,
-      markdown), errors show as readable toasts, not stack traces.
+      pickers (datasets, artifacts, sites, layers) — one click on Run always runs — uploads, show-if fields, results
+      render (tables, plotly figures, markdown), errors show as readable toasts, not stack traces.
 - [ ] A15 **Tutorial / Learn** panel lessons still run end to end.
 - [ ] A16 **History tab** layout intact; old results still open.
 - [ ] A17 **Phone width** (≈ 400 px): app still usable to the same degree as before (drawers, top bar, inspector).
 - [ ] A18 **Performance**: no new per-frame work that drops the frame rate on the 28-layer models; no texture/geometry
       leak when switching models or opening/closing layers 20×.
 
-## B. The new thing is wired into the UI everywhere it belongs
+## 3. Integration: the new thing is wired in everywhere it belongs
 
+Backend / API:
+- [ ] I1 Registered like its siblings (tool registry, site list, model-family table); appears in `iwb` and in the
+      generic tool runner; HELP entry (what it does, how to read the result, cost).
+- [ ] I2 Form schema: enums / pickers instead of free text where the values are known; defaults valid for every
+      supported model; fields that don't apply to the loaded model (or picked artifact) hidden.
+- [ ] I3 Artifacts it makes (coders, datasets, activations, snapshots) carry model, site, layer and modality metadata,
+      are listed in the library and reload after a restart.
+- [ ] I4 Queue and History: runs can be queued, appear in History, reopen with their inputs and replay.
+- [ ] I5 Result shape: summary text, table, figures, and `data` (incl. `patch_grid` / layer / site) so the scene and
+      other tools can use it; figures readable at the 320 px panel width and when expanded.
+
+Web UI (skip with a reason for backend-only changes):
 - [ ] B1 **3D presence**: it has a place in the scene (block, part, overlay or panel) consistent with the existing
-      visual language (glass blocks, plates, tube, labels, colours), with clear labels that never overlap.
+      visual language, with clear labels that never overlap.
 - [ ] B2 **Open/close**: if it is a block, it opens with the same staged behaviour as LM layers (A4) and closes with Esc.
 - [ ] B3 **Selection & picking**: hover highlights, click selects, selection mark shows, `parseId` understands its ids,
       picking from elsewhere (search, Stack item, tool result) flies to it.
 - [ ] B4 **Inspector**: facts, children, real parameter names (via `real_name`), weight view for each tensor (A10).
-- [ ] B5 **Stack highlight**: any Stack item that targets it (site edits, weight edits/masks, bypass, LoRA, MoE patch)
-      lights *it* — and only it (no lighting the LM layer with the same index). Toggling/removing the item updates the glow.
+- [ ] B5 **Stack highlight**: any Stack item that targets it lights *it* — and only it. Toggling/removing the item updates the glow.
 - [ ] B6 **Edits from the UI**: weight edits, neuron filters, "Confirm changes" create correct Stack items for it;
       the edit actually changes the model output (checked with a generate before/after).
 - [ ] B7 **Trace / animation**: it takes part in the forward-pass glow at the right moment in the order of computation.
-- [ ] B8 **Residuals / see-through / arcs**: it respects both toggles; if it has a stream, it is drawn like the LM stream.
+- [ ] B8 **Residuals / see-through / arcs**: it respects both toggles; if it has a stream, it is shown like the LM stream.
 - [ ] B9 **Tool forms**: site dropdowns, layer pickers and autofill list it when (and only when) the loaded model has it;
       layer numbering is explained in the field help when it differs from LM layers.
-- [ ] B10 **Inspector actions**: every action offered for LM layers that makes sense for it (train SAE / transcoder /
-      CLT, collect activations, logit lens, ablate, steer, patch) is offered for it, prefilled; actions that don't make
-      sense are hidden, not broken.
+- [ ] B10 **Inspector actions**: every action offered for LM layers that makes sense for it is offered for it,
+      prefilled; actions that don't make sense are hidden, not broken.
 - [ ] B11 **Results in the scene**: tool results about it are drawn on it (heatmaps, activations, wires), with a legend
       and a hide toggle, and cleared when the input changes (new image, new model, new prompt).
-- [ ] B12 **Library**: artifacts it produces (coders, datasets, snapshots) appear in the right library section, are
-      labelled with the model and site, and reconnect after a reload.
-- [ ] B13 **Queue & History**: runs involving it can be queued, appear in History, and re-open with their inputs.
+- [ ] B12 **Library**: artifacts it produces appear in the right library section, labelled with the model and site.
+- [ ] B13 **Queue & History** from the UI (I4) work for it.
 - [ ] B14 **Tutorial**: a short lesson or hint mentions it if it is a user-facing feature.
 
-## C. Data, state and persistence
+## 4. Data, state and persistence
 
-- [ ] C1 Stack items survive a server restart (or the UI warns before they are lost). *(Known gap: the Stack was
-      empty after a restart on 2026-12-21.)*
+- [ ] C1 Stack items survive a server restart (or the UI warns before they are lost).
 - [ ] C2 Active image / selected dataset / connected coders are restored or clearly reset after reload and restart.
 - [ ] C3 Switching model clears or migrates everything that belongs to the old model (images, overlays, highlights,
-      open inspectors) without errors.
-- [ ] C4 Concurrent use: a running job does not freeze the scene; two browser tabs stay consistent.
+      open inspectors, caches) without errors.
+- [ ] C4 Concurrent use: a running job does not freeze the scene or the API; two browser tabs stay consistent.
 
-## D. Portability
+## 5. Portability
 
-- [ ] D1 Text-only models: nothing new appears; no console errors; same screenshots as before.
+- [ ] D1 Text-only models: nothing new appears; no console errors; same screenshots and same numbers as before.
 - [ ] D2 Model families: works (or is cleanly hidden) on Qwen, Llama, Mistral, Gemma, GPT-2/Pythia layouts, MoE, and each
-      VLM family supported (LLaVA, InternVL, Qwen-VL, Gemma 3).
-- [ ] D3 Devices / dtypes: cuda and cpu; bf16, fp16, fp32. No device-mismatch errors (e.g. quantile on cuda).
+      VLM family supported (LLaVA, InternVL, Qwen-VL, Gemma 3/4).
+- [ ] D3 Devices / dtypes (see 12).
 - [ ] D4 Sizes: 0.5B and 7B-class models; long prompts; many image tokens (729+); tensors > 16 M elements.
-- [ ] D5 Browsers: Chrome desktop; phone width (A17).
-- [ ] D6 Python API: the same feature is reachable from `iwb` and stays in sync with the open UI (`iwb.stack`, `iwb.set_image`, …).
+- [ ] D5 Browsers: Chrome desktop; phone width (A17). Server reachable on 0.0.0.0 from another device.
+- [ ] D6 Python API: the same feature is reachable from `iwb` and stays in sync with the open UI.
+- [ ] D7 Install: new dependencies in `pyproject.toml` and `requirements.txt`; a clean `pip install` of the package works.
 
-## E. Tests, docs, sign-off
+## 6. Tests, docs, sign-off
 
-- [ ] E1 Automated test for the backend part (pytest, tiny model, < 2 min).
-- [ ] E2 Numbers that matter checked against plain Hugging Face (docs/VERIFICATION*.md).
-- [ ] E3 HELP entry for every new or changed tool; README / docs guide updated; CHANGELOG line.
-- [ ] E4 **Browser check in a real browser**, with screenshots of: the new thing closed, opened,
-      selected, with a Stack edit lit, during Trace, and with residuals on — plus A2/A4/A5/A10 on a text model.
-      `node --check` is not a UI test.
+- [ ] E1 Automated test for the backend part (pytest, tiny model, < 2 min), including a failure case.
+- [ ] E2 Numbers that matter checked against plain Hugging Face (see 11).
+- [ ] E3 HELP entry for every new or changed tool; README / docs guide updated; ROADMAP ticked; CHANGELOG line.
+- [ ] E4 **Browser check in a real browser** (mouse and keyboard, not scripted), with screenshots of: the new thing
+      closed, opened, selected, with a Stack edit lit, during Trace, with residuals on, and its results — plus
+      A2/A4/A5/A10 on a text model. `node --check` is not a UI test.
 - [ ] E5 Console clean (no errors or warnings) through the whole E4 run.
+- [ ] E6 No secrets, tokens, personal paths or large data files in the diff; uploads, artifacts and caches stay ignored.
 
 ## Later (not required now)
 
@@ -150,3 +188,9 @@ Code audit 2026-12-21 (browser checks pending). Batches: 1 scene.js + activity h
 | Vision residuals (A7/B8) | pass (browser) | 3D tiles occluded each other (only V0–V3 visible), then 3D strip too small and labels collided | docked 2D panel: 27×27 patch-norm map per block (emb, V0–V25, proj), hover lights the 3D block and shows that block's vector, click picks a patch — checked |
 | Esc in a tool window | fixed (browser) | Esc from full-view plot or patch popup closed the whole window; Plotly resize error in console | Esc handled in capture phase; resize skipped for detached plots |
 | Set image Run (all picker fields) | fixed (browser) | first click on Run after typing a file name did nothing: the suggestion list closed on mousedown and moved Run before mouseup | list closes after the press ends; hidden on an exact match — one click works in all three cases |
+| Weight view (A10), 2026-12-21 | pass (browser), wheel not checked | LM down_proj and vision fc1: readable zoomed out, rescaled when zoomed in (no saturation); slider count = true count (48 of 2,883,584); click selects a weight; Confirm weight limit → Stack item lights only that layer (L12 red) | wheel zoom: the test browser's scroll does not send wheel events to canvases — check by hand |
+| Stack buttons (A11) | fixed (browser) | × and on/off often needed several clicks: the status poll redrew the left rail every second and replaced the button under the pointer | rail rewritten only when its HTML changes; one click works |
+| Vision weight edits (B5) | pass (browser) after 2 fixes | weight limit on V12 fc1: fc1 and V12 turn red, LM L12 stays green; but the Stack row said "L12" and the badge covered the "vision encoder" title | Stack label reads the tensor's module (V12 / proj); vision badges hidden in the whole-model view like LM badges |
+| Vision feature graph | pass (browser) | feature_graph failed on vision SAEs (vocab labels, text-only input, LM-lane drawing); library rows said "L6" for vision artifacts | image-dataset path, plain feature labels, V-ordering, own lane at the vision column; library rows print V<k> for vis sites; test_feature_graph_between_vision_saes |
+| Weight view threshold (A10) | fixed (browser) | with the slider on, every kept weight was drawn at full brightness and an additive halo ran even on dense selections: V15 q_proj at 0.031 turned white, single-head view solid cream/blue | kept weights keep size-brightness (floor 0.3); halo only when < 3% of pixels are lit; checked V16 q_proj all heads (0.008, 0.041) and H15 |
+| Image in tool forms (VLM) | pass (browser), upload button not clicked | no way to pick or upload the picture from Generate / image tools; Generate with chat off on LLaVA returned blank cells | image bar (thumbnail, uploads picker, Upload image…, clear, "insert <image>" hint) on Vision tools and prompt-taking tools; Generate explains an empty output and fills result text |

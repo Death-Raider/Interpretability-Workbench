@@ -26,10 +26,11 @@ function artMeta(a) {
   const site = m.site ? ` ${m.site}` : '';
   const d = m.d_sae ? `d_sae ${m.d_sae}` : '';
   const parts = [];
+  const P = st => String(st || '').startsWith('vis_') ? 'V' : 'L';   // vision-encoder blocks are V<k>, LM layers L<k>
   switch (a.type) {
-    case 'transcoder': parts.push(m.layer != null && `L${m.layer} ${m.in_site || ''}→${m.out_layer != null && m.out_layer != m.layer ? `L${m.out_layer} ` : ''}${m.out_site || ''}`, m.skip && 'skip', d); break;
+    case 'transcoder': parts.push(m.layer != null && `${P(m.in_site)}${m.layer} ${m.in_site || ''}→${m.out_layer != null && m.out_layer != m.layer ? `${P(m.out_site)}${m.out_layer} ` : ''}${m.out_site || ''}`, m.skip && 'skip', d); break;
     case 'clt': parts.push(Array.isArray(m.layers) && `L${m.layers[0]}–L${m.layers.at(-1)}`, d, m.k && `k ${m.k}`); break;
-    case 'sae': parts.push(m.layer != null && `L${m.layer}${site}`, d); break;
+    case 'sae': parts.push(m.layer != null && `${P(m.site)}${m.layer}${site}`, d); break;
     case 'crosscoder': {
       const src = Array.isArray(m.sources) ? m.sources : [];
       const ls = [...new Set(src.map(srcLayer).filter(Number.isFinite))];
@@ -38,9 +39,9 @@ function artMeta(a) {
     case 'lora': parts.push(layersText(m.layers), m.rank && `r${m.rank}`, m.mode); break;
     case 'model': parts.push(m.model_type, m.experts && `${m.experts} experts`, m.top_k && `top-${m.top_k}`, m.layers && `${m.layers} layers`); break;
     case 'moe_patch': parts.push(m.targets, m.eval_loss_after != null && `loss ${m.eval_loss_before}→${m.eval_loss_after}`); break;
-    case 'vector': parts.push(m.layer != null && `L${m.layer}${site}`, m.d && `d ${m.d}`); break;
-    case 'acts': parts.push(m.layer != null && `L${m.layer}${site}`, m.n_rows && `${m.n_rows} rows`); break;
-    case 'graph': parts.push(m.src_layer != null && `L${m.src_layer}→L${m.dst_layer}`, m.method); break;
+    case 'vector': parts.push(m.layer != null && `${P(m.site)}${m.layer}${site}`, m.d && `d ${m.d}`); break;
+    case 'acts': parts.push(m.layer != null && `${P(m.site)}${m.layer}${site}`, m.n_rows && `${m.n_rows} rows`); break;
+    case 'graph': parts.push(m.src_layer != null && `${P(m.src_site)}${m.src_layer}→${P(m.dst_site)}${m.dst_layer}`, m.method); break;
     case 'stack': parts.push(m.n != null && `${m.n} edit${m.n === 1 ? '' : 's'}`); break;
     case 'wdir': parts.push(layersText(m.layers)); break;
     case 'trajectory': parts.push(m.n_items && `${m.n_items} line set${m.n_items === 1 ? '' : 's'}`, (m.kinds || []).map(k => k === 'lens' ? 'logit lens' : 'trajectories').join(' + ')); break;
@@ -178,17 +179,20 @@ function renderLive(el) {
   const st = store.state, running = st.jobs.filter(j => j.status === 'running').length, finished = st.jobs.length - running;
   const nl = st.activeLoras.length, nAll = st.stack.length + nl;
   // attached LoRAs change what every tool sees, just like stack edits: they are listed (and detachable) inside the Stack
-  el.querySelector('.live-icons').innerHTML =
+  setHtml(el.querySelector('.live-icons'),
     `<button class="ico" data-act="rico" data-key="stack" title="Stack: ${st.stack.length} edit(s)${nl ? `, ${nl} LoRA(s) attached` : ''}"><b>Stack</b><span class="num">${nAll}</span></button>
-     <button class="ico" data-act="rico" data-key="jobs" title="Jobs: ${running} running, ${st.jobs.length} total"><b>Jobs</b><span class="num">${running}</span></button>`;
+     <button class="ico" data-act="rico" data-key="jobs" title="Jobs: ${running} running, ${st.jobs.length} total"><b>Jobs</b><span class="num">${running}</span></button>`);
   const loraPart = nl ? `<p class="empty">attached LoRAs (every tool sees them)</p>${st.activeLoras.map(loraRow).join('')}` : '';
-  el.querySelector('.live-body').innerHTML =
+  setHtml(el.querySelector('.live-body'),
     rsec('stack', 'Stack', nAll, (st.stack.length ? st.stack.map(stackRow).join('') + '<button class="clear" data-act="stackclear">clear stack</button>'
       : `<p class="empty">no edits${nl ? '' : ' — every tool sees the plain model'}</p>`) + loraPart) +
     rsec('model', 'Model', null, modelBody(st.model)) +
     rsec('jobs', 'Jobs', running ? `${running} running` : st.jobs.length,
-      (st.jobs.length ? st.jobs.map(jobRow).join('') : '<p class="empty">no jobs</p>') + (finished ? '<button class="clear" data-act="jobsclear">clear finished</button>' : ''));
+      (st.jobs.length ? st.jobs.map(jobRow).join('') : '<p class="empty">no jobs</p>') + (finished ? '<button class="clear" data-act="jobsclear">clear finished</button>' : '')));
 }
+// The status poll fires every second or so; rewriting unchanged HTML replaced the buttons under the pointer, so a click whose
+// mousedown and mouseup straddled a redraw was lost (Stack × / on-off often needed several tries). Only write real changes.
+function setHtml(node, html) { if (node && node.__html !== html) { node.innerHTML = html; node.__html = html; } }
 
 let histQ = '';
 function renderHistory(btn, pop) {
