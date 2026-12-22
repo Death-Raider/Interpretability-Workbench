@@ -420,7 +420,9 @@ def _pca3(x: torch.Tensor, standardize: bool = False):
     q = min(3, xc.shape[0], xc.shape[1])
     if q < 3:
         raise ValueError("need at least 3 points for a 3D PCA")
-    U, S, V = torch.pca_lowrank(xc, q=min(6, xc.shape[0], xc.shape[1]), center=False, niter=4)
+    with torch.random.fork_rng(devices=[xc.device] if xc.is_cuda else []):      # it starts from random numbers: same picture every time
+        torch.manual_seed(0)
+        U, S, V = torch.pca_lowrank(xc, q=min(6, xc.shape[0], xc.shape[1]), center=False, niter=4)
     coords = xc @ V[:, :3]
     total = (xc ** 2).sum().clamp(min=1e-12)
     return coords, (S[:3] ** 2 / total)

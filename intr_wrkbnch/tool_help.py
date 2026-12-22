@@ -116,6 +116,7 @@ HELP["load_model"] = r"""
 - `source`: a repo id such as `Qwen/Qwen3-0.6B`, a huggingface.co link, a folder, or an uploaded `.zip`.
 - `device`: `auto` picks the GPU if there is one. The test machine has a 4 GB GPU, so keep a single model loaded.
 - `dtype`: `bfloat16` is the default and what all reported numbers used.
+- `restore`: bring back the Stack, image and LoRAs you last had on this model. The server saves them as you change them and restores them by itself when it restarts (`WB_RESTORE=0` turns this off).
 
 **How to read the output.** A one-line confirmation with the source and device. Loading a new model **clears the intervention stack and detaches every LoRA**, because edits are tied to layer numbers and module names of the old model. Saved artifacts (vectors, SAEs, stacks) stay on disk but only make sense for the model they were made on (each artifact records its model).
 
@@ -598,6 +599,7 @@ HELP["train_sae"] = r"""
 - `activation`: `topk` (exactly `k` features per token; the default and what the reports used) or `relu` (L1 penalty `l1`).
 - `expansion`: dictionary size = d_model x expansion (8 gives 8,192 features on Qwen3-0.6B).
 - `k` 32 and `epochs` 20 are good starts. `resample_dead` re-initialises features that never fire.
+- `seed` (0): same seed and data = same result.
 
 **How to read the output**
 - **Val explained variance** (EV): how much of the activation's variance the SAE reconstructs on held-out tokens. The L8 TopK-4096 SAE reached 0.995.
@@ -1295,6 +1297,7 @@ HELP["train_transcoder"] = r"""
 - `skip`: add a dense linear term `x_in @ W_skip` to the prediction (a **skip transcoder**). It soaks up the part of the output that is just a linear function of the input, so the sparse features can specialise. The output reports how much variance the skip term explains alone, what the features alone explain, and what they add on top.
 - `condition`: `base`, `current`, `stack:<id>`, `lora:<id>` (with `+`) - which model version supplies the activations.
 - `dataset` (`corpus_mix`), `n_texts` 1500, `max_tokens` 60000, `expansion` 4 (4,096 features at d_model 1024), `k` 32, `steps` 3000.
+- `seed` (0): same seed and data = same result.
 - `confirm`: **off first**: it samples 40 texts, trains 50 steps and extrapolates time and GPU memory. Tick to train. Position 0 and massive-norm tokens are dropped from training.
 
 **How to read the output**
@@ -1318,6 +1321,7 @@ HELP["train_clt"] = r"""
 **Inputs that matter**
 - `layers`: one consecutive range, e.g. `4-8`.
 - `expansion` (features **per layer** = d_model x expansion), `k` (top-k per layer), `steps`, `batch`, `lr`, `dataset`, `n_texts`, `max_tokens`, `condition`.
+- `seed` (0): same seed and data = same result.
 - `confirm`: **off first**. It returns an ESTIMATE only: parameter count, GPU memory (weights + gradients + Adam + one batch), CPU memory of the collected activations, rough time (from a measured matmul speed on this machine), and a clear **FITS / DOES NOT FIT** line against the free GPU memory. Ticking confirm refuses to start when it does not fit.
 
 **Cost.** Parameters grow with the **square** of the layer count: the decoders are R(R+1)/2 blocks of `n x d`. On Qwen3-0.6B (d 1024, expansion 4) layers 4-8 are about 84 M parameters (about 1.7 GB on the GPU with Adam); all 28 layers are about 1.8 B parameters (about 30 GB): that needs a big GPU, or fewer layers / a smaller expansion. Collection keeps `tokens x 2R x d` fp16 values in RAM (about 3x that at its peak).
@@ -1361,6 +1365,7 @@ HELP["train_crosscoder"] = r"""
 **Inputs that matter**
 - `sources`: one per line `<layer> <site> <condition>`, e.g. `14 resid_post base` and `14 resid_post stack:30`. The first line is A, the second is B.
 - `dataset`, `n_texts`, `max_tokens`, `expansion` 4, `k` 32, `steps` 3000.
+- `seed` (0): same seed and data = same result.
 - `shared_bias`: on (default) uses one frozen bias for all sources, so a constant shift between them (a steering `add`) has to be carried by B-only features. Off lets per-source biases absorb it and it shows up only in the "bias shift" line.
 - `confirm`: off first for an estimate (collection runs the model once per distinct condition per text). Position 0 and massive-norm tokens are dropped.
 

@@ -187,11 +187,16 @@ def load_acts(aid: int) -> dict:
 class _Net(nn.Module):
     """Notebook SAE: encoder Linear(d,n), decoder Linear(n,d,bias=False), b_pre; relu(+L1) or topk."""
 
-    def __init__(self, d: int, n: int, activation: str, k: int):
+    def __init__(self, d: int, n: int, activation: str, k: int, seed: int = 0):
         super().__init__()
         self.activation, self.k = activation, k
-        self.encoder = nn.Linear(d, n)
-        self.decoder = nn.Linear(n, d, bias=False)
+        # nn.Linear's usual uniform init, but from our own generator: the server's global RNG is not touched
+        self.encoder = nn.utils.skip_init(nn.Linear, d, n)
+        self.decoder = nn.utils.skip_init(nn.Linear, n, d, bias=False)
+        g = torch.Generator().manual_seed(seed)
+        with torch.no_grad():
+            for p, fan_in in ((self.encoder.weight, d), (self.encoder.bias, d), (self.decoder.weight, n)):
+                p.uniform_(-fan_in ** -0.5, fan_in ** -0.5, generator=g)
         self.b_pre = nn.Parameter(torch.zeros(d))
         self.normalize_decoder()
 
@@ -223,9 +228,10 @@ class _Net(nn.Module):
 
 
 class _Trainer:
-    def __init__(self, net, acts, lr, batch, l1, device, val_frac=0.05):
+    def __init__(self, net, acts, lr, batch, l1, device, val_frac=0.05, seed=0):
         self.net, self.device, self.batch, self.l1 = net.to(device), device, batch, l1
-        perm = torch.randperm(len(acts))
+        self.g = torch.Generator().manual_seed(seed + 1)       # split, batch order, resampling
+        perm = torch.randperm(len(acts), generator=self.g)
         n_val = max(1, int(len(acts) * val_frac))
         # keep the data on the GPU when it is small enough, else stream batches from CPU
         self.on_dev = acts.numel() * 4 < 1.2e9 and device != "cpu"
@@ -244,7 +250,7 @@ class _Trainer:
     def epoch(self):
         net = self.net
         rec_sum = l0_sum = n = 0.0
-        order = torch.randperm(len(self.trn), device=self.trn.device)
+        order = torch.randperm(len(self.trn), generator=self.g).to(self.trn.device)
         for idx in order.split(self.batch):
             x = self._b(self.trn[idx])
             x_hat, z = net(x)
@@ -269,16 +275,16 @@ class _Trainer:
             return 0
         n_feat, d = net.decoder.weight.shape[1], net.decoder.weight.shape[0]
         cap = int(n_feat * max_frac)
-        sel = torch.randperm(len(self.trn), device=self.trn.device)[:8192]
+        sel = torch.randperm(len(self.trn), generator=self.g)[:8192].to(self.trn.device)
         pool = self._b(self.trn[sel])
-        dead = dead[torch.randperm(len(dead), device=dead.device)[:min(cap, len(pool))]]
+        dead = dead[torch.randperm(len(dead), generator=self.g)[:min(cap, len(pool))].to(dead.device)]
         if not len(dead):
             return 0
         x_hat, _ = net(pool)
         w = (pool - x_hat).norm(dim=-1).pow(2)
-        pick = pool[torch.multinomial(w, len(dead), replacement=False)]
+        pick = pool[torch.multinomial(w.cpu(), len(dead), replacement=False, generator=self.g).to(pool.device)]
         dirs = pick - net.b_pre
-        dirs = dirs + noise * torch.randn_like(dirs) * dirs.norm(dim=-1, keepdim=True) / (d ** 0.5)
+        dirs = dirs + noise * torch.randn(dirs.shape, generator=self.g).to(dirs) * dirs.norm(dim=-1, keepdim=True) / (d ** 0.5)
         dirs /= dirs.norm(dim=-1, keepdim=True).clamp(min=1e-8)
         net.decoder.weight[:, dead] = dirs.T
         net.encoder.weight[dead] = dirs * 0.2
@@ -315,6 +321,7 @@ class TrainIn(BaseModel):
     device: Literal["auto", "cuda", "cpu"] = "auto"
     resample_dead: bool = True
     resample_every: int = Field(5, description="epochs between dead-feature resamples (first window skipped)")
+    seed: int = Field(0, description="same seed and data = same result")
     name: str = ""
 
 
@@ -332,8 +339,8 @@ def train_sae(inp: TrainIn, ctx):
     x = raw * scale
     device = inp.device if inp.device != "auto" else ("cuda" if torch.cuda.is_available() else "cpu")
     ctx.log(f"{len(x)} tokens, d={d}, dict={n_feat}, input_scale={scale:.5f}, device={device}")
-    net = _Net(d, n_feat, inp.activation, inp.k)
-    tr = _Trainer(net, x, inp.lr, inp.batch, inp.l1, device)
+    net = _Net(d, n_feat, inp.activation, inp.k, inp.seed)
+    tr = _Trainer(net, x, inp.lr, inp.batch, inp.l1, device, seed=inp.seed)
     hist = {"recon": [], "L0": [], "val_EV": [], "alive_pct": []}
     n_resampled = 0
     for e in ctx.progress(range(inp.epochs), total=inp.epochs, desc="train SAE"):
@@ -366,7 +373,7 @@ def train_sae(inp: TrainIn, ctx):
     cfg = {"layer": meta["layer"], "site": meta["site"], "model": meta["model"], "activation": inp.activation,
            "k": inp.k if inp.activation == "topk" else None, "input_scale": scale, "d_in": d, "d_sae": n_feat,
            "dataset": meta.get("dataset"), "acts_artifact": inp.acts, "l1": inp.l1 if inp.activation == "relu" else None,
-           "expansion": inp.expansion, "epochs": inp.epochs, "n_tokens": int(len(x))}
+           "expansion": inp.expansion, "epochs": inp.epochs, "n_tokens": int(len(x)), "seed": inp.seed}
     if meta.get("modality") == "vision":
         cfg.update(modality="vision", grid=meta.get("grid"))
     sae = SAE.from_notebook_state({k: v.detach().cpu() for k, v in net.state_dict().items()}, cfg)

@@ -57,6 +57,7 @@ class CLTIn(BaseModel):
     steps: int = 3000
     lr: float = 1e-3
     batch: int = 1024
+    seed: int = Field(0, description="same seed and data = same result")
     condition: str = Field("base", description="base | current | stack:<id> | lora:<id> (combine with +): the model version to learn")
     confirm: bool = Field(False, description="False = only an ESTIMATE of memory (GPU + CPU), time and whether it fits. Tick to train.")
     name: str = ""
@@ -152,11 +153,11 @@ def train_clt_tool(inp: CLTIn, ctx):
     X, toks, st = C.collect_aligned(train_texts, srcs, inp.max_tokens, inp.max_length, ctx=ctx)
     ctx.log(f"collected {st['n_tokens']} tokens x {2 * R} sites ({st['dropped_outliers']} outliers dropped)")
     Xin, Yout = X[:, :R], X[:, R:]
-    clt, hist, met = K.train_clt(Xin, Yout, n, inp.k, inp.steps, inp.lr, inp.batch, dev, ctx, layers=layers)
+    clt, hist, met = K.train_clt(Xin, Yout, n, inp.k, inp.steps, inp.lr, inp.batch, dev, ctx, layers=layers, seed=inp.seed)
     n_tok = int(len(X))
     name = inp.name or f"clt_L{layers[0]}-{layers[-1]}_{inp.condition.replace(':', '').replace('+', '_')}_{inp.dataset}"
     clt.cfg.update({"name": name, "model": SESSION.source, "dataset": inp.dataset, "condition": inp.condition,
-                    "n_tokens": n_tok, "expansion": inp.expansion})
+                    "n_tokens": n_tok, "expansion": inp.expansion, "seed": inp.seed})
     ctx.log("feature statistics for browsing")
     stats = {}
     for i, l in enumerate(layers):
@@ -164,7 +165,7 @@ def train_clt_tool(inp: CLTIn, ctx):
     ev = dict(zip(map(str, layers), met["val_explained_variance_per_layer"]))
     meta = {"layers": layers, "k": inp.k, "d_sae": n, "expansion": inp.expansion, "dataset": inp.dataset,
             "condition": inp.condition, "n_tokens": n_tok, "val_fvu": dict(zip(map(str, layers), met["val_fvu_per_layer"])),
-            "val_fvu_mean": met["val_fvu_mean"], "model": SESSION.source}
+            "val_fvu_mean": met["val_fvu_mean"], "model": SESSION.source, "seed": inp.seed}
     aid, folder = _new_artifact_dir("clt", name, meta, SESSION.source)
     clt.save(folder)
     _save_browse(folder, stats, train_texts, toks, inp.max_length)

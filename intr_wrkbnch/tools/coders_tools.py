@@ -166,6 +166,7 @@ class TCIn(BaseModel):
     steps: int = 3000
     lr: float = 1e-3
     batch: int = 1024
+    seed: int = Field(0, description="same seed and data = same result")
     condition: str = Field("base", description="base | current | stack:<id> | lora:<id> (combine with +): the model version to learn")
     confirm: bool = Field(False, description="False = only ESTIMATE time + GPU memory (sample + 50 steps). Tick to train.")
     name: str = ""
@@ -233,7 +234,7 @@ def train_transcoder_tool(inp: TCIn, ctx):
     if not inp.confirm:                                                   # ---- estimate
         Xs, n_exp, collect_sec, t_step, mem = _estimate_run(
             train_texts, srcs, inp, dev, 2,
-            lambda Xs, bs: C.train_transcoder(Xs[:, 0], Xs[:, 1], n_feat, inp.k, 50, inp.lr, bs, dev, skip=inp.skip))
+            lambda Xs, bs: C.train_transcoder(Xs[:, 0], Xs[:, 1], n_feat, inp.k, 50, inp.lr, bs, dev, skip=inp.skip, seed=inp.seed))
         txt = _estimate_text(f"transcoder {what} ({n_feat} features, k={inp.k}, condition {inp.condition})",
                              n_exp, collect_sec, t_step, inp.steps, mem, dev)
         if len(layers) > 1:
@@ -293,7 +294,7 @@ def _train_vision_transcoder(inp: TCIn, ctx):
     if not inp.confirm:
         Xs, n_exp, collect_sec, t_step, mem = _estimate_run(
             train_files, srcs, inp, dev, 2,
-            lambda Xs, bs: C.train_transcoder(Xs[:, 0], Xs[:, 1], n_feat, inp.k, 50, inp.lr, bs, dev, skip=inp.skip), vision=True)
+            lambda Xs, bs: C.train_transcoder(Xs[:, 0], Xs[:, 1], n_feat, inp.k, 50, inp.lr, bs, dev, skip=inp.skip, seed=inp.seed), vision=True)
         txt = _estimate_text(f"vision transcoder {what} ({n_feat} features, k={inp.k}, {len(train_files)} pictures)",
                              n_exp, collect_sec, t_step, inp.steps, mem, dev)
         return _estimate_result(txt, Xs, n_exp, collect_sec, t_step, mem)
@@ -352,13 +353,13 @@ def _train_one_transcoder(inp: TCIn, ctx, lo: int, X: torch.Tensor, Xh: torch.Te
     blk = "vision block " if vision else "L"
     what = (f"{blk}{inp.layer} {inp.in_site} -> {blk}{lo} {inp.out_site}" if span else f"{blk}{inp.layer}") + (" + skip" if inp.skip else "")
     ctx.log(f"collected {len(X)} {unit}")
-    tc, hist, met = C.train_transcoder(X[:, 0], X[:, 1], n_feat, inp.k, inp.steps, inp.lr, inp.batch, dev, ctx, skip=inp.skip)
+    tc, hist, met = C.train_transcoder(X[:, 0], X[:, 1], n_feat, inp.k, inp.steps, inp.lr, inp.batch, dev, ctx, skip=inp.skip, seed=inp.seed)
     n_tok = int(len(X))
     del X
     sname = (f"tc_B{inp.layer}" if vision else f"tc_L{inp.layer}")
     cfg = {"layer": inp.layer, "out_layer": lo, "in_site": inp.in_site, "out_site": inp.out_site, "skip": inp.skip,
            "model": SESSION.source, "dataset": inp.dataset, "condition": inp.condition, "n_tokens": n_tok,
-           "expansion": inp.expansion, **({"modality": "vision"} if vision else {}),
+           "expansion": inp.expansion, "seed": inp.seed, **({"modality": "vision"} if vision else {}),
            "name": inp.name or (sname + (f"{inp.in_site}-{'B' if vision else 'L'}{lo}{inp.out_site}" if span else "") + ("_skip" if inp.skip else "")
                                 + f"_{inp.condition.replace(':', '').replace('+', '_')}_{inp.dataset}")}
     tc.cfg.update(cfg)
@@ -644,6 +645,7 @@ class CCIn(BaseModel):
     shared_bias: bool = Field(True, description="one frozen bias for all sources, so a constant shift between them (a steering "
                                                 "'add') must be carried by B-only features. Off: per-source biases absorb it "
                                                 "and the shift shows up only in the 'bias shift' line.")
+    seed: int = Field(0, description="same seed and data = same result")
     confirm: bool = Field(False, description="False = only ESTIMATE time + GPU memory (sample + 50 steps). Tick to train.")
     name: str = ""
 
@@ -668,18 +670,18 @@ def train_crosscoder_tool(inp: CCIn, ctx):
     if not inp.confirm:                                                   # ---- estimate
         Xs, n_exp, collect_sec, t_step, mem = _estimate_run(
             train_texts, sources, inp, dev, S,
-            lambda Xs, bs: C.train_crosscoder(Xs, n_feat, inp.k, 50, inp.lr, bs, dev, shared_bias=inp.shared_bias))
+            lambda Xs, bs: C.train_crosscoder(Xs, n_feat, inp.k, 50, inp.lr, bs, dev, shared_bias=inp.shared_bias, seed=inp.seed))
         txt = _estimate_text(f"crosscoder over {S} sources ({n_feat} features, k={inp.k})", n_exp, collect_sec, t_step,
                              inp.steps, mem, dev, "  (collection runs the model once per distinct condition per text)")
         return _estimate_result(txt, Xs, n_exp, collect_sec, t_step, mem)
 
     X, toks, st = C.collect_aligned(train_texts, sources, inp.max_tokens, inp.max_length, ctx=ctx)
     ctx.log(f"collected {st['n_tokens']} tokens x {S} sources ({st['dropped_outliers']} outliers dropped)")
-    cc, hist, met = C.train_crosscoder(X, n_feat, inp.k, inp.steps, inp.lr, inp.batch, dev, ctx, shared_bias=inp.shared_bias)
+    cc, hist, met = C.train_crosscoder(X, n_feat, inp.k, inp.steps, inp.lr, inp.batch, dev, ctx, shared_bias=inp.shared_bias, seed=inp.seed)
     cc.cfg.update({"name": inp.name or "cc_" + "_".join(f"L{L}{s.split('_')[0]}{'' if c == 'base' else '-' + c.replace(':', '')}"
                                                          for L, s, c in sources),
                    "sources": [list(s) for s in sources], "model": SESSION.source, "dataset": inp.dataset,
-                   "n_tokens": int(len(X)), "expansion": inp.expansion})
+                   "n_tokens": int(len(X)), "expansion": inp.expansion, "seed": inp.seed})
     stats = _feature_stats(cc, X, dev)
     n_tok = int(len(X))
     mean_shift = None
@@ -690,7 +692,7 @@ def train_crosscoder_tool(inp: CCIn, ctx):
             mean_shift[lab] = float(sh @ v / sh.norm().clamp(min=1e-12) / v.norm().clamp(min=1e-12))
     del X
     aid, folder = _new_artifact_dir("crosscoder", cc.cfg["name"],
-                                    {k: cc.cfg[k] for k in ("sources", "k", "model", "dataset", "n_tokens", "d_sae")}, SESSION.source)
+                                    {k: cc.cfg[k] for k in ("sources", "k", "model", "dataset", "n_tokens", "d_sae", "seed")}, SESSION.source)
     cc.save(folder)
     _save_browse(folder, stats, train_texts, toks, inp.max_length)
     ev = met["val_explained_variance_per_source"]

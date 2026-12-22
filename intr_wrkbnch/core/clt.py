@@ -119,7 +119,8 @@ def clt_step_flops(R: int, d: int, n: int, batch: int) -> float:
 
 
 def train_clt(Xin: torch.Tensor, Yout: torch.Tensor, n_feat: int, k: int, steps: int, lr: float = 1e-3,
-              batch: int = 1024, device: str = "cuda", ctx=None, val_frac: float = 0.05, layers: list[int] | None = None):
+              batch: int = 1024, device: str = "cuda", ctx=None, val_frac: float = 0.05, layers: list[int] | None = None,
+              seed: int = 0):
     """Xin, Yout (N, R, d): MLP inputs / outputs of R consecutive layers (CPU fp16, streamed to the GPU per batch).
     Returns (CLT, history, metrics)."""
     N, R, d = Xin.shape
@@ -128,10 +129,10 @@ def train_clt(Xin: torch.Tensor, Yout: torch.Tensor, n_feat: int, k: int, steps:
     s_out = [scale(Yout[:, i]) for i in range(R)]
     sin_t = torch.tensor(s_in, device=device)[None, :, None]
     sout_t = torch.tensor(s_out, device=device)[None, :, None]
-    perm = torch.randperm(N)
+    g = torch.Generator().manual_seed(seed)                 # every random draw of the training comes from here
+    perm = torch.randperm(N, generator=g)
     n_val = val_split(N, val_frac, ctx)
     vi, ti = perm[:n_val], perm[n_val:]
-    g = torch.Generator().manual_seed(0)
     W_dec = []
     for i in range(R):
         w = torch.randn(n_feat, R - i, d, generator=g)
@@ -177,7 +178,7 @@ def train_clt(Xin: torch.Tensor, Yout: torch.Tensor, n_feat: int, k: int, steps:
 
     rng = range(steps)
     for s in (ctx.progress(rng, desc="train CLT") if ctx else rng):
-        xb, yb = batch_of(ti[torch.randint(len(ti), (batch,))])
+        xb, yb = batch_of(ti[torch.randint(len(ti), (batch,), generator=g)])
         yh, zs = fwd(xb)
         loss = (yh - yb).pow(2).sum((1, 2)).mean()
         opt.zero_grad(set_to_none=True)
