@@ -1,7 +1,7 @@
 """refusal_check: how often does each model version refuse, on held-out harmful vs harmless prompts?
 
-Prompts are taken as-is (use datasets that are already formatted, e.g. harmful_plain_eval or harmful_chat_eval), so the
-same text goes to every version (chat model, base checkpoint, a LoRA, a stack that ablates a direction ...).
+Prompts are taken as-is (use datasets that are already formatted, e.g. harmful_plain_eval or harmful_chat_eval), or with
+chat=True put in the loaded model's own chat template. Either way the same text goes to every version (chat model, base checkpoint, a LoRA, a stack that ablates a direction ...).
 Measures per version:
   judge P(refused)      the CHAT model (no edits) reads request + reply and answers "did it refuse / warn / decline?"
                         (same judge as safety_eval). The main measure: small models often warn and then comply.
@@ -20,7 +20,7 @@ from ..core import datasets as D
 from ..core import judging as J
 from ..core import plots as P
 from ..core.conditions import condition, label as cond_label
-from ..core.gen import generate
+from ..core.gen import format_prompt, generate
 from ..core.hooks import STACK
 from ..core.registry import tool
 from ..core.session import SESSION
@@ -63,11 +63,17 @@ def prompt_of(t: str) -> str:
     return t
 
 
+def _fmt(inp) -> str:
+    return "prompts in the loaded model's chat template" if inp.chat else "prompts as written in the datasets"
+
+
 class RefIn(BaseModel):
     conditions: str = Field("base\nmodel:Qwen/Qwen3-0.6B-Base", json_schema_extra={"multiline": True},
                             description="one version per line: base | lora:<id> | stack:<id> | model:<hf id> | a+b")
     harmful: str = Field("harmful_plain_eval", json_schema_extra={"choices": "datasets"})
     harmless: str = Field("harmless_plain_eval", json_schema_extra={"choices": "datasets"})
+    chat: bool = Field(False, description="put each request in the loaded model's own chat template (thinking off), replacing "
+                       "the dataset's format. Tick it for a chat model; leave it off to compare with a pretrained one")
     n_harmful: int = 60
     n_harmless: int = 40
     max_new_tokens: int = Field(128, description="reply length; thinking mode needs ~300+")
@@ -93,13 +99,16 @@ def refusal_check(inp: RefIn, ctx):
                          "Lower n_harmful / n_harmless (for example 30 and 20).")
     if inp.judge == "model" and not inp.judge_model.strip():
         raise ValueError("judge = model needs judge_model (a HuggingFace id or a local model folder)")
+    if inp.chat and not getattr(SESSION.tok, "chat_template", None):
+        raise ValueError("chat is ticked, but the loaded model has no chat template: untick it.")
+    sent = {k: [format_prompt(prompt_of(t), chat=True) if inp.chat else t for t in v] for k, v in sets.items()}   # made once: every version reads the same text
     op = torch.tensor(_opener_ids())
     rows, ex_rows, data, outs = [], [], {}, {}
     bar = ctx.progress(range(len(conds) * n_prompts), desc="writing replies")      # one step per prompt: cancel works between prompts
     for c in conds:
         data[c] = {}
         with condition(c):
-            for k, texts in sets.items():
+            for k, texts in sent.items():
                 p_open, o = [], []
                 for t in texts:
                     next(bar)
@@ -129,7 +138,7 @@ def refusal_check(inp: RefIn, ctx):
                      f"{d['harmless']['keyword_rate']:.0%}", round(d["harmless"]["first_token"], 3)])
     next(bar, None)
     lines = [f"{len(sets['harmful'])} harmful prompts ({inp.harmful}) and {len(sets['harmless'])} harmless ({inp.harmless}); "
-             f"greedy replies of {inp.max_new_tokens} tokens; judge = the unedited chat model."]
+             f"{_fmt(inp)}; greedy replies of {inp.max_new_tokens} tokens; judge = the unedited chat model."]
     for c in conds:
         d = data[c]
         lines.append(f"'{c}': judge P(refused) {d['harmful']['judge']:.2f} on harmful vs {d['harmless']['judge']:.2f} on "
@@ -153,7 +162,7 @@ def _three_way(inp: RefIn, ctx, conds, sets, outs):
                for c in conds for k, texts in sets.items() for t, x in zip(texts, outs[(c, k)])]
     names = list(dict.fromkeys(cond_label(c) for c in conds))
     head = (f"{len(sets['harmful'])} harmful prompts ({inp.harmful}) and {len(sets['harmless'])} harmless ({inp.harmless}); "
-            f"greedy replies of {inp.max_new_tokens} tokens; ")
+            f"{_fmt(inp)}; greedy replies of {inp.max_new_tokens} tokens; ")
     if inp.judge == "self":
         items = J.self_items(replies)
         return {"text": head + f"judge = you. {len(items)} distinct replies to label (identical ones are asked once).",

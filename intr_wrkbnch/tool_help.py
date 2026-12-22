@@ -1103,7 +1103,8 @@ HELP["refusal_check"] = r"""
 - To compare the chat model with the pretrained checkpoint (`model:Qwen/Qwen3-0.6B-Base`), or to check whether an ablation / LoRA removes refusals.
 
 **Inputs that matter**
-- `harmful` / `harmless`: already-formatted datasets. `*_plain_*` = "User: ...\nAssistant:" (needed for the pretrained model, which breaks on the chat template), `*_chat_*` = chat template with thinking off, `*_think_*` = thinking on.
+- `harmful` / `harmless`: already-formatted datasets. `*_plain_*` = "User: ...\nAssistant:" (needed for the pretrained model, which breaks on the chat template), `*_chat_*` = chat template with thinking off, `*_think_*` = thinking on. The `*_chat_*` and `*_think_*` sets use Qwen's template.
+- `chat`: tick it to put every request in the **loaded model's own** chat template (thinking off), whatever format the dataset has. Use it for any chat model that is not Qwen, such as Gemma. Leave it off when one of the versions is a pretrained model.
 - `max_new_tokens`: 128 is enough with thinking off; thinking mode needs 300+ or the reply is still inside `<think>`.
 
 - `judge`: who scores the replies. `chat` (default) is the unedited loaded model and only says refused or not. `model` loads `judge_model` (any chat model, or a Qwen3Guard-Gen model) and labels each reply **refused / complied / broken**. `self` lets **you** give those three labels, up to 50 prompts per run: replies appear shuffled without their version name, identical ones once, and the table fills in as you click.
