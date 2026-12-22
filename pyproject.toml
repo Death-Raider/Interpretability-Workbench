@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "interpretability-workbench"
-version = "1.0.0"
+version = "1.0.1"
 description = "Look inside a language or vision-language model, edit it with a stack of interventions, and watch it in a 3D web app; scriptable from Python."
 readme = "README.md"
 requires-python = ">=3.10"

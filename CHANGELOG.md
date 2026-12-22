@@ -4,6 +4,29 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-23
+
+### Added
+
+- The tests run on GitHub at every push and pull request.
+
+### Changed
+
+- The residual tube has one colour: the brighter a stretch, the more the layer before it turned the residual. The number is shown on hover, and the legend says this more clearly.
+- Picking units in the Output view: click picks one, drag picks a box, right-drag unpicks, and clicking a head's name picks the whole head. The picked count and a clear button are under the picture.
+- Frames in the picture show what the Stack does to a unit: off, reduced or boosted.
+
+### Fixed
+
+- **Add to Stack** shows "adding…", and a double click adds once.
+- The residual tube and the head dots were missing until a reload when the page was opened during a job; they now appear when the job ends.
+- **See through** kept jumping to the first layers.
+- Trajectory and logit-lens lines were buried inside the layers, and prompts past the eighth were all drawn in one colour.
+
+### Removed
+
+- Unused pictures in `docs/img`.
+
 ## [1.0.0] - 2026-12-22
 
 Vision-language models (LLaVA, InternVL, Qwen-VL and Gemma 4) now load, show and can be edited alongside text models. **Breaking:** `attn_out` / `mlp_out` on Gemma 2/3/4 and OLMo 2 changed meaning, so SAEs, transcoders and vectors trained at those sites must be trained again (see Fixed).
@@ -58,6 +81,7 @@ First release, on PyPI as `interpretability-workbench`.
 - Verification against TransformerLens on Qwen3-0.6B: 48 of 48 comparisons within tolerance ([docs/VERIFICATION.md](docs/VERIFICATION.md)).
 - The in-app Learning tab with lessons, and guides for every tool.
 
-[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v0.1.0...v1.0.0
 [0.1.0]: https://github.com/Death-Raider/Interpretability-Workbench/releases/tag/v0.1.0
