@@ -150,7 +150,10 @@ table.mm tr.sel th { color: var(--text); font-weight: 700; }
 .ov-note { font-size: var(--fs-xs); margin-left: var(--sp-2); }
 .ov-act.off { opacity: .55; }
 .ov-act .nf { width: 64px; }
-.ov-cv { cursor: crosshair; }
+.ov-cv { cursor: crosshair; user-select: none; }
+.ov-box { position: absolute; box-sizing: border-box; pointer-events: none; border: 1px solid #fff; box-shadow: 0 0 0 1px #000; background: rgba(255,95,168,.25); }
+.ov-box.rm { border-style: dashed; background: rgba(0,0,0,.4); }
+.ov .vk-main .insp-readout { height: 4.3em; }
 .insp-sec[hidden] { display: none; }
 
 /* vision dictionaries: text-only fields of a feature form fold away */

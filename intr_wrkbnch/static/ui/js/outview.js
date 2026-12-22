@@ -1,7 +1,8 @@
 // "Output" view of a component, the counterpart of the weight view (wview.js): instead of the weights it shows what the component produced for a
 // prompt, one cell per unit (MLP neuron / attention-head dimension / residual dim) for one token, the last token, or the largest over all tokens.
 // Next to the picture: a card about one unit (its value at every token, the tokens an MLP neuron writes toward / against), the strongest units, and
-// the edit box. Click or drag over cells to pick units, or let the slider pick everything above a size; "Add to Stack" then scales the picked units
+// the edit box. Click a cell to pick / unpick it, drag a box to pick, right-click or right-drag to unpick (with one row per head, a head's name stands
+// for the whole head), or let the slider pick everything above a size; "Add to Stack" then scales the picked units
 // (x0 = switch them off, the same as neuron ablation) on that component's site, or, inverted, everything EXCEPT them. The edit is a removable Stack
 // item, and the picture is re-read with the Stack applied so the effect shows up right here.
 // Vision-encoder blocks (vis_mlp_neurons / vis_attn_heads, vision-language models) use the same view for the active IMAGE: a patch choice instead of the prompt
@@ -36,7 +37,8 @@ export function outputView(layer, site, unit, w) {
         <div class="wv-ctl"><label class="wv-thr">pick every ${unit} with |value| ≥ <input type="range" class="ov-thr" min="0" max="100" step="0.5" value="0"> <b class="ov-thrv">off</b></label></div>
         <div class="wv-stage"><canvas class="wv-cv ov-cv"></canvas><span class="wv-loading muted">reading…</span></div>
         <div class="vk-key"></div>
-        <div class="insp-readout muted ov-read" aria-live="polite">click a cell, or drag across several, to pick ${unit}s</div>
+        <div class="vk-row ov-picks"><span class="ov-count"><b>0</b> picked</span><button type="button" class="ov-unpick" disabled>clear</button></div>
+        <div class="insp-readout muted ov-read" aria-live="polite"></div>
       </div>
       <div class="vk-side scroll">
         <div class="vk-card ov-card" hidden></div>
@@ -53,24 +55,38 @@ export function outputView(layer, site, unit, w) {
     <div class="insp-stats muted ov-meta"></div>`;
   const q = s => box.querySelector(s);
   const cv = q('.ov-cv'), ctx = cv.getContext('2d'), load = q('.wv-loading'), read = q('.ov-read'), main = q('.vk-main'), side = q('.vk-side'), stage = q('.wv-stage'),
-    promptIn = q('.ov-prompt'), tokSel = q('.ov-tok'), patchSel = q('.ov-patch'), posSel = q('.ov-pos'), stackCk = q('.ov-stack'), thr = q('.ov-thr'), thrV = q('.ov-thrv'), countEl = q('.ov-count b'),
+    promptIn = q('.ov-prompt'), tokSel = q('.ov-tok'), patchSel = q('.ov-patch'), posSel = q('.ov-pos'), stackCk = q('.ov-stack'), thr = q('.ov-thr'), thrV = q('.ov-thrv'), countEls = box.querySelectorAll('.ov-count b'), unpick = q('.ov-unpick'),
     meta = q('.ov-meta'), invCk = q('.ov-inv'), card = q('.ov-card'), topBox = q('.ov-top'), act = q('.ov-act'), keyBox = q('.vk-key');
   if (!vis) promptIn.value = store.state.moe?.prompt || 'The capital of France is';
   const maps = new Map();                                       // vision: unit -> its map over the patches, for what the grid shows now
   let mapTimer = 0, askedImage = null;
   const pic = vis ? patchPic((r, c) => choosePatch(`${r},${c}`)) : null;
-  let D = null, vals = null, view = null, pick = new Set(), req = 0, painting = null, G = null, top = [], focus = -1, chosen = false, hover = -1;
+  let D = null, vals = null, view = null, pick = new Set(), req = 0, drag = null, adding = false, G = null, top = [], focus = -1, chosen = false, hover = -1;
 
   const stacked = () => {                                       // units already scaled / zeroed on this site by a Stack item
     const s = new Map();
     for (const iv of store.state.stack || []) {
       if (!iv.enabled || iv.layer !== layer || iv.site !== site || !['scale', 'zero'].includes(iv.kind)) continue;
       const f = iv.kind === 'zero' ? 0 : iv.params?.factor;
-      for (const d of iv.params?.dims || []) s.set(d, f);
+      for (const d of iv.params?.dims || []) s.set(d, (s.get(d) ?? 1) * f);   // several items on one unit multiply
     }
     return s;
   };
+  const stackKind = f => (f === 0 ? 'off' : Math.abs(f) < 1 ? 'low' : f === 1 ? null : 'up');   // off / reduced / boosted or flipped
+  const stackColor = k => {                                     // the Stack tags' and 3D scene's colours (tokens.css); off = light grey
+    const v = {low: '--ablate', up: '--modified'}[k];
+    return v ? getComputedStyle(document.documentElement).getPropertyValue(v).trim() : '#e6e6e6';
+  };
+  const stackText = (on, i) => (on.has(i) && on.get(i) !== 1 ? ` · Stack ×${fmt(on.get(i))}` : '');
+  function stackKey(on) {                                       // "on the Stack: 630 off (×0) · 697 reduced · 12 boosted"
+    const parts = [['off', 'off (×0)'], ['low', 'reduced'], ['up', 'boosted']].map(([kind, name]) => {
+      const k = [...on].filter(([i, f]) => i < D.n && stackKind(f) === kind).length;
+      return k ? `<span style="color:${stackColor(kind)}">${k} ${name}</span>` : '';
+    }).filter(Boolean);
+    return parts.length ? ` · on the Stack: ${parts.join(' · ')}` : '';
+  }
   const headed = () => (site === 'attn_heads' || site === 'vis_attn_heads') && hd > 0 && D.n % hd === 0;
+  const hint = () => `click = pick one ${unit} · drag = pick a box · right-drag = unpick${D && headed() ? " · click a head's name = pick the whole head" : ''}`;
   const uname = i => (headed() ? `H${Math.floor(i / hd)}·${i % hd}` : `#${i}`);
   const patchText = () => (Array.isArray(D.patch) ? `at patch (${D.patch.join(',')})` : D.patch === 'mean' ? 'average over all patches' : 'strongest over all patches');
   const tokAt = () => (tokSel.value === 'max' ? -1 : tokSel.value === 'last' ? D.T - 1 : +tokSel.value);
@@ -125,8 +141,9 @@ export function outputView(layer, site, unit, w) {
       const [x, y, cw, ch] = cellRect(i), bw = Math.max(cw, grow), bh = Math.max(ch, grow);
       ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.strokeRect(x - (bw - cw) / 2 + .5, y - (bh - ch) / 2 + .5, Math.max(1, bw - 1), Math.max(1, bh - 1));
     };
-    for (const i of on.keys()) if (i < n) frame(i, '#5aa9ff', 1);
-    for (const i of pick) { const [x, y, cw, ch] = cellRect(i); ctx.fillStyle = '#ff5fa8'; ctx.fillRect(x, y, cw, ch); frame(i, '#fff', 2); }
+    const col = {off: stackColor('off'), low: stackColor('low'), up: stackColor('up')};
+    for (const [i, f] of on) if (i < n && stackKind(f)) frame(i, col[stackKind(f)], 1);
+    for (const i of pick) { const [x, y, cw, ch] = cellRect(i); ctx.fillStyle = '#ff5fa8'; ctx.fillRect(x, y, cw, ch); if (cw >= 8 && ch >= 8) frame(i, '#fff', 2); }   // small cells: a frame would turn them white
     if (headed()) {
       ctx.fillStyle = 'rgba(255,255,255,.75)'; ctx.font = '10px sans-serif'; ctx.textBaseline = 'middle';
       const every = Math.max(1, Math.ceil(11 / G.ch));
@@ -145,7 +162,7 @@ export function outputView(layer, site, unit, w) {
     topBox.innerHTML = top.map(i => `<button type="button" class="vk-item${i === focus ? ' on' : ''}" data-i="${i}"><span>${uname(i)}</span><code>${fmt(view[i])}</code><span class="vk-meter"><i class="${view[i] < 0 ? 'neg' : ''}" style="width:${(100 * Math.abs(view[i]) / mx).toFixed(1)}%"></i></span></button>`).join('');
     topBox.querySelectorAll('[data-i]').forEach(b => {
       const i = +b.dataset.i;
-      b.onmouseenter = () => { hover = i; draw(); read.textContent = `${unit} ${uname(i)} = ${fmt(view[i])}`; };
+      b.onmouseenter = () => { hover = i; draw(); read.textContent = `${unit} ${uname(i)} = ${fmt(view[i])}${stackText(stacked(), i)}`; };
       b.onmouseleave = () => { hover = -1; draw(); };
       b.onclick = () => setFocus(i);
     });
@@ -190,16 +207,17 @@ export function outputView(layer, site, unit, w) {
   }
 
   function edits() {                                            // picks changed: counts, the edit box and the key under the picture
-    const nPick = pick.size; countEl.textContent = nPick;
+    const nPick = pick.size; countEls.forEach(c => { c.textContent = nPick; });
+    unpick.disabled = !nPick;
     act.classList.toggle('off', !nPick);
-    act.querySelectorAll('input,select,button').forEach(x => { x.disabled = !nPick; });
+    act.querySelectorAll('input,select,button').forEach(x => { x.disabled = !nPick || (adding && x.matches('.ov-add')); });
     thrV.textContent = view && +thr.value ? `${fmt(thrAbs())} (${nPick} picked)` : 'off';
   }
   function refresh() {
     if (!view) return;
     const t = vis ? 0 : tokAt(), tl = vis ? patchText() : t < 0 ? 'largest over all tokens' : `token ${t} “${tokText(D.tokens[t])}”`, on = stacked(), p = clip(), mx = vmax();
     keyBox.innerHTML = colorKey(`−${fmt(p)}`, `+${fmt(p)}`, mx > p ? `clipped, max ${fmt(mx)}` : '');
-    meta.innerHTML = `${at} ${esc(site)} · ${D.n} ${unit}s · ${esc(tl)} · largest |value| ${fmt(mx)}${on.size ? ` · <span style="color:#5aa9ff">${on.size} already scaled by the Stack (blue frame)</span>` : ''}`;
+    meta.innerHTML = `${at} ${esc(site)} · ${D.n} ${unit}s · ${esc(tl)} · largest |value| ${fmt(mx)}${stackKey(on)}`;
     edits(); listTop(); showCard(); draw(); fitSide(w, main, side); draw();
   }
   function setFocus(i) {
@@ -211,7 +229,7 @@ export function outputView(layer, site, unit, w) {
   box.focusUnit = setFocus;                                     // the weight view's "see this neuron's output"
 
   async function fetchVis() {
-    const my = ++req; load.hidden = false; load.classList.remove('err'); load.textContent = D ? 'reading…' : 'reading… the vision encoder runs once, this can take a while';
+    const my = ++req; endDrag(); load.hidden = false; load.classList.remove('err'); load.textContent = D ? 'reading…' : 'reading… the vision encoder runs once, this can take a while';
     askedImage = store.state.model?.image_version ?? null;
     const use_stack = stackCk.checked;
     try {
@@ -222,7 +240,7 @@ export function outputView(layer, site, unit, w) {
       const one = posSel.value === 'one';
       posSel.querySelector('[value=one]')?.remove();
       if (d.position != null) { const o = el('option'); o.value = 'one'; o.textContent = `patch (${d.patch.join(',')}) only`; posSel.append(o); if (one) posSel.value = 'one'; }
-      pick = new Set([...pick].filter(i => i < d.n)); pickView(); load.hidden = true; read.textContent = `click a cell, or drag across several, to pick ${unit}s`; refresh();
+      pick = new Set([...pick].filter(i => i < d.n)); pickView(); load.hidden = true; read.textContent = hint(); refresh();
     } catch (e) {
       if (my !== req) return;
       D = view = null; pick = new Set(); ctx.clearRect(0, 0, cv.width, cv.height); card.hidden = true; topBox.innerHTML = meta.innerHTML = keyBox.innerHTML = ''; q('.ov-img').textContent = '';
@@ -233,7 +251,7 @@ export function outputView(layer, site, unit, w) {
 
   async function fetchOut() {
     if (vis) return fetchVis();
-    const my = ++req; load.hidden = false; load.classList.remove('err'); load.textContent = 'reading…';
+    const my = ++req; endDrag(); load.hidden = false; load.classList.remove('err'); load.textContent = 'reading…';
     try {
       const qs = new URLSearchParams({layer, site, prompt: promptIn.value, use_stack: stackCk.checked});
       const d = await api(`/api/model/site_out?${qs}`);
@@ -242,37 +260,85 @@ export function outputView(layer, site, unit, w) {
       const keep = tokSel.value;
       tokSel.innerHTML = `<option value="last">last</option><option value="max">largest over all</option>` + d.tokens.map((t, i) => `<option value="${i}">${i}: ${esc(tokText(t))}</option>`).join('');
       tokSel.value = [...tokSel.options].some(o => o.value === keep) ? keep : 'last';
-      pick = new Set([...pick].filter(i => i < d.n)); pickView(); load.hidden = true; read.textContent = `click a cell, or drag across several, to pick ${unit}s`; refresh();
+      pick = new Set([...pick].filter(i => i < d.n)); pickView(); load.hidden = true; read.textContent = hint(); refresh();
     } catch (e) { if (my === req) { load.hidden = false; load.classList.add('err'); load.textContent = e.message; } }
   }
 
-  const cellAt = e => {
-    if (!G) return -1;
-    const r = cv.getBoundingClientRect(), x = (e.clientX - r.left - cv.clientLeft) * cv.width / cv.clientWidth - G.L, y = (e.clientY - r.top - cv.clientTop) * cv.height / cv.clientHeight;
-    const c = Math.floor(x / G.cw), i = Math.floor(y / G.ch) * G.cols + c;
-    return x >= 0 && y >= 0 && c < G.cols && i < D.n ? i : -1;
-  };
-  cv.addEventListener('pointerdown', e => { if (!view) return; const i = cellAt(e); if (i < 0) return; cv.setPointerCapture(e.pointerId); painting = !pick.has(i); thr.value = 0; last = i; paint(i); setFocus(i); });
-  cv.addEventListener('pointermove', e => {
-    if (!view) return; const i = cellAt(e);
-    if (i < 0) { read.textContent = `click a cell, or drag across several, to pick ${unit}s`; return; }
-    read.textContent = `${unit} ${uname(i)} = ${fmt(view[i])}${pick.has(i) ? ' · picked' : ''}`;
-    if (painting !== null) { paint(i, last); last = i; }
-  });
-  let last = -1;                                                // the cell the drag was on before
-  const stop = () => { painting = null; };
-  cv.addEventListener('pointerup', stop); cv.addEventListener('pointercancel', stop);
-  function paint(i, from = i) {                                 // every cell on the line since the last mouse position: a fast drag skips over cells
-    const c0 = from % G.cols, r0 = Math.floor(from / G.cols), dc = i % G.cols - c0, dr = Math.floor(i / G.cols) - r0, steps = Math.max(1, Math.abs(dc), Math.abs(dr));
-    for (let k = 0; k <= steps; k++) {
-      const j = (r0 + Math.round(dr * k / steps)) * G.cols + c0 + Math.round(dc * k / steps);
-      if (j < D.n) { if (painting) pick.add(j); else pick.delete(j); }
-    }
-    edits(); draw();
+  // Picking: a press and release on one cell toggles it, a drag takes the box of cells between the two ends; the right button unpicks.
+  const sel = el('div', 'ov-box'); sel.hidden = true; stage.append(sel);
+  function hit(e, clamp) {                                      // {c, r, label} under the pointer; clamp: the nearest one when it is outside
+    if (!G || !view) return null;
+    const b = cv.getBoundingClientRect(), x = (e.clientX - b.left - cv.clientLeft) * cv.width / cv.clientWidth, y = (e.clientY - b.top - cv.clientTop) * cv.height / cv.clientHeight;
+    const c = Math.floor((x - G.L) / G.cw), r = Math.floor(y / G.ch), label = headed() && x < G.L;
+    if (!clamp && (x < 0 || y < 0 || r >= G.rows || (!label && (c < 0 || c >= G.cols || r * G.cols + c >= D.n)))) return null;
+    return {c: Math.max(0, Math.min(G.cols - 1, c)), r: Math.max(0, Math.min(G.rows - 1, r)), label};
   }
+  function span(d) {                                            // the box's first/last column and row; started on a head's name: whole rows
+    return [d.label ? 0 : Math.min(d.c0, d.c1), d.label ? G.cols - 1 : Math.max(d.c0, d.c1), Math.min(d.r0, d.r1), Math.max(d.r0, d.r1)];
+  }
+  function outline() {                                          // an element over the canvas, so dragging never redraws the grid
+    const [c0, c1, r0, r1] = span(drag), k = cv.clientWidth / cv.width;
+    const x = drag.label ? 0 : Math.round(G.L + c0 * G.cw), y = Math.round(r0 * G.ch);
+    Object.assign(sel.style, {left: `${cv.offsetLeft + cv.clientLeft + x * k}px`, top: `${cv.offsetTop + cv.clientTop + y * k}px`,
+      width: `${Math.max(3, (Math.round(G.L + (c1 + 1) * G.cw) - x) * k)}px`, height: `${Math.max(3, (Math.round((r1 + 1) * G.ch) - y) * k)}px`});
+    sel.classList.toggle('rm', drag.rm); sel.hidden = false;
+  }
+  const onEsc = e => {                                          // Esc drops the box only, the window under it stays
+    if (!box.isConnected) return endDrag();
+    if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); endDrag(); }
+  };
+  function endDrag() { if (!drag) return; drag = null; sel.hidden = true; read.textContent = hint(); window.removeEventListener('keydown', onEsc, true); }
+  const noMenu = e => e.preventDefault();
+  function release() {
+    const d = drag, one = d.r0 === d.r1 && (d.label || d.c0 === d.c1), [c0, c1, r0, r1] = span(d), ids = [];
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) { const i = r * G.cols + c; if (i < D.n) ids.push(i); }
+    const add = !d.rm && !(one && ids.every(i => pick.has(i)));   // a single cell or head toggles, a box only adds
+    endDrag();
+    if (d.rm) { window.addEventListener('contextmenu', noMenu, true); setTimeout(() => window.removeEventListener('contextmenu', noMenu, true), 100); }   // released outside the canvas
+    const before = pick.size;
+    for (const i of ids) if (add) pick.add(i); else pick.delete(i);
+    read.textContent = `${add ? 'picked' : 'unpicked'} ${Math.abs(pick.size - before)} ${unit}s`;
+    thr.value = 0; edits();
+    if (one && !d.label && ids.length) setFocus(ids[0]); else draw();
+  }
+  cv.addEventListener('contextmenu', noMenu);
+  cv.addEventListener('pointerdown', e => {
+    const mouse = e.pointerType === 'mouse';
+    if (drag || (mouse && e.button !== 0 && e.button !== 2)) return;
+    const h = hit(e); if (!h) return;
+    cv.setPointerCapture(e.pointerId);
+    drag = {id: e.pointerId, rm: mouse && e.button === 2, label: h.label, r0: h.r, c0: h.c, r1: h.r, c1: h.c};
+    window.addEventListener('keydown', onEsc, true); outline();
+  });
+  cv.addEventListener('pointermove', e => {
+    if (!view) return;
+    if (drag) {
+      if (e.pointerId !== drag.id) return;
+      const h = hit(e, true); drag.r1 = h.r; drag.c1 = h.c; outline();
+      const [c0, c1, r0, r1] = span(drag);
+      read.textContent = `${drag.rm ? 'unpick' : 'pick'} ${drag.label ? `${r1 - r0 + 1} head(s)` : `a box of ${r1 - r0 + 1} × ${c1 - c0 + 1}`} · Esc cancels`;
+      return;
+    }
+    const h = hit(e);
+    cv.style.cursor = h?.label ? 'pointer' : '';
+    if (!h) { read.textContent = hint(); return; }
+    if (h.label) {
+      let all = true; for (let i = h.r * hd; all && i < (h.r + 1) * hd; i++) all = pick.has(i);
+      read.textContent = `head H${h.r}: click to ${all ? 'unpick' : 'pick'} all ${hd} dims`; return;
+    }
+    const i = h.r * G.cols + h.c;
+    read.textContent = `${unit} ${uname(i)} = ${fmt(view[i])}${stackText(stacked(), i)}${pick.has(i) ? ' · picked' : ''}`;
+  });
+  cv.addEventListener('pointerup', e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const h = hit(e, true); if (!h) return endDrag();
+    drag.r1 = h.r; drag.c1 = h.c; release();
+  });
+  cv.addEventListener('pointercancel', endDrag);
+  cv.addEventListener('lostpointercapture', endDrag);           // after pointerup there is nothing left to drop
 
   thr.addEventListener('input', () => { if (!view) return; const t = thrAbs(); pick = new Set(); if (+thr.value) for (let i = 0; i < view.length; i++) if (Math.abs(view[i]) >= t) pick.add(i); edits(); draw(); });
-  q('.ov-clear').onclick = () => { pick = new Set(); thr.value = 0; edits(); draw(); };
+  q('.ov-clear').onclick = unpick.onclick = () => { pick = new Set(); thr.value = 0; read.textContent = hint(); edits(); draw(); };
   act.querySelectorAll('[data-f]').forEach(b => { b.onclick = () => { q('.ov-factor').value = b.dataset.f; }; });
   stackCk.onchange = fetchOut; q('.ov-reload').onclick = fetchOut;
   if (vis) {
@@ -289,19 +355,25 @@ export function outputView(layer, site, unit, w) {
     promptIn.addEventListener('change', fetchOut);
   }
 
-  q('.ov-add').onclick = async () => {
-    if (!D) return;
+  const addBtn = q('.ov-add');
+  addBtn.onclick = async () => {
+    if (!D || adding) return;
     const inv = invCk.checked, ids = inv ? [...Array(D.n).keys()].filter(i => !pick.has(i)) : [...pick].sort((a, b) => a - b);
     if (!pick.size) return toast(`pick at least one ${unit} first`, 'err');
     if (!ids.length) return toast('nothing left to change', 'err');
     const f = parseFloat(q('.ov-factor').value);
     if (!Number.isFinite(f)) return toast('the factor is not a number', 'err');
+    const sent = [...pick], label0 = addBtn.textContent;        // the picks as they are now: they may change while the model is busy
+    adding = true; addBtn.disabled = true; addBtn.textContent = 'adding…';
     try {
       const one = posSel.value === 'one';                       // vision: only the patch the grid shows
       const r = await runTool('stack_add', {kind: 'scale', layers: String(layer), site, positions: one ? String(D.position) : posSel.value, dims: ids.join(','), factor: f,
         label: `${at} ${unit}s ×${f}${inv ? ` (all but ${pick.size})` : ` (${ids.length})`}${one ? ` patch (${D.patch.join(',')})` : ''}`});
-      toast(r.text || `added: ${ids.length} ${unit}s × ${f}`); pick = new Set(); thr.value = 0; edits(); poll(); setTimeout(fetchOut, 400);
+      toast(r.text || `added: ${ids.length} ${unit}s × ${f}`); for (const i of sent) pick.delete(i);
+      if (!pick.size) thr.value = 0;
+      edits(); draw(); poll(); setTimeout(fetchOut, 400);
     } catch (e) { toast(e.message, 'err'); }
+    finally { adding = false; addBtn.textContent = label0; edits(); }
   };
   const off = store.on('stack', () => { if (!box.isConnected) return off(); refresh(); });
   const relayout = () => { if (view) { draw(); fitSide(w, main, side); draw(); } };

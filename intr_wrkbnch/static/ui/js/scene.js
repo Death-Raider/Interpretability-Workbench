@@ -855,8 +855,15 @@ export function initScene(el) {
   const lerpMix = (a, b, t) => new THREE.Color(a).lerp(new THREE.Color(b), t);
   // ---------- the model as measured: residual stream, activations of the prompt, strongest units, layer-to-layer agreement (one prompt, last token)
   let trace = {key: '', busy: false, data: null, err: ''};
+  const traceKey = () => `${st.structure?.model?.source}|${st.moe.prompt}|${(st.stack || []).map(i => i.id + ':' + i.enabled).join()}`;
+  function residInfo(L) {                               // what the trace says about layer L, read at the moment of asking; [] while it is missing or out of date
+    const T = trace.data;
+    if (trace.busy || trace.key !== traceKey() || T?.n !== nL()) return [];
+    return [L ? `turned the residual by ${(T.rew[L] * 100).toFixed(0)}% (1 − cosine, last token)` : 'layer 0: nothing before it to compare with',
+      `size ${T.norm[L].toFixed(1)}`, ...(T.outliers.length ? [`ignoring huge dims ${T.outliers.join(', ')}`] : [])];
+  }
   function ensureTrace() {
-    const key = `${st.structure?.model?.source}|${st.moe.prompt}|${(st.stack || []).map(i => i.id + ':' + i.enabled).join()}`;
+    const key = traceKey();
     if (trace.key === key || trace.busy) return;
     trace.busy = true; trace.key = key; trace.err = '';
     const q = encodeURIComponent(st.moe.prompt);
@@ -885,6 +892,7 @@ export function initScene(el) {
     return nr.map(x => x / mx);
   }
   const TRACE_POS = new THREE.Color('#9fd27a'), TRACE_NEG = new THREE.Color('#f2a6c8');
+  const TUBE_COL = new THREE.Color('#ece6d6'), TUBE_SW = 'linear-gradient(90deg,#4d4b46,#ece6d6)';      // the tube has one hue: brightness is its only signal
   function faceTexture(a, m, pa, pm) {            // 64 x 64 cells: bottom half = MLP, top half = attention; R = positive part, G = negative part (bytes: they mip-map for free)
     const data = new Uint8Array(64 * 64 * 4);
     const put = (vals, row0, p) => { for (let i = 0; i < Math.min(vals.length, 2048); i++) { const o = ((row0 + (i >> 6)) * 64 + (i & 63)) * 4, v = Math.sign(vals[i]) * Math.sqrt(Math.abs(vals[i]) / p); data[o] = Math.min(1, Math.max(0, v)) * 255; data[o + 1] = Math.min(1, Math.max(0, -v)) * 255; data[o + 3] = 255; } };
@@ -903,26 +911,31 @@ export function initScene(el) {
   function buildTrace(T, n) {
     const grp = new THREE.Group(), cy = SLAB.h / 2, px = L => slabs[L].position.x, xs0 = px(0), xs1 = px(n - 1), x0 = -4, x1 = xEnd() + 4.5;
     const lo = Math.log(Math.min(...T.norm)), hi = Math.log(Math.max(...T.norm)), rad = L => .28 + .9 * (hi > lo ? (Math.log(T.norm[L]) - lo) / (hi - lo) : .5);
-    // (1) the residual stream: a tube through the middle of every plate. thickness = size (log), colour = how much the layer rewrote it
+    // (1) the residual stream: a tube through the middle of every plate. thickness = size (log), brightness = how much the layer before that stretch turned it
+    const mxRew = Math.max(0, ...T.rew.slice(1, n)), level = L => L > 0 && mxRew > 0 ? Math.max(0, T.rew[L]) / mxRew : 0;   // layer 0 and before it: nothing to compare with
     const makeTube = (target, yMid, yEnd, rs) => {
       const ring = 18, steps = Math.ceil((x1 - x0) / 1.1), pos = [], nor = [], rew = [], u = [], idx = [];
       const tOf = x => { if (x <= xs0 || n < 2) return (x - xs0) / P; if (x >= xs1) return n - 1 + (x - xs1) / P; let i = 0; while (i < n - 2 && px(i + 1) < x) i++; return i + (x - px(i)) / (px(i + 1) - px(i)); };
       const at = (x, f) => { const t = Math.max(0, Math.min(n - 1, tOf(x))), i = Math.floor(t), j = Math.min(n - 1, i + 1), k = t - i; return f(i) * (1 - k) + f(j) * k; };
       const ease = t => { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); };
-      for (let s = 0; s <= steps; s++) {
-        const x = x0 + (x1 - x0) * s / steps, y = yEnd + (yMid - yEnd) * ease((x - x0) / (xs0 - 3 - x0)) * (1 - ease((x - (xs1 + 3)) / (x1 - xs1 - 3))), r = rs * at(x, rad) * (x < xs0 ? ease((x - x0) / (xs0 - x0)) * .6 + .4 : x > xs1 ? 1 - ease((x - xs1) / (x1 - xs1)) * .5 : 1), rw = at(x, L => T.rew[L]);
+      const cuts = [];                                   // [x, level]: evenly spaced rings, plus two at every plate so the brightness steps there
+      for (let L = 0; L < n; L++) cuts.push([px(L), level(L - 1)], [px(L), level(L)]);
+      for (let s = 0; s <= steps; s++) { const x = x0 + (x1 - x0) * s / steps; let L = n - 1; while (L >= 0 && px(L) > x) L--; if (L < 0 || Math.abs(px(L) - x) > 1e-6) cuts.push([x, level(L)]); }
+      cuts.sort((a, b) => a[0] - b[0]);                  // stable: at a plate the ring of the stretch before it stays first
+      for (const [x, rw] of cuts) {
+        const y = yEnd + (yMid - yEnd) * ease((x - x0) / (xs0 - 3 - x0)) * (1 - ease((x - (xs1 + 3)) / (x1 - xs1 - 3))), r = rs * at(x, rad) * (x < xs0 ? ease((x - x0) / (xs0 - x0)) * .6 + .4 : x > xs1 ? 1 - ease((x - xs1) / (x1 - xs1)) * .5 : 1);
         for (let q = 0; q < ring; q++) { const a = q / ring * Math.PI * 2, c = Math.cos(a), sn = Math.sin(a); pos.push(x, y + c * r, sn * r); nor.push(0, c, sn); rew.push(rw); u.push(tOf(x)); }
       }
-      for (let s = 0; s < steps; s++) for (let q = 0; q < ring; q++) { const a = s * ring + q, b = s * ring + (q + 1) % ring; idx.push(a, b, a + ring, b, b + ring, a + ring); }
+      for (let s = 0; s < cuts.length - 1; s++) for (let q = 0; q < ring; q++) { const a = s * ring + q, b = s * ring + (q + 1) % ring; idx.push(a, b, a + ring, b, b + ring, a + ring); }
       const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('aN', new THREE.Float32BufferAttribute(nor, 3));
       g.setAttribute('aRew', new THREE.Float32BufferAttribute(rew, 1)); g.setAttribute('aU', new THREE.Float32BufferAttribute(u, 1)); g.setIndex(idx);
-      const tube = new THREE.Mesh(g, new THREE.ShaderMaterial({uniforms: {uTime: FLOW.uTime, uMax: {value: n}, uG: {value: TRACE_POS}, uP: {value: TRACE_NEG}, uSplit: SPLIT}, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+      const tube = new THREE.Mesh(g, new THREE.ShaderMaterial({uniforms: {uTime: FLOW.uTime, uMax: {value: n}, uC: {value: TUBE_COL}, uSplit: SPLIT}, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
         vertexShader: `${WARP_GLSL}
           attribute vec3 aN; attribute float aRew; attribute float aU; varying vec3 vN; varying vec3 vV; varying float vR; varying float vU;
           void main(){ vec4 mv = modelViewMatrix * vec4(warpP(position), 1.); vN = normalMatrix * aN; vV = -mv.xyz; vR = aRew; vU = aU; gl_Position = projectionMatrix * mv; }`,
-        fragmentShader: `uniform float uTime, uMax; uniform vec3 uG, uP; varying vec3 vN; varying vec3 vV; varying float vR; varying float vU;
+        fragmentShader: `uniform float uTime, uMax; uniform vec3 uC; varying vec3 vN; varying vec3 vV; varying float vR; varying float vU;
           void main(){ float fr = pow(1. - abs(dot(normalize(vN), normalize(vV))), 2.5); float sweep = mod(uTime * 3.2, uMax + 8.) - 4.; float pulse = exp(-pow(vU - sweep, 2.) * .6);
-            vec3 c = mix(uG, uP, smoothstep(.0, .5, vR)); gl_FragColor = vec4(c * (.1 + fr * 1.0 + pulse * (.45 + .8 * fr)), 1.); }`}));
+            float i = mix(.02, .55, pow(max(vR, 0.), 1.6)) * (.5 + fr) * (1. + .5 * pulse); gl_FragColor = vec4(uC * min(i, .7), 1.); }`}));   // the pulse scales, so dim stays dim; the cap keeps both faces under the bloom threshold
       tube.frustumCulled = false; tube.renderOrder = 2; target.add(tube);
     };
     const tg = new THREE.Group(); tg.userData.warp = true; makeTube(tg, cy, cy, 1); world.add(tg);      // the stream stays in every view
@@ -998,7 +1011,7 @@ export function initScene(el) {
     }
     troughOff = true;
     grp.renderOrder = 2; grp.userData.warp = true; world.add(grp); fibres = grp;
-    legendShow.push({title: 'The stream', rows: [[SW.stream, 'Tube', `the residual stream after every layer: thicker = larger, green to pink = how much that layer changed it${T.outliers.length ? ` (without the ${T.outliers.length} huge dims ${T.outliers.join(', ')})` : ''}`],
+    legendShow.push({title: 'The stream', rows: [[TUBE_SW, 'Tube', 'the residual stream at the last token: thicker = larger, brighter = the layer just before that stretch turned its direction more (hover a layer for the number)'],
       [SW.dots, 'Dots along it', `what fires at the last token ${JSON.stringify(T.tokens[T.tokens.length - 1])}: heads on top, MLP neurons below; green = positive, pink = negative`],
       [SW.mlp, 'Fine lines', 'the 20 strongest of those in each layer'], [SW.arcs, 'Arcs above', 'two layers whose changes agree (green) or cancel out (pink)']]});
   }
@@ -1116,7 +1129,7 @@ export function initScene(el) {
     const routing = md && ri && !ri.dense ? `<div class="sp-sub">router at this layer · token ${routeTok} ${esc(JSON.stringify(md.tokens[routeTok] ?? ''))}</div>` +
         [...ri.nodes].sort((a, b) => b.p - a.p).slice(0, 6).map(nd => `<div class="sp-bars"><span class="sp-tok" style="color:${EXPERT_COLORS[nd.e % 8]}">E${nd.e}${nd.chosen ? ' ✓' : ''}</span><i style="--w:${Math.max(2, nd.p * 100).toFixed(1)}%;background:${EXPERT_COLORS[nd.e % 8]};opacity:${nd.chosen ? 1 : .35}"></i><em>${(nd.p * 100).toFixed(nd.p < .1 ? 1 : 0)}%</em></div>`).join('') +
         `<div class="sp-sub" style="margin-top:6px">follow another token (the fibres redraw)</div><div class="sp-tks">${md.tokens.map((t, i) => `<button type="button" class="sp-tk${i === routeTok ? ' on' : ''}" data-tk="${i}">${esc(JSON.stringify(t).slice(1, -1) || '␣')}</button>`).join('')}</div>` : '';
-    spCard.innerHTML = `<div class="sp-h"><b>Layer ${L}</b><span class="sp-tag ${moe ? 'moe' : ''}">${moe ? 'mixture of experts' : 'dense'}</span>${edits[L] ? '<span class="sp-tag ed">edited</span>' : ''}</div>` + (trace.data?.n === nL() ? `<div class="sp-sub">residual stream · size ${trace.data.norm[L].toFixed(1)} · rewritten by this layer ${(trace.data.rew[L] * 100).toFixed(0)}%</div>` : '') + routing +
+    spCard.innerHTML = `<div class="sp-h"><b>Layer ${L}</b><span class="sp-tag ${moe ? 'moe' : ''}">${moe ? 'mixture of experts' : 'dense'}</span>${edits[L] ? '<span class="sp-tag ed">edited</span>' : ''}</div>` + (residInfo(L).length ? `<div class="sp-sub">residual stream · ${residInfo(L).join(' · ')}</div>` : '') + routing +
       (top ? `<div class="sp-sub">would predict next (logit lens${lens.name ? ' · “' + lens.name.replace(/</g, '&lt;') + '”' : ''})</div>` +
         top.map(([tk, p]) => `<div class="sp-bars"><span class="sp-tok">${JSON.stringify(tk).replace(/</g, '&lt;')}</span><i style="--w:${Math.max(2, p * 100).toFixed(1)}%"></i><em>${(p * 100).toFixed(p < .1 ? 1 : 0)}%</em></div>`).join('')
         : `<div class="sp-sub">${tags.replace(/</g, '&lt;') || 'layer'} · run <b>logit_lens</b> to see predictions here</div>`);
@@ -2203,10 +2216,10 @@ export function initScene(el) {
       hovered = o; requestRender();
     }
     const hh = heatAt(o);
-    const text = hh ? `<img ${hh.r},${hh.c}> ${Number.isFinite(hh.v) ? (Math.abs(hh.v) >= 100 ? hh.v.toFixed(1) : hh.v.toPrecision(3)) : 'n/a'}${hh.token != null ? ` · token ${hh.token}` : ''}` : o?.userData.aria;
+    const text = hh ? `<img ${hh.r},${hh.c}> ${Number.isFinite(hh.v) ? (Math.abs(hh.v) >= 100 ? hh.v.toFixed(1) : hh.v.toPrecision(3)) : 'n/a'}${hh.token != null ? ` · token ${hh.token}` : ''}` : o?.userData.aria && [o.userData.aria, ...(slabs.indexOf(o) >= 0 ? residInfo(slabs.indexOf(o)) : [])].join('\n');   // a layer plate adds what the trace says about it
     heatHover(hh ? text : null);                       // off the picture: the legend's readout goes back to its hint
     tip.hidden = !text; clearTimeout(tipT);
-    if (text) { const r = stage.getBoundingClientRect(); tip.textContent = text; tip.style.transform = `translate(${e.clientX - r.left + 14}px, ${e.clientY - r.top + 12}px)`; tipT = setTimeout(() => { tip.hidden = true; }, 6000); }
+    if (text) { const r = stage.getBoundingClientRect(); tip.style.whiteSpace = 'pre-line'; tip.textContent = text; tip.style.transform = `translate(${e.clientX - r.left + 14}px, ${e.clientY - r.top + 12}px)`; tipT = setTimeout(() => { tip.hidden = true; }, 6000); }
   });
   let tipT = 0;                                        // a tooltip never outlives its pointer: it also goes after 6 s without a move
   canvas.addEventListener('pointerleave', () => { tip.hidden = true; clearTimeout(tipT); heatHover(null); });
