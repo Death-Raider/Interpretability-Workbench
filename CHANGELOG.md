@@ -8,6 +8,7 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ### Added
 
+- `patch_trajectory` (Vision, "Patch trajectories"): follows image patches, or a box of them, through every vision block and then the language model at their image tokens. Drawn above the model with the patches outlined on the picture, optionally without and with the Stack, and can be saved as a trajectory set.
 - `scale` takes `factors`, one multiplier per entry of `dims`, as an alternative to `factor` (form field, `iwb.stack.push("scale", ..., factors=[0, 0.5])`). One Stack item, one switch.
 - Output view: **Add to pattern** collects picks with different multipliers; **Add to Stack** adds them as one item, and the pattern can be saved as a stack without touching the live Stack.
 

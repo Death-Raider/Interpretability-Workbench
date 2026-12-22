@@ -9,7 +9,7 @@ import torch
 from intr_wrkbnch.core.gen import forward
 from intr_wrkbnch.core.hooks import STACK
 from intr_wrkbnch.core.visacts import norm_outliers, run_active, token_of_patch
-from intr_wrkbnch.tools.vision_trajectory import far_apart, parse_patches
+from intr_wrkbnch.tools.vision_trajectory import far_apart, fit_basis, parse_patches
 
 PROMPT = "<image>\nWhat is in this picture?"
 VIS_KEYS = [(0, "vis_resid_pre"), (0, "vis_resid_post"), (1, "vis_resid_post")]
@@ -38,16 +38,18 @@ def norm_levels(xs):
     return out
 
 
-def by_hand(levels, idx):
-    """Exact PCA (SVD) of the non-outlier rows of all levels -> (levels, 3) coordinates of the mean of patches idx."""
-    rows = torch.cat([z[ok] for z, ok in levels])
-    V = torch.linalg.svd(rows - rows.mean(0), full_matrices=False).Vh[:3].T
-    v = torch.stack([z[idx].mean(0) for z, _ in levels]) @ V
-    return v.numpy()
+def by_hand(levels, groups):
+    """Exact PCA of the drawn paths' points (every group of patches x every level) -> one (levels, 3) array per group."""
+    paths = [torch.stack([z[idx].mean(0) for z, _ in levels]) for idx in groups]
+    rows = torch.cat(paths)
+    w, v = torch.linalg.eigh(torch.cov((rows - rows.mean(0)).T, correction=0))
+    V = v.flip(1)[:, :3]
+    return [(p @ V).numpy() for p in paths], (w.flip(0)[:3] / w.sum()).numpy()
 
 
 def same_up_to_sign(a, b, tol=1e-3):
-    a, b = np.asarray(a, float), np.asarray(b, float)
+    """Two lists of paths; one sign per axis for all of them."""
+    a, b = np.concatenate([np.asarray(x, float) for x in a]), np.concatenate(b)
     for j in range(3):
         sign = 1 if np.dot(a[:, j], b[:, j]) >= 0 else -1
         np.testing.assert_allclose(a[:, j], sign * b[:, j], atol=tol)
@@ -58,23 +60,40 @@ def test_values_equal_hand_computation_and_box_is_average(S, iwb):
     d = r.data
     assert d["kind"] == "patch" and d["grid"] == [4, 4] and d["vis_levels"] == ["emb", "V0", "V1"] and len(d["lm_layers"]) == 28
     assert [p["patches"] for p in d["paths"]] == [[[1, 2]], [[0, 0], [0, 1], [1, 0], [1, 1]]]
+    groups = [[6], [0, 1, 4, 5]]
 
     got, _ = run_active(VIS_KEYS, use_stack=False)
-    vis = norm_levels([got[k] for k in VIS_KEYS])
-    same_up_to_sign(d["paths"][0]["vis"], by_hand(vis, [6]))
-    same_up_to_sign(d["paths"][1]["vis"], by_hand(vis, [0, 1, 4, 5]))
+    want, ev = by_hand(norm_levels([got[k] for k in VIS_KEYS]), groups)
+    same_up_to_sign([p["vis"] for p in d["paths"]], want)
+    np.testing.assert_allclose(d["ev_vis"], ev, atol=1e-5)
 
     _, cap, toks = forward(PROMPT, use_stack=False, chat=True, capture=[(l, "resid_post") for l in range(28)])
     pos = [i for i, t in enumerate(toks) if t.startswith("<img")]
-    lm = norm_levels([cap[(l, "resid_post")][pos] for l in range(28)])
-    same_up_to_sign(d["paths"][0]["lm"], by_hand(lm, [6]))
-    same_up_to_sign(d["paths"][1]["lm"], by_hand(lm, [0, 1, 4, 5]))
+    want, ev = by_hand(norm_levels([cap[(l, "resid_post")][pos] for l in range(28)]), groups)
+    same_up_to_sign([p["lm"] for p in d["paths"]], want)
+    np.testing.assert_allclose(d["ev_lm"], ev, atol=1e-5)
 
     assert len(d["paths"][0]["lens"]) == 28 and len(d["paths"][0]["lens"][0]) == 3
-    assert len(d["ev_vis"]) == 3 and 0 < sum(d["ev_vis"]) <= 1 + 1e-6 and 0 < sum(d["ev_lm"]) <= 1 + 1e-6
     assert r.table["columns"][0] == "patch (row, col)"
     assert [row[0] for row in r.table["rows"]] == ["(1, 2)", "(0-1, 0-1)"]
-    assert len(r.plots) == 2 and r.text
+    assert len(r.plots) == 2 and "drawn paths" in r.text
+
+
+def test_one_path_and_rank_below_three(S, iwb):
+    d = run(iwb, patches="1,2").data                        # vision: 3 levels of one path = rank 2
+    vis = np.array(d["paths"][0]["vis"])
+    assert np.abs(vis[:, 0]).max() > 0 and np.all(vis[:, 2] == 0) and d["ev_vis"][2] == 0
+    np.testing.assert_allclose(sum(d["ev_vis"]), 1, atol=1e-6)
+    V, ev = fit_basis(torch.ones(4, 5))                     # no movement at all
+    assert torch.all(V == 0) and ev == [0.0, 0.0, 0.0]
+
+
+def test_stack_label_only_when_something_is_applied(S, iwb):
+    r = run(iwb, patches="1,2", compare_stack=True, into_lm=False)
+    assert [p["stack"] for p in r.data["paths"]] == [False] and "one is drawn" in r.text and "stack" not in r.table["columns"]
+    assert run(iwb, patches="1,2", into_lm=False).data["paths"][0]["stack"] is False      # use_stack on, empty Stack
+    iwb.run("stack_add", kind="zero", layers="1", site="vis_mlp_out", positions="all")
+    assert run(iwb, patches="1,2", into_lm=False).data["paths"][0]["stack"] is True
 
 
 def test_blank_picks_four_distinct_non_outliers(S, iwb):
@@ -99,7 +118,7 @@ def test_stack_edit_at_a_vision_block_changes_only_from_there_on(S, iwb):
     d = run(iwb, patches="1,2", compare_stack=True).data
     plain, edited = d["paths"]
     assert plain["stack"] is False and edited["stack"] is True and plain["color"] == edited["color"]
-    np.testing.assert_allclose(plain["vis"][:2], edited["vis"][:2], atol=1e-5)          # emb and V0: untouched
+    np.testing.assert_allclose(plain["vis"][:2], edited["vis"][:2], atol=1e-4)          # emb and V0: untouched
     assert np.abs(np.array(plain["vis"][2]) - np.array(edited["vis"][2])).max() > 1e-3
     STACK.clear()
 

@@ -459,6 +459,15 @@ export function initScene(el) {
     m.userData = {oid}; world.add(m); if (oid) pick.push(m);
     return m;
   }
+  // data lines above the model (trajectories, patch paths, logit lens): about 3x thicker in the model view, where the thin ones vanish
+  const OVER_FAT = 3;
+  let overThick = [];                     // tubes (with their two geometries) and dots whose size follows the level
+  function overTube(points, color, r, opts) {
+    const m = tube(points, color, r, opts), fat = tube(points, color, r * OVER_FAT, opts);
+    m.geos = [m.geometry, fat.geometry]; world.remove(fat); fat.material.dispose(); overThick.push(m);
+    return m;
+  }
+  function sizeOver(model) { for (const m of overThick) { if (m.geos) m.geometry = m.geos[model ? 1 : 0]; else m.scale.setScalar(model ? OVER_FAT : 1); } }
   // screen pixels between neighbouring language-model layers / vision blocks (the narrower end of the row, re-measured every frame): a row of
   // labels thins out (every k-th) until they no longer overlap, and fills in again when zoomed in; `every` is the least thinning (the old fixed rule)
   let pxLM = 99, pxVis = 99; const LAB_PX = 36;
@@ -1104,7 +1113,7 @@ export function initScene(el) {
   }
   function applyLevel() {                // model view = plates + fibres; layer / component view = the detailed blocks + sparks
     const model = st.view.level === 'model';
-    detail.forEach(o => { o.visible = !model; }); slabs.forEach(o => { o.visible = model; }); if (trough) trough.visible = !model && !troughOff; modelOnly.forEach(o => { o.visible = model; });
+    detail.forEach(o => { o.visible = !model; }); slabs.forEach(o => { o.visible = model; }); if (trough) trough.visible = !model && !troughOff; modelOnly.forEach(o => { o.visible = model; }); sizeOver(model);
     if (fibres) fibres.visible = model; if (expertDots) expertDots.visible = model; if (streamFlow) streamFlow.visible = !model;
     if (playFrame) playFrame.visible = model;
     showLegend(); syncPlay();
@@ -1297,7 +1306,7 @@ export function initScene(el) {
       at(L).badges.push({text: ivText(iv), cls, off, oid: `iv:${iv.id}`});
       hl(L, /^attn/.test(site) ? 'attn' : /^mlp/.test(site) ? 'mlp' : 'resid', cls, off);
       if (iv.kind === 'ablate_heads') at(L).heads.push(...headsOf(iv));
-      else if (iv.site === 'attn_heads' && iv.params?.dims?.length && st.structure?.head_dim) at(L).heads.push(`H${Math.floor(iv.params.dims[0] / st.structure.head_dim)}`);
+      else if (iv.site === 'attn_heads' && iv.params?.dims?.length && st.structure?.head_dim) at(L).heads.push(...new Set(iv.params.dims.map(d => `H${Math.floor(d / st.structure.head_dim)}`)));
       }
     }
     for (const p of pendingTrainings()) patched(p.spec, 'modified', true, {text: `${p.state}: ${p.spec}`.slice(0, 48), oid: undefined});
@@ -1583,13 +1592,13 @@ export function initScene(el) {
     data.paths.forEach((p, k) => {
       const fk = `${it.key}#${k}`, col = data.colors?.[p.prompt % data.colors.length] ?? C.accent, dim = focusSel != null && focusSel !== fk, lit = focusSel === fk;
       const pts = rel[k].map((c, l) => at(l, c)), name = data.prompts[p.prompt] + (p.stack ? ' [stack]' : '');
-      const t = tube(pts, col, lit ? .16 : p.stack ? .05 : .09, {opacity: dim ? .12 : p.stack ? .55 : .95});
+      const t = overTube(pts, col, lit ? .16 : p.stack ? .05 : .09, {opacity: dim ? .12 : p.stack ? .55 : .95});
       const hitT = tube(pts, col, .45, {opacity: 0});              // invisible fat twin: thin lines are hard to click
       hitT.material.depthWrite = false; hitT.userData = {focus: fk, aria: `"${short(name, 40)}" — click to focus this path`}; pick.push(hitT);
       t.userData = {focus: fk};
       pts.forEach((q, l) => {
         const s = new THREE.Mesh(new THREE.SphereGeometry(lit ? .26 : .18, 10, 8), new THREE.MeshBasicMaterial({color: col, transparent: dim, opacity: dim ? .12 : 1}));
-        s.position.copy(q); world.add(s); pick.push(s);
+        s.position.copy(q); world.add(s); pick.push(s); overThick.push(s);
         const lens = p.lens?.[l]?.map(x => JSON.stringify(x)).join(', ');
         s.userData = {focus: fk, aria: `"${short(name, 40)}" · L${l} (prompt spread here ${spread[l].toFixed(1)}) · PC1 ${p.pcs[l][0].toFixed(1)}, PC2 ${p.pcs[l][1].toFixed(1)}, PC3 ${p.pcs[l][2].toFixed(1)}${lens ? ` · would predict ${lens}` : ''} — click to focus this path`};
         if (lit && p.lens?.[l]) label(q, short(p.lens[l][0].trim() || '␣', 10), {cls: 'trajtok', dy: -6, when: lv => lv !== 'model'});
@@ -1625,12 +1634,12 @@ export function initScene(el) {
       const fk = `${it.key}#${k}`, col = colorOf(p), dim = focusSel != null && focusSel !== fk, lit = focusSel === fk, name = `patch ${p.name}${p.stack ? ' [stack]' : ''}`;
       const half = (pts, tip, word) => {
         if (pts.length > 1) {
-          const t = tube(pts, col, lit ? .16 : p.stack ? .05 : .09, {opacity: dim ? .12 : p.stack ? .55 : .95}); t.userData = {focus: fk};
+          const t = overTube(pts, col, lit ? .16 : p.stack ? .05 : .09, {opacity: dim ? .12 : p.stack ? .55 : .95}); t.userData = {focus: fk};
           const hitT = tube(pts, col, .45, {opacity: 0}); hitT.material.depthWrite = false; hitT.userData = {focus: fk, aria: `${name} — click to focus this path`}; pick.push(hitT);
         }
         pts.forEach((q, l) => {
           const s = new THREE.Mesh(new THREE.SphereGeometry(lit ? .26 : .18, 10, 8), new THREE.MeshBasicMaterial({color: col, transparent: dim, opacity: dim ? .12 : 1}));
-          s.position.copy(q); world.add(s); pick.push(s);
+          s.position.copy(q); world.add(s); pick.push(s); overThick.push(s);
           s.userData = {focus: fk, aria: `${name} · ${tip(l)} — click to focus this path`};
           if (lit && word?.(l)) label(q, short(word(l).trim() || '␣', 10), {cls: 'trajtok', dy: -6, when: lv => lv !== 'model'});
         });
@@ -1687,12 +1696,12 @@ export function initScene(el) {
     const z = (li - (n - 1) / 2) * .9;                        // equal values of several runs must not hide each other
     const pts = Array.from({length: L}, (_, l) => new THREE.Vector3(sitePoint(l, 'resid_post').x, base + val(l) * LENS_H, z));
     const fk = `${it.key}`, dim = focusSel != null && focusSel !== fk, lit = focusSel === fk, name = short((data.prompt || '').replace(/\s+/g, ' ').trim() || src, 40);
-    const t = tube(pts, col, lit ? .16 : .09, {opacity: dim ? .12 : .95}); t.userData = {focus: fk};
+    const t = overTube(pts, col, lit ? .16 : .09, {opacity: dim ? .12 : .95}); t.userData = {focus: fk};
     const hitT = tube(pts, col, .45, {opacity: 0}); hitT.material.depthWrite = false;
     hitT.userData = {focus: fk, aria: `logit lens "${name}" — click to focus this line`}; pick.push(hitT);
     pts.forEach((q, l) => {
       const s = new THREE.Mesh(new THREE.SphereGeometry(lit ? .26 : .18, 10, 8), new THREE.MeshBasicMaterial({color: col, transparent: dim, opacity: dim ? .12 : 1}));
-      s.position.copy(q); world.add(s); pick.push(s);
+      s.position.copy(q); world.add(s); pick.push(s); overThick.push(s);
       const top = data.last_top[l].slice(0, 5).map(([tk, p]) => `${tok(tk)} ${(p * 100).toFixed(p < .1 ? 1 : 0)}%`).join(', ');
       s.userData = {focus: fk, aria: `logit lens "${name}" · L${l} · top: ${top}${useT ? ` · P(${tok(data.target)}) ${(data.target_prob[l] * 100).toFixed(1)}%, rank ${data.target_rank[l]}` : ''} — click to focus this line`};
       if (lit) label(q, short((data.last_top[l][0][0] || '').trim() || '␣', 10), {cls: 'trajtok', dy: -6, when: lv => lv !== 'model'});
@@ -2137,11 +2146,11 @@ export function initScene(el) {
 
   // ---------- build the world (on data changes) and frame the camera (on view changes)
   let legendShow = [], notes = [], childFrame = null, ghostZ = 0, frontZ = 0, laneSlots = {};
-  function dispose(o) { o.traverse(c => { c.geometry?.dispose(); [].concat(c.material || []).forEach(m => { if (m.map && m.map !== _cell) m.map.dispose(); const ut = m.uniforms?.uTex?.value; if (ut) ut.dispose(); m.dispose(); }); }); }
+  function dispose(o) { o.traverse(c => { c.geos?.forEach(g => g.dispose()); c.geometry?.dispose(); [].concat(c.material || []).forEach(m => { if (m.map && m.map !== _cell) m.map.dispose(); const ut = m.uniforms?.uTex?.value; if (ut) ut.dispose(); m.dispose(); }); }); }
   function build() {
     scene.remove(world); dispose(world); world = new THREE.Group(); scene.add(world);
     tip.hidden = true; hovered = null;
-    labelsEl.textContent = ''; labels = []; jobAnims = []; pick = []; slabs = []; detail = []; modelOnly = []; openNodes = []; ringMeshes = []; standIn = null; shiftObjs = []; hideObjs = []; troughOff = false; trough = null; fibres = null; streamFlow = null; expertDots = null; routeInfo = []; playFrame = null; legendShow = []; notes = []; ghostZ = 0; frontZ = 0; overTop = 0; laneSlots = {};
+    labelsEl.textContent = ''; labels = []; jobAnims = []; overThick = []; pick = []; slabs = []; detail = []; modelOnly = []; openNodes = []; ringMeshes = []; standIn = null; shiftObjs = []; hideObjs = []; troughOff = false; trough = null; fibres = null; streamFlow = null; expertDots = null; routeInfo = []; playFrame = null; legendShow = []; notes = []; ghostZ = 0; frontZ = 0; overTop = 0; laneSlots = {};
     if (!st.structure || !nL()) {
       labelsEl.innerHTML = `<div class="sc-empty"><b>${st.model?.loaded === false ? 'No model loaded' : 'Loading the model structure…'}</b><span>${st.model?.loaded === false ? 'Load a model from the model inspector (click the model name in the top bar).' : ''}</span></div>`;
       requestRender(); return;

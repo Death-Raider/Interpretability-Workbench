@@ -52,7 +52,7 @@ export function outputView(layer, site, unit, w) {
             <label><input type="checkbox" class="ov-inv"> all <i>except</i> the picks</label></div>
           <div class="vk-row"><button type="button" class="ov-add primary">Add to Stack</button><button type="button" class="ov-patadd" title="Keep these picks with this multiplier, then pick more with another one; Add to Stack makes one item of all of them">Add to pattern</button><button type="button" class="ov-clear">clear picks</button></div>
           <div class="ov-pat" hidden>
-            <div class="vk-row"><span class="ov-pattext"></span> · <button type="button" class="link ov-patclear">clear</button></div>
+            <div class="vk-row ov-patline"><span><span class="ov-pattext"></span>&nbsp;· <button type="button" class="link ov-patclear">clear</button></span></div>
             <div class="vk-row"><input type="text" class="ov-patname" size="18" placeholder="name (optional)" aria-label="pattern name"><button type="button" class="ov-patsave" title="Save the pattern as a saved stack; the Stack is not changed">save</button></div>
           </div>
         </div>
@@ -217,17 +217,17 @@ export function outputView(layer, site, unit, w) {
     if (neurons) writesToward(card.querySelector('.ov-writes'), layer, focus);
   }
 
-  const patName1 = i => (headed() ? uname(i) : `${i}`);
-  function patSummary(m, max = 8) {                             // "630 off, 697 ×0.5, +3 more"
-    const all = [...m].sort((a, b) => a[0] - b[0]), s = all.slice(0, max).map(([i, f]) => `${patName1(i)} ${f === 0 ? 'off' : `×${fmt(f)}`}`);
-    if (all.length > max) s.push(`+${all.length - max} more`);
-    return s.join(', ');
+  function patSummary(m, max = 5) {                             // units per multiplier, off first, then ascending: "184 off, 150 ×0.5"
+    const count = new Map();
+    for (const f of m.values()) count.set(f, (count.get(f) || 0) + 1);
+    const all = [...count].sort(([a], [b]) => (b === 0) - (a === 0) || a - b).map(([f, k]) => `${k} ${f === 0 ? 'off' : `×${fmt(f)}`}`);
+    return all.length > max ? [...all.slice(0, max), `+${all.length - max} more groups`].join(', ') : all.join(', ');
   }
   function showPattern() {
     patBox.hidden = !pat.size;
     if (!pat.size || !D) return;
     patText.textContent = `Pattern: ${patSummary(pat).replaceAll(', ', ' · ')}`;
-    patText.title = patSummary(pat, 200);
+    patText.title = patSummary(pat, Infinity);
   }
   function edits() {                                            // picks changed: counts, the edit box and the key under the picture
     const nPick = pick.size; countEls.forEach(c => { c.textContent = nPick; });
@@ -388,7 +388,7 @@ export function outputView(layer, site, unit, w) {
   const where = () => { const one = posSel.value === 'one'; return {positions: one ? String(D.position) : posSel.value, note: one ? ` patch (${D.patch.join(',')})` : ''}; };   // vision: "one" = only the patch the grid shows
   const patInputs = (m, note) => {                             // a pattern as stack_add inputs
     const ids = [...m.keys()].sort((a, b) => a - b);
-    return {dims: ids.join(','), factors: ids.map(i => m.get(i)).join(','), label: patName.value.trim() || `${at} ${unit}s: ${patSummary(m, 4)}${note}`};
+    return {dims: ids.join(','), factors: ids.map(i => m.get(i)).join(','), label: patName.value.trim() || `${at} ${unit}s: ${patSummary(m)}${note}`};
   };
   q('.ov-patadd').onclick = () => {
     if (!D || !pick.size) return;

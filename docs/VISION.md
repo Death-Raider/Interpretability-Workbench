@@ -128,7 +128,7 @@ Most attention often goes to the first token (a sink), so small percentages on p
 iwb.run("patch_activations", prompt="<image>\nDescribe it.", site="vis_mlp_out", layer=10)
 ```
 
-**`patch_trajectory`**: one patch's way through the vision blocks and then, at its image token, the language model. `patches` takes `row,col; row,col` or a box `r0-r1,c0-c1` (blank = 4 far-apart patches, at most 6). At every level the mean of all patches is removed and divided by their spread (outlier patches left out), and each half has its own PCA. `compare_stack` draws every path without and with the Stack. In the 3D scene the vision half floats above the vision blocks and the language half above the layers, and the patches are outlined on the picture; the `path` button in a result's patch pop-up opens the tool for that patch.
+**`patch_trajectory`**: one patch's way through the vision blocks and then, at its image token, the language model. `patches` takes `row,col; row,col` or a box `r0-r1,c0-c1` (blank = 4 far-apart patches, at most 6). At every level the mean of all patches is removed and divided by their spread (outlier patches left out), and each half has its own PCA, fitted on the drawn paths only (so the explained variance is theirs). `compare_stack` draws every path without and with the Stack. In the 3D scene the vision half floats above the vision blocks and the language half above the layers, and the patches are outlined on the picture; the `path` button in a result's patch pop-up opens the tool for that patch.
 ```python
 iwb.run("patch_trajectory", patches="3,4; 0-2,0-2", prompt="<image>\nWhat color is the circle?")
 ```

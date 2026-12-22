@@ -2,8 +2,9 @@
 
 Two halves with their own widths, so two PCAs. At every level (the vision embeddings, the residual after each vision block,
 and resid_post of each decoder layer at the image tokens) the mean over all non-outlier patches is removed and the result is
-divided by their RMS distance to it; one PCA per half is fitted on all non-outlier patches of all levels. A path therefore
-reads "how this patch differs from the rest of the picture", on one scale across layers (not norm growth).
+divided by their RMS distance to it. A path therefore reads "how this patch differs from the rest of the picture", on one
+scale across layers (not norm growth). One PCA per half is fitted on the points of the DRAWN paths (all paths x levels, both
+conditions), so the axes show what separates and moves the chosen patches, not object against background.
 """
 from __future__ import annotations
 
@@ -23,7 +24,6 @@ from .vision_tools import G, _clean, _image_positions, _need_image
 
 MAX_PATHS = 6
 N_AUTO = 4
-FIT_ROWS = 20000            # most rows the PCA is fitted on (evenly spaced over all levels beyond that)
 
 
 class PatchTrajIn(BaseModel):
@@ -87,29 +87,26 @@ def _stats(x: torch.Tensor):
     return mean, (rms if rms > 1e-12 else 1.0), ok
 
 
-def fit_basis(levels: list[list[torch.Tensor]], masks: list[list[torch.Tensor]]):
-    """levels[mode][l] = normalised (T, d). -> (V (d, 3), explained variance ratio of each) over the non-outlier rows."""
-    rows = torch.cat([x[m] for zs, ms in zip(levels, masks) for x, m in zip(zs, ms)])
-    if len(rows) > FIT_ROWS:
-        rows = rows[torch.linspace(0, len(rows) - 1, FIT_ROWS).long()]
-    rows = rows - rows.mean(0)
-    C = (rows.T @ rows).double()
-    w, v = torch.linalg.eigh(C)
-    k = min(3, len(w))
-    V = v.flip(1)[:, :k]
-    V = V * torch.sign(V.gather(0, V.abs().argmax(0, keepdim=True))).clamp(min=-1)      # fixed sign: same picture every run
-    ev = w.flip(0)[:k].clamp(min=0) / C.diagonal().sum().clamp(min=1e-12)
-    if k < 3:
-        V, ev = torch.cat([V, V.new_zeros(len(w), 3 - k)], 1), torch.cat([ev, ev.new_zeros(3 - k)])
-    return V.float(), ev.tolist()
+def fit_basis(rows: torch.Tensor):
+    """rows (n, d) = the points of the drawn paths -> (V (d, 3), explained variance ratio of each). Components beyond the
+    rank of the centred rows are zero. Signs are fixed (largest loading positive): the same picture every run."""
+    x = rows.double()
+    _, s, vh = torch.linalg.svd(x - x.mean(0), full_matrices=False)
+    total = float((s ** 2).sum())
+    k = min(3, int((s > max(float(s[0]) * 1e-6, 1e-9)).sum()))
+    V, ev = x.new_zeros(x.shape[1], 3), [0.0, 0.0, 0.0]
+    if k:
+        top = vh[:k].T
+        V[:, :k] = top * torch.sign(top.gather(0, top.abs().argmax(0, keepdim=True)))
+        ev[:k] = (s[:k] ** 2 / total).tolist()
+    return V.float(), ev
 
 
 def _normalise(runs: list[list[torch.Tensor]], base: int):
-    """runs[mode][level] raw (T, d) -> (normalised, masks). Every mode uses the mean and scale of runs[base] (the plain run)."""
+    """runs[mode][level] raw (T, d) -> (normalised, non-outlier masks of runs[base]). Every mode uses the mean and scale of
+    runs[base] (the plain run)."""
     stats = [_stats(x) for x in runs[base]]
-    z = [[(x - m) / s for x, (m, s, _) in zip(r, stats)] for r in runs]
-    masks = [[stats[l][2] if i == base else _stats(x)[2] for l, x in enumerate(r)] for i, r in enumerate(runs)]
-    return z, masks
+    return [[(x - m) / s for x, (m, s, _) in zip(r, stats)] for r in runs], [ok for _, _, ok in stats]
 
 
 def _shape(path: torch.Tensor, labels: list[str]) -> tuple[float, str]:
@@ -166,9 +163,12 @@ def patch_trajectory(inp: PatchTrajIn, ctx):
     pos = pgrid = None
     if inp.into_lm:
         pos, pgrid = _image_positions(inp.prompt, inp.chat)
-    modes = [False, True] if inp.compare_stack else [inp.use_stack]
-    if inp.compare_stack and not any(i.enabled for i in STACK.stack):
-        ctx.log("compare_stack is on but the stack is empty/disabled: both paths will coincide")
+    applied = any(i.enabled for i in STACK.stack)           # without an enabled item "with the stack" is the plain model
+    modes = [False, True] if inp.compare_stack and applied else [inp.use_stack and applied]
+    one_why = ""
+    if inp.compare_stack and not applied:
+        one_why = " compare_stack is on but the Stack has no enabled item, so both conditions are the same: one is drawn."
+        ctx.log(one_why.strip())
 
     vis_keys = [(0, "vis_resid_pre")] + [(l, "vis_resid_post") for l in range(n_vis)]
     lm_keys = [(l, "resid_post") for l in range(SESSION.n_layers)]
@@ -195,13 +195,16 @@ def patch_trajectory(inp: PatchTrajIn, ctx):
         source = (int(m[1]), int(m[2]))
     boxes = parse_patches(inp.patches, vg, source)
 
-    base = modes.index(False) if inp.compare_stack else 0
+    both = len(modes) == 2
+    base = 0                                                # the plain run when there are two
     check_cancel()
     vz, vmask = _normalise(vis_runs, base)
     if not boxes:
-        boxes = [(r, r, c, c) for r, c in (divmod(i, C) for i in far_apart(vz[base][-1], vmask[base][-1]))]
+        boxes = [(r, r, c, c) for r, c in (divmod(i, C) for i in far_apart(vz[base][-1], vmask[-1]))]
     idxs = [[r * C + c for r in range(b[0], b[1] + 1) for c in range(b[2], b[3] + 1)] for b in boxes]
-    Vv, ev_vis = fit_basis(vz, vmask)
+    along = lambda z, ix: torch.stack([x[ix].mean(0) for x in z])      # (levels, d); a box = the average of its patches
+    vpaths = [[along(z, ix) for z in vz] for ix in idxs]               # [path][mode]
+    Vv, ev_vis = fit_basis(torch.cat([v for p in vpaths for v in p]))
 
     lz = tokens = Vl = ev_lm = None
     if inp.into_lm:
@@ -209,24 +212,24 @@ def patch_trajectory(inp: PatchTrajIn, ctx):
         Tp = len(pos)
         pg = pgrid if pgrid and pgrid[0] * pgrid[1] == Tp else (grid_of(Tp) or (1, Tp))
         tokens = [[token_of_patch(i, vg, pg, T, Tp) for i in ix] for ix in idxs]
-        lz, lmask = _normalise(lm_runs, base)
-        Vl, ev_lm = fit_basis(lz, lmask)
+        lz, _ = _normalise(lm_runs, base)
+        lpaths = [[along(z, tk) for z in lz] for tk in tokens]
+        Vl, ev_lm = fit_basis(torch.cat([v for p in lpaths for v in p]))
 
     vis_levels = ["emb"] + [f"V{l}" for l in range(n_vis)]
     lm_layers = list(range(SESSION.n_layers)) if inp.into_lm else []
     lm_labels = [f"L{l}" for l in lm_layers]
     paths, rows = [], []
-    last_norm = [_stats(vis_runs[base][-1])[2]]
-    outliers = [_name(b) for b, ix in zip(boxes, idxs) if not bool(last_norm[0][ix].all())]
+    outliers = [_name(b) for b, ix in zip(boxes, idxs) if not bool(vmask[-1][ix].all())]
     for k in ctx.progress(range(len(boxes)), desc="patch trajectories: paths"):
         for mi, us in enumerate(modes):
-            v = torch.stack([x[idxs[k]].mean(0) for x in vz[mi]])            # a box = the average of its patches
+            v = vpaths[k][mi]
             p = {"name": _name(boxes[k]), "patch": k, "color": TRAJ_COLORS[k % len(TRAJ_COLORS)], "stack": bool(us),
                  "patches": [[i // C, i % C] for i in idxs[k]], "vis": (v @ Vv).tolist(), "lm": None, "lens": None}
             vlen, vturn = _shape(v, vis_levels)
-            row = [p["name"]] + ([("on" if us else "off")] if inp.compare_stack else []) + [round(vlen, 2), vturn]
+            row = [p["name"]] + ([("on" if us else "off")] if both else []) + [round(vlen, 2), vturn]
             if inp.into_lm:
-                l = torch.stack([x[tokens[k]].mean(0) for x in lz[mi]])
+                l = lpaths[k][mi]
                 raw = torch.stack([x[tokens[k]].mean(0) for x in lm_runs[mi]])
                 p["lm"], p["lens"] = (l @ Vl).tolist(), _lens_top(raw)
                 llen, lturn = _shape(l, lm_labels)
@@ -234,7 +237,7 @@ def patch_trajectory(inp: PatchTrajIn, ctx):
             paths.append(p)
             rows.append(row)
 
-    columns = ["patch (row, col)"] + (["stack"] if inp.compare_stack else []) + ["path length (vision)", "turns most at"]
+    columns = ["patch (row, col)"] + (["stack"] if both else []) + ["path length (vision)", "turns most at"]
     if inp.into_lm:
         columns += ["path length (LM)", "turns most at (LM)", "top words (last layers)"]
     plots = [_plot(paths, "vis", vis_levels, ev_vis, "Vision encoder")]
@@ -242,10 +245,10 @@ def patch_trajectory(inp: PatchTrajIn, ctx):
         plots.append(_plot(paths, "lm", lm_labels, ev_lm, "Language model, image tokens"))
     pct = lambda e: "/".join(f"{x * 100:.1f}%" for x in e)
     text = (f"{len(boxes)} path(s) over a {R}x{C} patch grid, {len(modes)} condition(s). Vision: {len(vis_levels)} levels, PC1-3 "
-            f"explain {pct(ev_vis)}." + (f" Language model: {len(lm_layers)} layers, PC1-3 explain {pct(ev_lm)}." if inp.into_lm else "") +
+            f"explain {pct(ev_vis)} of the drawn paths' variance." + (f" Language model: {len(lm_layers)} layers, PC1-3 explain {pct(ev_lm)} of the drawn paths' variance." if inp.into_lm else "") +
             " Each level has the mean of all patches removed and is divided by their spread, so a path shows how the patch "
-            "differs from the rest of the picture." +
-            (" Outlier patches (norm > 4x the median in the last vision block), left out of mean and fit: " + ", ".join(outliers) + "." if outliers else ""))
+            "differs from the rest of the picture; the axes are fitted on the drawn paths only." + one_why +
+            (" Outlier patches (norm > 4x the median in the last vision block), left out of each level's mean and spread: " + ", ".join(outliers) + "." if outliers else ""))
     data = {"kind": "patch", "grid": [R, C], "colors": TRAJ_COLORS, "paths": paths, "vis_levels": vis_levels, "lm_layers": lm_layers,
             "ev_vis": ev_vis, "ev_lm": ev_lm, "image": SESSION.image_name, "image_version": getattr(SESSION, "image_version", 0)}
     return {"text": text, "plots": plots, "table": {"columns": columns, "rows": rows}, "data": data}
