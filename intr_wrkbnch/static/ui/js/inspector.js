@@ -1,7 +1,7 @@
 // Floating inspectors: one window per selected object (UI_SPEC "Inspector"). Talks to the rest of the UI only via store.js.
 import {addToQueue} from './queue.js';
 import {api, post, del, runTool, toggleEdit, removeEdit} from './api.js';
-import {store, parseId, editClass, stackWhere, loadArtifacts, poll, PLE, layerItems} from './store.js';
+import {store, parseId, editClass, stackWhere, stackSite, loadArtifacts, poll, PLE, layerItems} from './store.js';
 import {esc, toast, confirmDialog} from './ui.js';
 import {md, renderResult, toolForm, collectForm, darkLayout} from './render.js';
 import {mountMatrix, mountSphere} from './rotview.js';
@@ -539,7 +539,7 @@ const summary = iv => ['expert', 'direction', 'coef', 'value', 'factor', 'factor
 function ivIdentity(iv) {
   const cls = editClass(iv), pos = TXT(iv.positions);
   return `<p class="insp-ident"><span class="tag ${cls}">${esc(iv.kind)} · ${CLASS_LABEL[cls]}</span> ${esc(summary(iv)) || 'no value params'}
-    <br>where: <b>${stackWhere(iv)} · ${esc(iv.site)} · positions ${esc(pos)}</b> · type: <b>in-place</b> ·
+    <br>where: <b>${stackWhere(iv)} · ${esc(stackSite(iv))} · positions ${esc(pos)}</b> · type: <b>in-place</b> ·
     <span class="tag ${iv.enabled ? 'ok' : ''}">${iv.enabled ? 'applied' : 'off'}</span></p>`;
 }
 

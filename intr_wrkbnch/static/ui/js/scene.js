@@ -1741,8 +1741,8 @@ export function initScene(el) {
     if (o) return `run #${ov.id} · ${o.split(/[\\/]/).pop()}${lastItems.some(i => i.ov === ov) ? '' : ' · not drawn'}`;
     if (ov.kind === 'run') { const d = runCache[ov.id], p = d?.inputs?.prompts ? `${d.inputs.prompts.split('\n').filter(Boolean).length} prompts` : '';
       if (d?.tool === 'patch_trajectory') { const n = new Set((d.result?.data?.paths || []).map(x => x.patch)).size; return `patch trajectories · run #${ov.id} · ${n} patch${n === 1 ? '' : 'es'}`; }
-      return d?.tool === 'layer_trajectory_3d' ? `trajectories · run #${ov.id}${p ? ' · ' + p : ''}` : d?.tool === 'logit_lens' ? `logit lens · run #${ov.id} · ${short(String(d.inputs?.prompt ?? '').replace(/\s+/g, ' '), 26)}` : `run #${ov.id}`; }
-    const a = artById(ov.id); return a ? `${a.type === 'trajectory' ? 'saved set' : a.type} #${a.id} · ${short(a.name, 26)}` : `artifact #${ov.id}`;
+      return d?.tool === 'layer_trajectory_3d' ? `trajectories · run #${ov.id}${p ? ' · ' + p : ''}` : d?.tool === 'logit_lens' ? `logit lens · run #${ov.id} · ${String(d.inputs?.prompt ?? '').replace(/\s+/g, ' ')}` : `run #${ov.id}`; }
+    const a = artById(ov.id); return a ? `${a.type === 'trajectory' ? 'saved set' : a.type} #${a.id} · ${a.name}` : `artifact #${ov.id}`;
   };
   function renderOver() {
     const list = st.overlays, runs = list.filter(o => o.kind === 'run' && runCache[o.id]?.tool);
@@ -1753,13 +1753,13 @@ export function initScene(el) {
         const k = `${ov.kind}:${ov.id}`, it = lastItems.find(i => i.ov === ov), rot = ov.kind === 'art' && artById(ov.id)?.type === 'rotation';
         const chip = rot ? css('--accent') : (it?.color ?? css('--border-strong')), nm = overName(ov), isRun = ov.kind === 'run' && runCache[ov.id]?.tool;
         return `<div class="so-row${ov.hidden ? ' off' : ''}" data-k="${k}"><span class="so-chip" style="--chip:${chip}"></span>
-          <button class="so-name" data-act="open" title="Open ${nm.replace(/"/g, '&quot;')} in the inspector">${nm.replace(/</g, '&lt;')}</button>
+          <button class="so-name" data-act="open" title="${nm.replace(/"/g, '&quot;')} (open in the inspector)">${nm.replace(/</g, '&lt;')}</button>
           ${rot ? `<button data-act="tile" title="Between the models: small spheres (top rotation plane as a 3D rotation) or flat matrix tiles">${(ov.tile || 'sphere') === 'sphere' ? 'spheres' : 'tiles'}</button>` : ''}
           ${rot && (ov.tile || 'sphere') === 'texture' ? `<button data-act="view" title="Tile colours: |R − I| (how far from no change) or |R| (the matrix itself)">${(ov.view || 'rmi') === 'rmi' ? '|R−I|' : '|R|'}</button>` : ''}
           ${isRun ? '<button data-act="save" title="Copy this run\'s lines into a saved trajectory set">save</button>' : ''}
           <button class="icon" data-act="eye" aria-pressed="${!ov.hidden}" aria-label="${ov.hidden ? 'Show' : 'Hide'} in the scene" title="${ov.hidden ? 'Show' : 'Hide'} (data is kept)">${ov.hidden ? '○' : '◉'}</button>
           <button class="icon" data-act="rm" aria-label="Remove from the scene" title="Remove from the scene (never deletes the run or artifact)">×</button></div>` +
-          (ov.hidden ? '' : lastItems.filter(i => i.ov === ov).flatMap(i => i.lines || []).map(l => `<button class="so-line${focusSel === l.fk ? ' on' : ''}" data-act="focus" data-fk="${l.fk}" style="--chip:${l.col}" title="Click to focus this line (its label and top tokens show in the scene)"><span class="so-chip"></span>${short(l.name, 34).replace(/</g, '&lt;')}</button>`).join(''));
+          (ov.hidden ? '' : lastItems.filter(i => i.ov === ov).flatMap(i => i.lines || []).map(l => `<button class="so-line${focusSel === l.fk ? ' on' : ''}" data-act="focus" data-fk="${l.fk}" style="--chip:${l.col}" title="${String(l.name).replace(/"/g, '&quot;')} (click to focus this line: its label and top tokens show in the scene)"><span class="so-chip"></span>${short(l.name, 34).replace(/</g, '&lt;')}</button>`).join(''));
       }).join('');
   }
   overEl.addEventListener('click', async e => {

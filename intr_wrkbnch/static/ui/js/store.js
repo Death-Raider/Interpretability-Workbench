@@ -89,6 +89,7 @@ export function parseId(id) {
 }
 
 /** Where a stack edit sits, as a short label: "L5" (language-model layer), "V5" (vision block), "proj" (the projector). Text-only models always get "L<n>". */
+export const stackSite = iv => iv.kind === 'expert_scale' && iv.params?.expert != null ? `expert ${iv.params.expert}` : iv.site;
 export function stackWhere(iv) {
   const vs = store.state.structure?.vision, site = String(iv.site || ''), lp = vs?.layers_path;
   if (site === 'proj_out') return 'proj';

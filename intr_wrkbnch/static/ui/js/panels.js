@@ -1,7 +1,7 @@
 // Left rail (live state: what is applied now), right rail (library: what exists) and the top-bar History popover.
 // Reads store.state only; mutating calls (toggle/remove/detach/cancel/clear) happen only inside click handlers.
 import {post, del, cancelJob, toggleEdit, removeEdit} from './api.js';
-import {store, editClass, stackWhere, poll, loadDatasets} from './store.js';
+import {store, editClass, stackWhere, stackSite, poll, loadDatasets} from './store.js';
 import {$, esc, toast, confirmDialog, shortModel, ago} from './ui.js';
 
 const ART_SECTIONS = [  // [key, title, short label, artifact type]
@@ -125,7 +125,7 @@ function stackRow(iv) {
   return `<div class="row has-act2${iv.enabled ? '' : ' off'}" data-sel="${id}">
     <button class="main" data-act="go" data-id="${id}" title="${esc(iv.label || iv.kind)}">
       <span class="l1"><span class="tag ${cls}">${esc(iv.kind)}</span><span class="rname">${esc(iv.label || '')}</span></span>
-      <span class="l2 num">#${iv.id} · ${stackWhere(iv)} ${esc(iv.site)} · pos ${esc(iv.positions ?? 'all')}${iv.enabled ? '' : ` · ${state}`}</span></button>
+      <span class="l2 num">#${iv.id} · ${stackWhere(iv)} ${esc(stackSite(iv))} · pos ${esc(iv.positions ?? 'all')}${iv.enabled ? '' : ` · ${state}`}</span></button>
     <button class="icon sw" data-act="ivtoggle" data-iid="${iv.id}" aria-pressed="${iv.enabled}" aria-label="Edit ${iv.id}: ${iv.enabled ? 'on, click to switch off' : 'off, click to switch on'}"
       title="${iv.enabled ? 'On: click to switch off' : 'Off: click to switch on'}">${iv.enabled ? 'on' : 'off'}</button>
     <button class="icon rm" data-act="ivremove" data-iid="${iv.id}" aria-label="Remove edit ${iv.id}" title="Remove from the stack">×</button></div>`;

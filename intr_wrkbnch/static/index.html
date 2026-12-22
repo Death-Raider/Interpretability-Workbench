@@ -749,7 +749,7 @@ async function refresh() {
     if (s.restored && !saidRestored) { saidRestored = true; broughtBack(s.restored); }
     drawPicture(m);
     setHtml($('stack'), s.stack.length ? s.stack.map(i =>
-      `<div class="card ${i.enabled ? '' : 'off'}"><b>${esc(i.label)}</b> ${esc(i.kind)} ${esc(where(i))} ${esc(i.site)} pos=${esc(JSON.stringify(i.positions))}<br>
+      `<div class="card ${i.enabled ? '' : 'off'}"><b>${esc(i.label)}</b> ${esc(i.kind)} ${esc(where(i))} ${esc(i.kind === 'expert_scale' && i.params?.expert != null ? `expert ${i.params.expert}` : i.site)} pos=${esc(JSON.stringify(i.positions))}<br>
        <span class="small">${esc(i.params?.factors ? i.params.dims.map((d, k) => `${d} ×${+i.params.factors[k].toPrecision(3)}`).join(', ') : JSON.stringify(i.params))}</span><br>
        <button type="button" class="link" data-toggle="${esc(i.id)}">${i.enabled ? 'disable' : 'enable'}</button> ·
        <button type="button" class="link" data-remove="${esc(i.id)}">remove</button></div>`).join('') : '<div class="small">empty — runs use the plain model</div>');

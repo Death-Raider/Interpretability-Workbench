@@ -62,20 +62,22 @@ button.sl:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px;
 
 /* "Above the model" list: what is drawn above the layers (trajectory / logit-lens lines, saved sets, rotation tiles) */
 .sc-over { position: absolute; top: 56px; left: var(--sp-3); z-index: 2; max-width: 360px; font-size: var(--fs-s); color: var(--text-2);
-  background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-m); padding: 4px 6px; display: grid; gap: 2px; }
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-m); padding: 4px 6px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
 .sc-over[hidden] { display: none; }
-.so-h { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); padding: 0 2px 2px; border-bottom: 1px solid var(--border); }
-.so-h b { color: var(--text); font-weight: 600; }
-.so-row { display: flex; align-items: center; gap: 4px; }
+.so-h { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); padding: 4px 2px 2px; margin-top: -4px; border-bottom: 1px solid var(--border); position: sticky; top: -4px; z-index: 1; background: var(--surface); }
+.so-h b { color: var(--text); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.so-h button { flex: none; white-space: nowrap; }
+.so-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.so-row > button:not(.so-name) { flex: none; }
 .so-row.off { opacity: .55; }
 .so-chip { flex: none; width: 10px; height: 10px; border-radius: 2px; background: var(--chip, var(--accent)); }
 .so-name { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 0; background: none; color: var(--text); padding: 1px 2px; cursor: pointer; }
 .so-name:hover { color: var(--accent); }
 .so-row button:not(.so-name):not(.icon), .so-h button { font-size: var(--fs-xs); padding: 0 6px; }
-.so-line { display: flex; align-items: center; gap: 4px; margin-left: 14px; border: 0; background: none; color: var(--text-muted, var(--text)); font-size: var(--fs-xs); padding: 0 2px; text-align: left; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.so-line { min-width: 0; display: flex; align-items: center; gap: 4px; margin-left: 14px; border: 0; background: none; color: var(--text-muted, var(--text)); font-size: var(--fs-xs); padding: 0 2px; text-align: left; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .so-line:hover, .so-line.on { color: var(--accent); }
 .so-line.on { font-weight: 600; }
-.sc-over { max-height: 60vh; overflow-y: auto; }
+.sc-over { max-height: 60vh; overflow: hidden auto; }
 .so-row .icon { padding: 0 4px; min-width: 0; }
 .sl.rot { font: 600 12px var(--mono); color: var(--text); background: var(--bg); border: 1px solid var(--border-strong); padding: 0 5px; pointer-events: none; }
 .sl.rot.sel { border-color: var(--accent); color: var(--accent); }
