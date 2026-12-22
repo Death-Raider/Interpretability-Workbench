@@ -22,7 +22,8 @@ In this order:
 
 - [ ] Harden the core tools and Stack edits: edge cases, clearer errors, coverage of common workflows.
 - [ ] Better MoE support and views (routers, experts and expert-level edits are partly there). Run Qwen3-30B-A3B properly (needs an 80 GB GPU).
-- [ ] Test more model families: Llama, Mistral, Gemma, SmolLM. The HiPO circuit study (Qwen → Llama → Mistral) doubles as this test.
+- [x] Text model families against plain transformers (`tests/test_text_families.py`, tiny random models): Llama, Mistral, Qwen2, Qwen3, Gemma 2, Gemma 3, SmolLM3, OLMo 2, Phi-3, Granite, GPT-2, GPT-NeoX, OPT, Mixtral, Qwen3-MoE. `tests/verify/verify_text.py` does the same on real weights.
+- [ ] Real Llama and Mistral weights (not downloaded yet). The HiPO circuit study (Qwen → Llama → Mistral) doubles as this test.
 - [ ] More lessons, guides and examples.
 - [ ] Speed and memory for larger models and long prompts.
 - [ ] Extend `docs/VERIFICATION.md` to more models, prompts and tools.

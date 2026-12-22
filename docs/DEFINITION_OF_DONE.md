@@ -215,8 +215,8 @@ Code audit 2026-12-21 (browser checks pending). Batches: 1 scene.js + activity h
 | B6 Edits | browser/pytest pending | | |
 | B11 Results on image | fixed (image version key, History button), browser check pending | image cache keyed by file name; heat not cleared on model change; History runs don't repaint | batches 1, 4, 5 |
 | B14 Tutorial | fixed (vision lesson) | no vision lesson | batch 5 |
-| C1 Stack persistence | fail | Stack is in memory only | **deferred by user (later)** |
-| C2 Image/coders after restart | fail | image lost on restart/model load | later, with C1 |
+| C1 Stack persistence | pass | saved per model, restored at server start (`tests/test_persist.py`) | `core/persist.py` |
+| C2 Image/coders after restart | partial | image and LoRAs restored at restart, or with `load_model` restore; selected dataset / connected coders not checked | `core/persist.py` |
 | C3 Model switch | fixed; text↔LLaVA live switch checked in browser | caches and vision inspector windows not cleared | batch 3 |
 | D2–D5 | browser/per-family pending | | browser pass |
 | D6 Python API | pass | | |

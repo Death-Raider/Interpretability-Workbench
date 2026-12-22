@@ -78,7 +78,7 @@ Hooks can read and edit the vision encoder and the projector, not just the decod
 Positions on a vision site are patch indices (`row * columns + column`, so patch `(2, 5)` on a 27-wide grid is 59). They are not positions in the prompt. Two families differ:
 
 - **Gemma 4**: the vision encoder works on a finer patch grid (for example 48x48) than the image tokens the language model gets (16x16). `vis_*` positions use the fine grid (padding patches come after the real ones); `proj_out` positions use the token grid.
-- **Qwen-VL**: the encoder keeps patches in the processor's order (2x2 merge units), so on `vis_*` sites `row * columns + column` does not point at patch `(row, column)`. `patch_activations` lists these patches instead of drawing them. The Vision residuals strip does put them in picture order.
+- **Qwen-VL**: the encoder keeps patches in the processor's order (2x2 merge units), so on `vis_*` sites `row * columns + column` does not point at patch `(row, column)`. The views and `patch_activations` put them back in picture order; a Stack edit's `positions` counts the processor's order.
 
 Two things to know about the encoder: the projector may read an earlier hidden state than the last one, in which case the later blocks run but their output is never used and edits there change nothing (`vision_layers` marks this). And the Stack's `positions` keywords `all`, `last`, `prompt`, `gen` refer to the prompt on decoder sites.
 

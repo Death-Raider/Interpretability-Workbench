@@ -149,7 +149,9 @@ Runs and artifacts go to the same data folder either way. `WB_MODE=local` or `re
 
 The workbench loads any Hugging Face **text causal language model** that has a tokenizer and whose decoder layers sit at one of these paths: `model.layers` (Llama, Qwen, Mistral, Gemma, SmolLM), `transformer.h` (GPT-2), `gpt_neox.layers` (Pythia) or `model.decoder.layers` (OPT). Load one with `WB_MODEL`, the `load_model` tool, or a local folder or zip.
 
-Not supported: diffusion models, image/audio/vision models, plain MLPs or other networks with no tokenizer, encoder-only models, and models that need `trust_remote_code`. If you try one, the error says which requirement failed, and your current model stays loaded.
+Vision-language models of the LLaVA, InternVL, Qwen-VL and Gemma 4 families load too (see [docs/VISION.md](docs/VISION.md)).
+
+Not supported: diffusion models, audio and image-only models, plain MLPs or other networks with no tokenizer, encoder-only models, and models that need `trust_remote_code`. If you try one, the error says which requirement failed, and your current model stays loaded.
 
 To experiment with a tiny network, make a small Llama or GPT-2 style config (a few layers, small `hidden_size`) with a small tokenizer and save both with `save_pretrained`. It loads like any other model.
 
