@@ -7,6 +7,8 @@
 // item, and the picture is re-read with the Stack applied so the effect shows up right here.
 // "Add to pattern" instead keeps the picks here with their multiplier (filled cells); picks with other multipliers can follow, and "Add to Stack"
 // then makes ONE item with a factor per unit (params factors). The pattern lives in this view, i.e. it belongs to one layer and site.
+// expert_neurons (mixture of experts): the hidden neurons of ONE expert, picked here (shared with the weight view); the tokens the router really sent to it
+// are marked with their routing weight, and Add to Stack makes expert_scale items.
 // Vision-encoder blocks (vis_mlp_neurons / vis_attn_heads, vision-language models) use the same view for the active IMAGE: a patch choice instead of the prompt
 // and token, and in the unit card where in the picture the unit is active (patchpic.js) instead of the per-token bars.
 import {api, runTool} from './api.js';
@@ -20,20 +22,24 @@ const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls)
 const fmt = v => (Math.abs(v) >= 100 || (v !== 0 && Math.abs(v) < 0.01) ? v.toExponential(2) : (+v.toPrecision(3)).toString());
 const tokText = t => String(t ?? '').replace(/\n/g, '⏎');
 
-/** site: mlp_neurons | attn_heads | attn_out | mlp_out, vis_mlp_neurons | vis_attn_heads (layer = vision block), or proj_out (the projector, layer 0);  unit: what one cell is called ("neuron", "head dim", "dim"). */
+/** site: mlp_neurons | attn_heads | attn_out | mlp_out | expert_neurons, vis_mlp_neurons | vis_attn_heads (layer = vision block), or proj_out (the projector, layer 0);  unit: what one cell is called ("neuron", "head dim", "dim"). */
 export function outputView(layer, site, unit, w) {
-  const proj = site === 'proj_out', vis = proj || site.startsWith('vis_'), neurons = site === 'mlp_neurons', at = proj ? 'projector' : `${vis ? 'V' : 'L'}${layer}`;
+  const proj = site === 'proj_out', vis = proj || site.startsWith('vis_'), neurons = site === 'mlp_neurons', moe = site === 'expert_neurons';
+  const E = moe ? (store.state.structure?.layers?.[layer]?.modules || []).find(x => x.moe)?.moe.num_experts || 1 : 0;
+  let expert = moe ? Math.max(0, Math.min(E - 1, +(store.state.expertHint ?? 0) || 0)) : -1;
+  const atName = () => (proj ? 'projector' : moe ? `L${layer}·E${expert}` : `${vis ? 'V' : 'L'}${layer}`);
   let hd = (vis ? store.state.structure?.vision?.head_dim : store.state.structure?.head_dim) || 0;
   const box = el('div', 'insp-tensor ov');
   box.innerHTML = `
     <div class="wv-ctl">
       ${vis ? '<label>patch <select class="ov-patch"><option value="max">strongest over all patches</option><option value="mean">average over all patches</option></select></label>'
-        : `<label>prompt <input type="text" class="ov-prompt" size="26"></label>
+        : `${moe ? `<label>expert <select class="ov-exp">${[...Array(E).keys()].map(i => `<option value="${i}"${i === expert ? ' selected' : ''}>E${i}</option>`).join('')}</select></label>` : ''}<label>prompt <input type="text" class="ov-prompt" size="26"></label>
       <label>token <select class="ov-tok"></select></label>`}
       <label title="Read the output with the Stack's edits applied, so a change shows up here"><input type="checkbox" class="ov-stack" checked> with the Stack</label>
       <button type="button" class="ov-reload">read again</button>
       ${vis ? '<span class="muted ov-img"></span>' : ''}
     </div>
+    ${moe ? '<div class="insp-readout muted ov-sent" aria-live="polite"></div>' : ''}
     <div class="vk-cols">
       <div class="vk-main">
         <div class="wv-ctl"><label class="wv-thr">pick every ${unit} with |value| ≥ <input type="range" class="ov-thr" min="0" max="100" step="0.5" value="0"> <b class="ov-thrv">off</b></label></div>
@@ -74,9 +80,11 @@ export function outputView(layer, site, unit, w) {
   const stacked = () => {                                       // units already scaled / zeroed on this site by a Stack item
     const s = new Map();
     for (const iv of store.state.stack || []) {
-      if (!iv.enabled || iv.layer !== layer || iv.site !== site || !['scale', 'zero'].includes(iv.kind)) continue;
-      const fs = iv.kind === 'scale' ? iv.params?.factors : null, one = iv.kind === 'zero' ? 0 : iv.params?.factor;
-      (iv.params?.dims || []).forEach((d, k) => s.set(d, (s.get(d) ?? 1) * (fs ? fs[k] : one)));   // several items on one unit multiply
+      if (!iv.enabled || iv.layer !== layer) continue;
+      if (moe ? iv.kind !== 'expert_scale' || iv.params?.expert !== expert : iv.site !== site || !['scale', 'zero'].includes(iv.kind)) continue;
+      const fs = iv.kind === 'zero' ? null : iv.params?.factors, one = iv.kind === 'zero' ? 0 : iv.params?.factor;
+      const dims = iv.params?.dims || (moe && D ? [...Array(D.n).keys()] : []);                   // an expert item without dims = all its neurons
+      dims.forEach((d, k) => s.set(d, (s.get(d) ?? 1) * (fs ? fs[k] : one)));                     // several items on one unit multiply
     }
     return s;
   };
@@ -206,8 +214,8 @@ export function outputView(layer, site, unit, w) {
       return;
     }
     const {T, n} = D, t = tokAt(), v = view[focus], series = Array.from({length: T}, (_, i) => vals[i * n + focus]), mx = Math.max(1e-9, ...series.map(Math.abs));
-    const bars = series.map((x, i) => `<button type="button" class="vk-col${i === t ? ' on' : ''}" data-t="${i}" title="token ${i} “${esc(tokText(D.tokens[i]))}”: ${fmt(x)}">
-      <span class="vk-plot"><i class="${x < 0 ? 'neg' : ''}" style="height:${(50 * Math.abs(x) / mx).toFixed(1)}%"></i></span><span class="vk-word">${esc(tokText(D.tokens[i]))}</span></button>`).join('');
+    const bars = series.map((x, i) => `<button type="button" class="vk-col${i === t ? ' on' : ''}" data-t="${i}" title="token ${i} “${esc(tokText(D.tokens[i]))}”: ${fmt(x)}${moe ? ` · ${sentText(i)}` : ''}">
+      <span class="vk-plot"><i class="${x < 0 ? 'neg' : ''}" style="height:${(50 * Math.abs(x) / mx).toFixed(1)}%"></i></span><span class="vk-word">${moe && D.routed[i] != null ? '● ' : ''}${esc(tokText(D.tokens[i]))}</span></button>`).join('');
     card.innerHTML = `<h5>${unit} ${uname(focus)}</h5><div><code class="vk-val">${fmt(v)}</code> <span class="faint">${t < 0 ? 'largest over all tokens' : `at token ${t}`}</span></div>
       <div class="vk-strip scroll">${bars}</div>
       ${neurons ? `${v < 0 ? '<p class="muted vk-flip">Its value is negative here, so it currently pushes the other way.</p>' : ''}<div class="ov-writes"></div>` : ''}`;
@@ -217,6 +225,13 @@ export function outputView(layer, site, unit, w) {
     if (neurons) writesToward(card.querySelector('.ov-writes'), layer, focus);
   }
 
+  const sentText = i => (D.routed[i] != null ? `sent here, routing weight ${D.routed[i].toFixed(2)}` : 'not sent here');
+  function showSent() {                                         // experts: was the shown token really sent to this one?
+    const t = tokAt(), sent = D.routed.map((r, i) => (r != null ? i : null)).filter(i => i != null);
+    q('.ov-sent').textContent = t < 0 ? `Largest over all tokens, also ones not sent here. Sent to E${expert} (●): ${sent.length ? `token${sent.length > 1 ? 's' : ''} ${sent.join(', ')}` : 'none of them'}.`
+      : D.routed[t] != null ? `Token ${t} was sent to E${expert} with routing weight ${D.routed[t].toFixed(2)} (● in the token list).`
+      : `Token ${t} is not sent here: this is what the expert would compute.`;
+  }
   function patSummary(m, max = 5) {                             // units per multiplier, off first, then ascending: "184 off, 150 ×0.5"
     const count = new Map();
     for (const f of m.values()) count.set(f, (count.get(f) || 0) + 1);
@@ -244,7 +259,8 @@ export function outputView(layer, site, unit, w) {
     if (!view) return;
     const t = vis ? 0 : tokAt(), tl = vis ? patchText() : t < 0 ? 'largest over all tokens' : `token ${t} “${tokText(D.tokens[t])}”`, on = stacked(), p = clip(), mx = vmax();
     keyBox.innerHTML = colorKey(`−${fmt(p)}`, `+${fmt(p)}`, mx > p ? `clipped, max ${fmt(mx)}` : '');
-    meta.innerHTML = `${at} ${esc(site)} · ${D.n} ${unit}s · ${esc(tl)} · largest |value| ${fmt(mx)}${stackKey(on)}`;
+    meta.innerHTML = `${atName()} ${esc(site)} · ${D.n} ${unit}s · ${esc(tl)} · largest |value| ${fmt(mx)}${stackKey(on)}`;
+    if (moe) showSent();
     edits(); listTop(); showCard(); draw(); fitSide(w, main, side); draw();
   }
   function setFocus(i) {
@@ -281,15 +297,15 @@ export function outputView(layer, site, unit, w) {
     if (vis) return fetchVis();
     const my = ++req; endDrag(); load.hidden = false; load.classList.remove('err'); load.textContent = 'reading…';
     try {
-      const qs = new URLSearchParams({layer, site, prompt: promptIn.value, use_stack: stackCk.checked});
-      const d = await api(`/api/model/site_out?${qs}`);
+      const qs = new URLSearchParams({layer, ...(moe ? {expert} : {site}), prompt: promptIn.value, use_stack: stackCk.checked});
+      const d = await api(`/api/model/${moe ? 'moe_expert_act' : 'site_out'}?${qs}`);
       if (my !== req) return;
       D = d; vals = decode(d.b64, d.T * d.n);
       const keep = tokSel.value;
-      tokSel.innerHTML = `<option value="last">last</option><option value="max">largest over all</option>` + d.tokens.map((t, i) => `<option value="${i}">${i}: ${esc(tokText(t))}</option>`).join('');
+      tokSel.innerHTML = `<option value="last">last</option><option value="max">largest over all</option>` + d.tokens.map((t, i) => `<option value="${i}">${i}: ${esc(tokText(t))}${moe && d.routed[i] != null ? ` ● sent ${d.routed[i].toFixed(2)}` : ''}</option>`).join('');
       tokSel.value = [...tokSel.options].some(o => o.value === keep) ? keep : 'last';
       pick = new Set([...pick].filter(i => i < d.n)); pickView(); load.hidden = true; read.textContent = hint(); refresh();
-    } catch (e) { if (my === req) { load.hidden = false; load.classList.add('err'); load.textContent = e.message; } }
+    } catch (e) { if (my === req) { load.hidden = false; load.classList.add('err'); load.textContent = e.message; if (moe) q('.ov-sent').textContent = ''; } }
   }
 
   // Picking: a press and release on one cell toggles it, a drag takes the box of cells between the two ends; the right button unpicks.
@@ -388,7 +404,7 @@ export function outputView(layer, site, unit, w) {
   const where = () => { const one = posSel.value === 'one'; return {positions: one ? String(D.position) : posSel.value, note: one ? ` patch (${D.patch.join(',')})` : ''}; };   // vision: "one" = only the patch the grid shows
   const patInputs = (m, note) => {                             // a pattern as stack_add inputs
     const ids = [...m.keys()].sort((a, b) => a - b);
-    return {dims: ids.join(','), factors: ids.map(i => m.get(i)).join(','), label: patName.value.trim() || `${at} ${unit}s: ${patSummary(m)}${note}`};
+    return {dims: ids.join(','), factors: ids.map(i => m.get(i)).join(','), label: patName.value.trim() || `${atName()} ${unit}s: ${patSummary(m)}${note}`};
   };
   q('.ov-patadd').onclick = () => {
     if (!D || !pick.size) return;
@@ -405,7 +421,7 @@ export function outputView(layer, site, unit, w) {
     saving = true; edits();
     try {
       const r = await runTool('stack_save', {name: patName.value.trim() || inp.label, safety_eval: false,
-        pattern: JSON.stringify({layers: String(layer), site, positions: w0.positions, ...inp})});
+        pattern: JSON.stringify({...(moe ? {kind: 'expert_scale', expert} : {site}), layers: String(layer), positions: w0.positions, ...inp})});
       toast(r.text || 'pattern saved');
     } catch (e) { toast(e.message, 'err'); }
     finally { saving = false; edits(); }
@@ -421,20 +437,36 @@ export function outputView(layer, site, unit, w) {
     if (f == null) return;
     const patSent = [...pat], merged = new Map(pat);
     if (patSent.length) for (const i of ids) merged.set(i, f);   // open picks come last: they win
-    const sent = [...pick], label0 = addBtn.textContent;        // the picks as they are now: they may change while the model is busy
+    const sent = [...pick], label0 = addBtn.textContent, e0 = expert;        // the picks as they are now: they may change while the model is busy
     adding = true; addBtn.disabled = true; addBtn.textContent = 'adding…';
     try {
       const w0 = where(), edit = patSent.length ? patInputs(merged, w0.note)
-        : {dims: ids.join(','), factor: f, label: `${at} ${unit}s ×${f}${inv ? ` (all but ${pick.size})` : ` (${ids.length})`}${w0.note}`};
-      const r = await runTool('stack_add', {kind: 'scale', layers: String(layer), site, positions: w0.positions, ...edit});
-      toast(r.text || `added: ${patSent.length ? merged.size : ids.length} ${unit}s`); for (const i of sent) pick.delete(i);
-      for (const [i, v] of patSent) if (pat.get(i) === v) pat.delete(i);
-      if (patSent.length && !pat.size) patName.value = '';
+        : {dims: ids.join(','), factor: f, label: `${atName()} ${unit}s ×${f}${inv ? ` (all but ${pick.size})` : ` (${ids.length})`}${w0.note}`};
+      const r = await runTool('stack_add', {...(moe ? {kind: 'expert_scale', expert} : {kind: 'scale', site}), layers: String(layer), positions: w0.positions, ...edit});
+      toast(r.text || `added: ${patSent.length ? merged.size : ids.length} ${unit}s`);
+      if (expert === e0) {                                      // another expert's picks are not the ones just sent
+        for (const i of sent) pick.delete(i);
+        for (const [i, v] of patSent) if (pat.get(i) === v) pat.delete(i);
+        if (patSent.length && !pat.size) patName.value = '';
+      }
       if (!pick.size) thr.value = 0;
       edits(); draw(); poll(); setTimeout(fetchOut, 400);
     } catch (e) { toast(e.message, 'err'); }
     finally { adding = false; addBtn.textContent = label0; edits(); }
   };
+  if (moe) {
+    const expSel = q('.ov-exp');
+    const switchTo = v => {                                     // picks and the pattern belong to one expert
+      expert = v; expSel.value = v; pick = new Set(); pat.clear(); patName.value = ''; thr.value = 0; chosen = false; edits(); fetchOut();
+    };
+    expSel.onchange = () => { switchTo(+expSel.value); store.state.expertHint = expert; store.emit('expert', {layer, expert}); };
+    const offExp = store.on('expert', x => { if (!box.isConnected) return offExp(); if (x.layer === layer && x.expert !== expert && x.expert < E) switchTo(x.expert); });
+    const offSel = store.on('selection', () => {                // an expert box clicked in the 3D view
+      if (!box.isConnected) return offSel();
+      const h = store.state.expertHint, p = String(store.state.selection || '');
+      if (h != null && +h !== expert && +h < E && p.startsWith(`mod:${layer}:`)) switchTo(+h);
+    });
+  }
   const off = store.on('stack', () => { if (!box.isConnected) return off(); refresh(); });
   const relayout = () => { if (view) { draw(); fitSide(w, main, side); draw(); } };
   w.tensorReload.push(relayout);

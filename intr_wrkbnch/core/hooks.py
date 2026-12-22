@@ -24,6 +24,9 @@ Kinds and params:
   sae_clamp  sae (SAE object), feature, value   set one SAE feature to value, edit h by decoder diff
   ablate_heads heads [h...], mode zero|mean, mean? (d,)   site attn_heads only: per-head slices
   expert_mask  experts [e...]        MoE: the layer's router cannot pick these experts (all tokens)
+  expert_scale expert, factor, dims?  MoE: that expert's hidden units (all, or `dims`) times factor (or `factors`, one per
+                                     dim), wherever the router sent a token to it. `layer` = the MoE layer; site is
+                                     descriptive. Items on one expert multiply.
   sae_tap    sae, feature, buf (dict)    read-only: store feature activation in buf["z"]
   sae_edge   sae (dst), feature (dst), buf (shared with a sae_tap), weight
                                        dst feature += weight * tapped src activation (an edge edit)
@@ -524,6 +527,59 @@ class HookManager:
             return (out[0], val.to(out[1].dtype), idx)
         return gate.register_forward_hook(hook)
 
+    def expert_factors(self, ivs: list[Intervention], n: int, N: int, device) -> torch.Tensor:
+        """(N, n) multiplier of each token's expert units from these expert_scale items (all on one expert). N = the
+        flattened (rows x tokens) length of the current forward call. Items multiply."""
+        B = self._batch
+        if N % B:
+            raise ValueError(f"expert_scale: {N} token states do not split into {B} rows")
+        T = N // B
+        F = torch.ones(N, n, device=device)
+        for iv in ivs:
+            p = iv.params
+            f = torch.ones(n, device=device)
+            dims = p.get("dims")
+            if "factors" in p:
+                f[dims] *= torch.tensor(p["factors"], device=device, dtype=torch.float32)
+            elif dims:
+                f[dims] *= float(p["factor"])
+            else:
+                f *= float(p["factor"])
+            mask = self._positions(iv.positions, T, device).repeat(B)
+            if p.get("keep_sink"):
+                first = self._sink if self._sink is not None else torch.zeros(B, dtype=torch.long)
+                rel = first.to(device).long() - self._offset
+                rows = torch.nonzero((rel >= 0) & (rel < T)).squeeze(-1)
+                mask[rows * T + rel[rows]] = False
+            F[mask] *= f
+        return F
+
+    def _expert_scale_hook(self, layer: int, expert: int, ivs: list[Intervention]):
+        """expert_scale: all items on one expert of one layer in ONE hook, so that factors on a unit multiply. The experts
+        module returns the sum over experts of routing weight * down_e a_e, so scaling units of a by F adds
+        weight * down_e ((F - 1) a_e) for the tokens sent to e. Stored weights stay untouched."""
+        from .experts import check_dims, expert_unit, experts_of
+        unit = expert_unit(layer, expert)
+        for iv in ivs:
+            check_dims(iv.params.get("dims"), unit.n)
+
+        def hook(module, args, kwargs, out):
+            x, idx, weight = (list(args) + list(kwargs.values()))[:3]
+            h, rebuild = self._split(out)
+            flat = h.reshape(-1, h.shape[-1])
+            hit = idx.reshape(flat.shape[0], -1) == expert                     # (N, top_k)
+            F = self.expert_factors(ivs, unit.n, flat.shape[0], flat.device)
+            rows = hit.any(-1).to(flat.device) & (F != 1).any(-1)
+            if not rows.any():
+                return None
+            share = (weight.reshape(hit.shape).float() * hit).sum(-1).to(flat.device)[rows]
+            a = unit.hidden(x.reshape(-1, x.shape[-1])[rows.to(x.device)])
+            add = unit.write((F[rows].to(a.device) - 1) * a).to(flat.device)
+            new = flat.clone()
+            new[rows] = (new[rows].float() + add * share[:, None]).to(new.dtype)
+            return rebuild(new.reshape(h.shape))
+        return self._output_hook(experts_of(layer)[0], hook, with_kwargs=True)
+
     def _offset_hook(self):
         def hook(module, args, kwargs):
             cp = kwargs.get("cache_position")
@@ -572,6 +628,7 @@ class HookManager:
         self._img = None
         captured: dict = {}
         undo = []
+        experts: dict = {}                         # (layer, expert) -> its expert_scale items, hooked together below
         try:
             for iv in ivs:
                 if iv.kind in TC_KINDS:
@@ -591,8 +648,12 @@ class HookManager:
                     handles.append(self._bypass_hook(iv))
                 elif iv.kind == "expert_mask":
                     handles.append(self._expert_mask_hook(iv))
+                elif iv.kind == "expert_scale":
+                    experts.setdefault((int(iv.layer), int(iv.params["expert"])), []).append(iv)
                 else:
                     handles.append(self._register(iv.layer, iv.site, lambda h, iv=iv: self._apply(iv, h)))
+            for (layer, expert), group in experts.items():
+                handles.append(self._expert_scale_hook(layer, expert, group))
             for (layer, site, *tap) in (capture or []):
                 if tap:                                   # (layer, site, fn): fn sees the activation as it passes (after the edits), nothing is kept
                     handles.append(self._register(layer, site, tap[0]))

@@ -33,7 +33,7 @@ DEFAULT_URL = "http://127.0.0.1:8770"
 
 # Stack edit kinds -> the tool that adds them (every one is logged in History like a push from the page)
 _ADD_KINDS = ("add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "patch", "sae_clamp", "ablate_heads",
-              "sae_edge", "clt_replace", "clt_clamp")
+              "sae_edge", "clt_replace", "clt_clamp", "expert_scale")
 _OTHER_KINDS = {"bypass": "stack_bypass", "weight_edit": "stack_weight_edit", "weight_mask": "stack_weight_mask",
                 "head_curve": "stack_head_curve"}
 
@@ -469,9 +469,10 @@ class Stack:
     def push(self, kind: str, **inputs) -> list[dict]:
         """Add an edit; returns the item(s) added (one per layer).
         kind: add, set_proj, ablate_dir, scale, zero, set_dims, patch, sae_clamp, ablate_heads, sae_edge, clt_replace,
-        clt_clamp (inputs as in iwb.help("stack_add")), or bypass, weight_edit, weight_mask, head_curve (inputs as in
+        clt_clamp, expert_scale (inputs as in iwb.help("stack_add")), or bypass, weight_edit, weight_mask, head_curve (inputs as in
         iwb.help("stack_<kind>")). Python values are fine: layers=4, dims=[11, 802] or a tensor, direction=<a vector>.
-        scale takes factor=, or factors=[0, 0.5] with one multiplier per entry of dims."""
+        scale takes factor=, or factors=[0, 0.5] with one multiplier per entry of dims.
+        expert_scale (MoE): layers=L, expert=e, dims = that expert's neurons, factor= or factors=."""
         if kind in _ADD_KINDS:
             tool, inputs = "stack_add", {"kind": kind, **inputs}
             d = inputs.get("direction")

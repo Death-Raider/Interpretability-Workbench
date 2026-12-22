@@ -106,9 +106,9 @@ export function stackWhere(iv) {
 export function editClass(iv) {
   const k = iv.kind;
   if (['add', 'set_proj'].includes(k)) return 'steer';
-  const fs = k === 'scale' ? iv.params?.factors : null;      // one factor per unit: any boost or sign flip makes a mixed item "modified"
+  const scaled = k === 'scale' || k === 'expert_scale', fs = scaled ? iv.params?.factors : null;      // one factor per unit: any boost or sign flip makes a mixed item "modified"
   if (fs) return fs.some(f => f > 1 || f < 0) ? 'modified' : 'ablate';
-  if (['zero', 'ablate_dir', 'ablate_heads'].includes(k) || (k === 'scale' && (iv.params?.factor ?? 1) < 1)) return 'ablate';
+  if (['zero', 'ablate_dir', 'ablate_heads'].includes(k) || (scaled && (iv.params?.factor ?? 1) < 1)) return 'ablate';
   if (k === 'sae_edge' || k === 'tc_edge') return (iv.params?.weight ?? 1) === 0 ? 'ablate' : 'modified';
   return 'modified';      // set_dims, patch, sae_clamp, tc_clamp, tc_replace, scale up, anything else that injects values
 }

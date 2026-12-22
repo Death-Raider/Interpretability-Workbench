@@ -23,7 +23,7 @@ from ..core.persist import pack_item, unpack_item
 from ..core.registry import tool
 from ..core.session import SESSION
 from ..core.vectors import load_vector, resolve_direction, save_vector
-from .stack import AddIn, parse_curve, parse_layers, parse_positions, scale_params
+from .stack import AddIn, parse_curve, parse_layers, parse_positions, scale_params, expert_item
 
 SITE = "resid_post"
 Pos = Field("last", description="all | last | prompt | gen | 3,4,-1")
@@ -436,9 +436,12 @@ class SaveIn(BaseModel):
 
 
 def _pattern_item(text: str, name: str) -> Intervention:
-    a = AddIn(kind="scale", **json.loads(text))
+    a = AddIn(**{"kind": "scale", **json.loads(text)})
     if not a.factors.strip():
         raise ValueError("pattern needs dims and factors")
+    if a.kind == "expert_scale":
+        a.label = a.label or name
+        return expert_item(a)
     dims = [int(x) for x in a.dims.replace(",", " ").split()]
     return Intervention("scale", parse_layers(a.layers)[0], a.site, parse_positions(a.positions),
                         scale_params(a.factor, a.factors, dims), a.label or name)

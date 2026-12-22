@@ -108,7 +108,7 @@ Parity table (fill in per kind of part; pass / fail / not possible + reason):
 |---|---|---|---|---|
 | Opens in stages (A4) | | | | |
 | Weight view (A10) | pass (Gemma) | not re-checked 2026-12-22 | pass (Gemma) | not re-checked 2026-12-22 |
-| Neuron view (A19) | pass (Gemma) | **open**: experts have weights and router scores only | pass (Gemma) | pass: one value per residual dim of its output |
+| Neuron view (A19) | pass (Gemma) | built 2026-12-23: one value per hidden neuron of the picked expert, `expert_scale` edits (`tests/test_expert_scale.py`); not yet checked in the browser | pass (Gemma) | pass: one value per residual dim of its output |
 | Attention heads view (A19) | pass | not possible: an expert has no heads | pass (Gemma, 12 heads) | not possible: no heads |
 | See through: neurons (A8) | pass (Gemma, Layer view) | not re-checked 2026-12-22 | pass, closed and opened; norms plain (no neurons) | pass |
 | See through: weights (A8) | pass (Gemma, Layer view) | not re-checked 2026-12-22 | pass, closed and opened, norms too | pass |
@@ -204,7 +204,7 @@ Code audit 2026-12-21 (browser checks pending). Batches: 1 scene.js + activity h
 | A6/B7 Trace | fixed (glow through vision not yet caught on screen) | forward glow + /api/activity are LM-only; vision blocks and projector never glow | activity hooks on vision + projector, glow in scene.js (batch 1) |
 | A7/B8 Residuals | built (vision residuals: patch-norm map + patch vector per block via /api/model/vis_resid; not yet checked in the browser) | residual tiles/arcs were only for LM layers | vis_resid_post captures + tiles (batch 1) |
 | A8 See-through | done 2026-12-22 for text, vision blocks and projector (checked in the browser on Gemma 4 E2B) | neuron mode skipped the vision blocks ("weights only"); the old wording of A8 did not catch it | neuron images for vision blocks from one encoder run |
-| A19 Neuron view | done 2026-12-22 for text, vision blocks and projector (Gemma 4 E2B); open for MoE experts | vision blocks had only the weight view | Output view with a patch map; new site vis_attn_heads |
+| A19 Neuron view | done 2026-12-22 for text, vision blocks and projector (Gemma 4 E2B); MoE experts built 2026-12-23, browser check pending | vision blocks had only the weight view | Output view with a patch map; new site vis_attn_heads |
 | A10 Weights | fixed; per-head split on vision k_proj checked in browser | no per-head split on vision q/k/v/o; pending edits not drawn on LLaVA LM weights (name mismatch); full-tensor .float() copy before subsampling | wview.js + server _qs (batches 3, 5) |
 | A12/B12 Library | fixed, browser check pending | vision-site coders drawn on the LM layer with the same index | vision anchor in sourcesOf/sitePoint (batch 1) |
 | A14/B9/D1 Tool forms | fixed; Vision tools hidden on Qwen3-0.6B (checked) | Vision tools and vis_* site options shown for text models; no vision layer-numbering help | model-gated options + vlm_only flag (batch 4) |

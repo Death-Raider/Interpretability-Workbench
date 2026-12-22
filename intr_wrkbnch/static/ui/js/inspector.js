@@ -413,7 +413,8 @@ function buildModel(w, p) {
   const moeOwner = p.kind === 'mod' ? (s.layers?.[L]?.modules || []).find(x => x.moe && (p.path === x.name || p.path === `${x.name}.${x.moe.router}` || p.path === `${x.name}.${x.moe.experts}`)) : null;
   if (moeOwner && p.path !== `${moeOwner.name}.${moeOwner.moe.experts}`) routingSection(w, L, moeOwner.moe);
   // what this component produced for a prompt can replace its weights here: MLP parts -> the neurons (input of down_proj), attention parts -> head outputs
-  const outSite = p.kind !== 'mod' || moeOwner ? null : (m.kind === 'mlp' || /(^|\.)mlp\.(gate|up|down)_proj$/.test(p.path)) ? ['mlp_neurons', 'neuron', 'MLP neurons (the values that go into down_proj)']
+  const outSite = moeOwner && p.path === `${moeOwner.name}.${moeOwner.moe.experts}` ? ['expert_neurons', 'neuron', "one expert's neurons (the values that go into its down projection)"]
+    : p.kind !== 'mod' || moeOwner ? null : (m.kind === 'mlp' || /(^|\.)mlp\.(gate|up|down)_proj$/.test(p.path)) ? ['mlp_neurons', 'neuron', 'MLP neurons (the values that go into down_proj)']
     : (m.kind === 'attn' || /(^|\.)o_proj$/.test(p.path)) ? ['attn_heads', 'head dim', 'attention head outputs (the values that go into o_proj)'] : null;
   weightsOrOutput(w, m, full, L, outSite);
   if (p.kind !== 'mod' || m.kind === 'group') return;
@@ -524,6 +525,7 @@ function draftFields(iv) {
     set_proj: okDir && [['direction', dir], ['value', TXT(p.value)]],
     ablate_dir: okDir && [['direction', dir]],
     scale: [p.factors ? ['factors', TXT(p.factors)] : ['factor', TXT(p.factor)], ['dims', TXT(p.dims)]],
+    expert_scale: [['expert', TXT(p.expert)], p.factors ? ['factors', TXT(p.factors)] : ['factor', TXT(p.factor)], ['dims', TXT(p.dims)]],
     zero: [['dims', TXT(p.dims)]],
     set_dims: [['dims', TXT(p.dims)], ['dim_values', TXT(p.values)]],
     ablate_heads: iv.site === 'attn_heads' && [['heads', TXT(p.heads)]],
@@ -531,7 +533,7 @@ function draftFields(iv) {
   return by ? [...common, ...by] : null;
 }
 
-const summary = iv => ['direction', 'coef', 'value', 'factor', 'factors', 'dims', 'heads', 'values', 'weight', 'feature']
+const summary = iv => ['expert', 'direction', 'coef', 'value', 'factor', 'factors', 'dims', 'heads', 'values', 'weight', 'feature']
   .filter(k => iv.params?.[k] !== undefined && iv.params[k] !== null).map(k => `${k} ${TXT(iv.params[k])}`).join(', ');
 
 function ivIdentity(iv) {

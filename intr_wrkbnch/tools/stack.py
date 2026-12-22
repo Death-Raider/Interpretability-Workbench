@@ -10,6 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from ..core.clt import load_clt
+from ..core.experts import check_dims, expert_unit
 from ..core.gen import forward
 from ..core.hooks import Intervention
 from ..core.registry import tool
@@ -86,7 +87,7 @@ def parse_curve(s: str, n: int) -> list[float]:
 class AddIn(BaseModel):
     # show_if: the form shows a field only when these inputs match (list = any of; "x*" = prefix); the rest fold away
     kind: Literal["add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "patch", "sae_clamp",
-                  "ablate_heads", "sae_edge", "clt_replace", "clt_clamp"] = Field("add", json_schema_extra={"option_help": {
+                  "ablate_heads", "sae_edge", "clt_replace", "clt_clamp", "expert_scale"] = Field("add", json_schema_extra={"option_help": {
         "add": "adds coef x a direction to the activations. Fill: direction (+ coef).",
         "set_proj": "sets the activations' projection on a direction to a target. Fill: direction + value.",
         "ablate_dir": "removes the component along a direction. Fill: direction.",
@@ -98,10 +99,11 @@ class AddIn(BaseModel):
         "ablate_heads": "zeroes attention heads (site attn_heads). Fill: heads.",
         "sae_edge": "adds weight x a source SAE feature into a target SAE feature. Fill: sae/feature (source), sae2/feature2 (target), weight. Layers come from the SAEs.",
         "clt_replace": "replaces every MLP output in the CLT's range by its reconstruction. Fill: clt.",
-        "clt_clamp": "sets one CLT feature at the source layer. Fill: clt + feature + value, layers = source layer."}})
+        "clt_clamp": "sets one CLT feature at the source layer. Fill: clt + feature + value, layers = source layer.",
+        "expert_scale": "mixture of experts: multiplies hidden neurons of one expert of one layer. Fill: layers (one), expert, factor (+ dims = neurons), or factors."}})
     layers: str = Field("14", description="'14' | '20-27' | '3,10' | 'all'",
                         json_schema_extra={"show_if": {"kind": ["add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "patch",
-                                                                "sae_clamp", "ablate_heads", "clt_clamp"]}})
+                                                                "sae_clamp", "ablate_heads", "clt_clamp", "expert_scale"]}})
     site: Site = Field("resid_post", json_schema_extra={"show_if": {"kind": ["add", "set_proj", "ablate_dir", "scale", "zero", "set_dims",
                                                                              "patch", "sae_clamp", "ablate_heads"]}})
     positions: str = Field("all", description="all | last | prompt | gen | image | text | 3,4,-1 (image / text: the image tokens / every other token, vision-language models)")
@@ -111,10 +113,12 @@ class AddIn(BaseModel):
                         json_schema_extra={"multiline": True, "show_if": {"kind": ["add", "set_proj", "ablate_dir"], "direction": ["paste"]}})
     coef: str = Field("8", description="one value, or one per layer (a curve)", json_schema_extra={"show_if": {"kind": ["add"]}})
     value: str = Field("0", description="target value (or one per layer)", json_schema_extra={"show_if": {"kind": ["set_proj", "sae_clamp", "clt_clamp"]}})
-    factor: float = Field(0.0, description="multiply by this", json_schema_extra={"show_if": {"kind": ["scale"]}})
-    dims: str = Field("", description="residual dims, e.g. 5,99 (blank = all)", json_schema_extra={"show_if": {"kind": ["scale", "zero", "set_dims"]}})
+    expert: int = Field(0, description="expert index in that mixture-of-experts layer", json_schema_extra={"show_if": {"kind": ["expert_scale"]}})
+    factor: float = Field(0.0, description="multiply by this", json_schema_extra={"show_if": {"kind": ["scale", "expert_scale"]}})
+    dims: str = Field("", description="residual dims (expert_scale: the expert's neurons), e.g. 5,99 (blank = all)",
+                      json_schema_extra={"show_if": {"kind": ["scale", "zero", "set_dims", "expert_scale"]}})
     factors: str = Field("", description="instead of factor: one multiplier per entry of dims, e.g. 0,0.5 (or one value for all of them)",
-                         json_schema_extra={"show_if": {"kind": ["scale"]}})
+                         json_schema_extra={"show_if": {"kind": ["scale", "expert_scale"]}})
     dim_values: str = Field("", description="values for dims", json_schema_extra={"show_if": {"kind": ["set_dims"]}})
     patch_prompt: str = Field("", description="take activations from this prompt (clean run)", json_schema_extra={"show_if": {"kind": ["patch"]}})
     sae: int = Field(0, description="SAE artifact id (sae_edge: the source SAE)",
@@ -156,8 +160,28 @@ def scale_params(factor: float, factors: str, dims: list[int] | None) -> dict:
     return {"dims": dims, "factors": f}
 
 
+def expert_item(inp: AddIn) -> Intervention:
+    """The one Stack item of an expert_scale: one MoE layer, one expert; inp.site is not used."""
+    SESSION.require()
+    layers = parse_layers(inp.layers)
+    if len(layers) != 1:
+        raise ValueError(f"expert_scale takes exactly one layer (an expert belongs to one layer), got {inp.layers!r}")
+    L = layers[0]
+    n = expert_unit(L, inp.expert).n
+    dims = [int(x) for x in parse_numbers(inp.dims).tolist()] if inp.dims.strip() else None
+    check_dims(dims, n)
+    p = {"expert": inp.expert, **scale_params(inp.factor, inp.factors, dims)}
+    what = "all neurons" if not dims else f"{len(dims)} neuron(s)"
+    how = "x per neuron" if "factors" in p else f"x{inp.factor:g}"
+    return Intervention("expert_scale", L, "mlp_out", parse_positions(inp.positions), p,
+                        inp.label or f"L{L} expert {inp.expert}: {what} {how}")
+
+
 @tool("stack_add", "Stack", "Add intervention", "Push an edit onto the stack; every later run uses it until removed.", AddIn)
 def stack_add(inp: AddIn, ctx):
+    if inp.kind == "expert_scale":
+        iv = ctx.stack.add(expert_item(inp))
+        return {"text": f"added 1 intervention(s): expert {inp.expert} of layer {iv.layer}", "data": [iv.describe()]}
     layers = parse_layers(inp.layers, site_layers(inp.site)) if inp.site in SESSION.PROJ_SITES + SESSION.VIS_SITES \
         else parse_layers(inp.layers)
     pos = parse_positions(inp.positions)

@@ -481,6 +481,7 @@ HELP["stack_add"] = r"""
 - `scale` multiplies by `factor`, or by `factors`: one number per entry of `dims` (`dims` `630,697`, `factors` `0,0.5`), all in one item with one switch. One value in `factors` covers every dim. `factors` needs `dims`, and a dim may be listed only once. In the Output view, **Add to pattern** builds such an item from picks with different multipliers.
 - `ablate_heads`: needs site `attn_heads` and `heads`.
 - `sae_clamp`: `sae`, `feature`, `value`.
+- `expert_scale` (mixture of experts): `layers` (exactly one), `expert`, `factor` (or `factors`) and `dims` = that expert's own hidden neurons (blank = all). It changes only the tokens the router sends to that expert, the same as multiplying those columns of the expert's `down_proj`, without touching the weights. `site` is not used.
 - `sae_edge`: source `sae`/`feature` -> target `sae2`/`feature2` with `weight`: target feature += weight x source activation (negative cuts). Prefer `graph_edit`, which also shows before/after.
 - `clt_replace`: `clt` (a cross-layer transcoder artifact): the MLP output of every layer in its range is replaced by the CLT's reconstruction (a "replacement model"). `clt_clamp`: `clt`, `layers` = the feature's source layer, `feature`, `value`: sets that feature to `value`; its contribution changes at every layer from the source layer onwards (clamping to its own value changes nothing).
 
