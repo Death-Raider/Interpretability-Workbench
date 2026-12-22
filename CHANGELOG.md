@@ -31,6 +31,7 @@ All notable changes to this project are written here. The format follows [Keep a
 - Cancel stops a job in the middle of a step, not only between steps, and progress bars count finished work (a one-step job no longer shows 100 % while it runs).
 - Gemma 2/3/4 and OLMo 2: `attn_out` and `mlp_out` (and `vis_attn_out` / `vis_mlp_out` in Gemma 4's vision blocks) are now what is really added to the stream, after the norm that follows attention and the MLP. **SAEs, transcoders and vectors trained at those sites on these models before this version should be trained again.** `circuit_graph` and the neuron view had related mistakes on Gemma, fixed too.
 - OPT: MLP edits and MLP neurons work; OPT-350m logit lens. GPT-2: MLP neuron width. MoE layers say clearly that they have no single set of MLP neurons.
+- `chat` with LLaVA 1.5: its chat template ignored the prompt, so the model never saw the question.
 - 3D PCA gives the same picture every time.
 - `tests/regress.py` compares numbers with a tolerance, ignores ids, says what differs, and shows its progress.
 

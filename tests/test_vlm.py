@@ -464,3 +464,20 @@ def test_vision_block_order_and_adds_after(S):
     assert [m["name"] for m in s["vision"]["modules"]] == ["layer_norm1", "self_attn", "layer_norm2", "mlp"]
     assert s["vision"]["adds_after"] == ["self_attn", "mlp"]
     assert all(lay["adds_after"] == ["self_attn", "mlp"] for lay in s["layers"])
+
+
+def test_chat_keeps_the_prompt_with_a_template_that_only_reads_parts(S):
+    """LLaVA 1.5's template skips plain-string content: the question used to vanish without an error."""
+    from intr_wrkbnch.core.gen import chat_text
+    parts_only = ("{% for m in messages %}{{ m['role'].upper() + ': ' }}{% for c in m['content'] | selectattr('type', 'equalto', 'text') %}"
+                  "{{ c['text'] + ' ' }}{% endfor %}{% endfor %}{% if add_generation_prompt %}{{ 'ASSISTANT:' }}{% endif %}")
+    old = S.tok.chat_template
+    want = format_prompt(IMG_PROMPT, True)
+    try:
+        S.tok.chat_template = parts_only
+        assert format_prompt(IMG_PROMPT, True) == f"USER: {IMG_PROMPT} ASSISTANT:"
+        two = chat_text(S.tok, [{"role": "user", "content": "q1"}, {"role": "assistant", "content": "a1"}], add_generation_prompt=False)
+        assert two == "USER: q1 ASSISTANT: a1 "
+    finally:
+        S.tok.chat_template = old
+    assert format_prompt(IMG_PROMPT, True) == want and IMG_PROMPT in want

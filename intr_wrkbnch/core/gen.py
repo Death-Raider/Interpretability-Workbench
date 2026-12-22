@@ -7,15 +7,30 @@ from .hooks import STACK, Intervention
 from .session import SESSION
 
 
+def chat_text(tok, messages: list[dict], **kw) -> str:
+    """apply_chat_template as text. Some templates (LLaVA 1.5) only read content given as a list of parts and silently drop
+    a plain string, so when a message is missing from the result it is rendered again with parts."""
+    def render(msgs):
+        try:
+            return tok.apply_chat_template(msgs, tokenize=False, enable_thinking=False, **kw)
+        except TypeError:
+            return tok.apply_chat_template(msgs, tokenize=False, **kw)
+
+    text = render(messages)
+    if all(m["content"].strip() in text for m in messages):
+        return text
+    try:
+        parts = render([dict(m, content=[{"type": "text", "text": m["content"]}]) for m in messages])
+    except Exception:       # a template that only takes strings and rewrites them (e.g. escapes)
+        return text
+    return parts if all(m["content"].strip() in parts for m in messages) else text
+
+
 def format_prompt(prompt: str, chat: bool = False) -> str:
     """chat=True wraps the prompt in the model's chat template (thinking off for Qwen3)."""
     if not chat or not getattr(SESSION.tok, "chat_template", None):
         return prompt
-    kw = {"tokenize": False, "add_generation_prompt": True}
-    try:
-        return SESSION.tok.apply_chat_template([{"role": "user", "content": prompt}], enable_thinking=False, **kw)
-    except TypeError:
-        return SESSION.tok.apply_chat_template([{"role": "user", "content": prompt}], **kw)
+    return chat_text(SESSION.tok, [{"role": "user", "content": prompt}], add_generation_prompt=True)
 
 
 @torch.no_grad()
