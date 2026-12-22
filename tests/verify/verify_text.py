@@ -22,7 +22,7 @@ PROMPTS = ["The capital of France is", "def fibonacci(n):\n    if n < 2:", "Wate
 
 # ---------------------------------------------------------------- the independent view of the plain HF model
 def _layers(hf):
-    for path in ("model.layers", "transformer.h", "gpt_neox.layers", "model.decoder.layers"):
+    for path in ("model.language_model.layers", "model.layers", "transformer.h", "gpt_neox.layers", "model.decoder.layers"):
         try:
             return hf.get_submodule(path)
         except AttributeError:
@@ -92,7 +92,7 @@ def main():
                       WB_AUTOLOAD="0", HF_HUB_OFFLINE="1")
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     sys.stdout.reconfigure(errors="replace")
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from transformers import AutoConfig, AutoModelForCausalLM, AutoModelForImageTextToText, AutoTokenizer
 
     tol = 1e-3 if args.dtype == "float32" else 5e-2
     head_off = lambda hd: lambda h: torch.cat([h[..., :hd], h[..., hd:2 * hd] * 0, h[..., 2 * hd:]], -1)
@@ -101,9 +101,10 @@ def main():
 
     # -------- 1. plain HF reference --------
     tok = AutoTokenizer.from_pretrained(args.model, local_files_only=True)
-    hf = AutoModelForCausalLM.from_pretrained(args.model, local_files_only=True, dtype=getattr(torch, args.dtype),
-                                              attn_implementation="eager").to(args.device).eval()
-    cfg = hf.config
+    vlm = getattr(AutoConfig.from_pretrained(args.model, local_files_only=True), "vision_config", None) is not None
+    hf = (AutoModelForImageTextToText if vlm else AutoModelForCausalLM).from_pretrained(       # a VLM: its text half is checked
+        args.model, local_files_only=True, dtype=getattr(torch, args.dtype), attn_implementation="eager").to(args.device).eval()
+    cfg = hf.config.get_text_config()
     nl = cfg.num_hidden_layers
     mid = nl // 2
     hd = getattr(cfg, "head_dim", None) or cfg.hidden_size // cfg.num_attention_heads
