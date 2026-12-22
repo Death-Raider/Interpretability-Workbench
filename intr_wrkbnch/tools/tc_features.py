@@ -138,11 +138,11 @@ def _vision_report(aid: int, coder, inp: FeatureIn, ctx):
     keys = coder.keys()
     ctx.log(f"collecting {', '.join(f'{s_}@{l}' for l, s_ in keys)} on {len(files)} pictures")
     X, refs, info = VA.collect(files, keys, max_patches=10 ** 9, ctx=ctx)
-    grid = info["grid"]
+    grid, grids = info["grid"], info["grids"]
     N = len(X)
-    if N < 50 or grid is None:
+    if N < 50 or not (grid or grids):
         raise ValueError(f"only {N} patches collected / no plain patch grid; use more pictures")
-    notes = [f"{N} patches from {info['n_images']} pictures (patch grid {grid[0]}x{grid[1]})"]
+    notes = [f"{N} patches from {info['n_images']} pictures ({f'patch grid {grid[0]}x{grid[1]}' if grid else VA.grid_text(info)})"]
     dev = SESSION.device
     d_sae = coder.n_features
     chunk = lambda i: {k: X[i:i + 2048, j].to(dev).float() for j, k in enumerate(keys)}
@@ -186,9 +186,10 @@ def _vision_report(aid: int, coder, inp: FeatureIn, ctx):
                 resid = y - yh
                 extra_err += (2 * (zf * (resid @ dirs[o].T)) + zf ** 2 * (dirs[o] ** 2).sum(-1)).sum(0).cpu()
     ev_drop = extra_err / var_tot
-    per, lines, plots, patch_rows = {}, [], [], []
+    per, lines, plots, patch_rows, shown = {}, [], [], [], {}
     for j, f in enumerate(feats):
-        items = VA.feature_items(zsel[:, j], refs, grid, files, inp.examples)
+        items = VA.feature_items(zsel[:, j], refs, grid, files, inp.examples, grids=grids)
+        shown.update({it["name"]: it["grid"] for it in items if "grid" in it})
         per[f] = {"freq": float(freq[f]), "mean_active": float(mean_active[f]), "max": float(mx[f]), "ev_drop": float(ev_drop[j]),
                   "examples": [{k_: v for k_, v in it.items() if k_ not in ("img", "heat")} for it in items]}
         lines.append(f"=== feature {f}: fires on {float(freq[f]):.3%} of patches, mean {float(mean_active[f]):.2f}, max {float(mx[f]):.2f}")
@@ -196,7 +197,8 @@ def _vision_report(aid: int, coder, inp: FeatureIn, ctx):
             lines.append(f"  [{it['act']:7.2f}] {it['name']} patch ({it['r']}, {it['c']})")
             patch_rows.append([f, n_ + 1, it["name"], it["r"], it["c"], round(it["act"], 3), f"{float(freq[f]):.3%}", float(f"{float(ev_drop[j]):.3g}")])
         if items:
-            plots.append(VA.panel_figure(items, grid, f"feature {f}: top {len(items)} pictures (outlined = strongest patch, colour = activation over the picture)"))
+            plots.append(VA.panel_figure(items, grid, f"feature {f}: top {len(items)} pictures (outlined = strongest patch, colour = activation over the picture)",
+                                         site=coder.in_key[1]))
     wrote = ", ".join(f"{s_}@{l}" for l, s_ in coder.out_keys)
     head = (f"{coder.kind} {aid} (reads {coder.in_key[1]} block {coder.in_key[0]}, writes {wrote}); explained variance of what it reconstructs, "
             f"on this data: {ev_full:.3f}. Showing {len(feats)} {picked} features.")
@@ -207,7 +209,8 @@ def _vision_report(aid: int, coder, inp: FeatureIn, ctx):
         notes.append(f"features {dead} never fire on this data: their rows are empty.")
     table = P.table(["feature", "rank", "image", "patch row", "patch col", "activation", "feature fires on (patches)", "EV lost if removed"],
                     patch_rows)
-    table["patch_show"] = VA.patch_show(inp.dataset, grid, 2, 3, 4)     # the UI adds a "show" box to each row
+    table["patch_show"] = VA.patch_show(inp.dataset, grid or grids[0], 2, 3, 4, grids=shown,     # the UI adds a "show" box to each row
+                                        site=coder.in_key[1])
     return {"text": "\n".join([head, *notes, "", *lines]),
             "table": table,
             "plots": plots, "data": {"features": per, "explained_variance": ev_full, "patches": N, "top_patches": patch_rows}}

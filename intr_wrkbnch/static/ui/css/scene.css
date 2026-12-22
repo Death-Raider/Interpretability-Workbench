@@ -33,12 +33,13 @@ button.sl:hover { color: var(--accent); }
 button.sl:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; box-shadow: none; }
 .sl.sel { color: var(--accent); }
 .sl.mod { margin-top: -6px; }
-.sl.norm { font-size: 11px; font-weight: 500; color: var(--text-3); }
+.sl.norm { font-size: 11px; font-weight: 500; color: var(--text-2); background: rgba(14, 14, 13, .72); padding: 0 4px; border-radius: 4px; }
 .sl.child { font: 500 12px var(--mono); }
 .sl.lay { font: 700 18px var(--font); color: var(--accent); transform-origin: center; }
 .sl.ghost-lbl { font: 600 13px var(--font); color: var(--text-2); border: 1px dashed var(--border-strong); background: var(--bg); padding: 2px 8px; }
 .sl.ghost-lbl.main { border-style: solid; }
 .sl.wire { font: 12px var(--mono); color: var(--text-2); }
+.sl.wire[data-close] { background: rgba(14, 14, 13, .82); padding: 2px 8px; border: 1px solid var(--border-strong); border-radius: 4px; }
 .sl.ext { font: 600 12px var(--font); background: var(--surface); border: 1px solid var(--border-strong); padding: 3px 8px; margin-top: -4px; }
 .sl.heads { font: 700 13px var(--mono); }
 .sl.badge { font: 600 13px var(--mono); padding: 3px 10px; border-radius: 12px; border: 1.5px solid currentColor; background: var(--bg); }

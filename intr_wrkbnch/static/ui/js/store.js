@@ -54,6 +54,29 @@ export const store = {
 store.on('overlays', ov => { try { localStorage.setItem(OVER_KEY, JSON.stringify(ov)); } catch { /* private mode / quota: not critical */ } });
 
 /** Parse a shared object id into its parts: 'mod:10:self_attn.q_proj' -> {kind:'mod', layer:10, path:'self_attn.q_proj'} */
+// ---- the parts of a decoder layer / vision block as the scene draws them
+export const PLE = 'per_layer_input';                       // the abstract box standing for Gemma's per-layer-embedding modules (not a real module)
+/** Top-level modules in execution order, with the run per_layer_input_gate .. post_per_layer_input_norm folded into one 'group' module (its real parts = children). */
+export function layerItems(mods = []) {
+  const a = mods.findIndex(m => /^per_layer_/.test(m.name));
+  if (a < 0) return mods;
+  let b = a; mods.forEach((m, i) => { if (/per_layer/.test(m.name)) b = i; });
+  if (b === a) return mods;
+  return [...mods.slice(0, a), {name: PLE, kind: 'group', type: 'per-layer input (grouped)', params: {}, children: mods.slice(a, b + 1)}, ...mods.slice(b + 1)];
+}
+/** Indices (into items) after which a residual "+" sits: the server's adds_after names, else derived from the module names. */
+export function addPoints(items, addsAfter) {
+  const names = items.flatMap(m => m.kind === 'group' ? m.children.map(c => c.name) : [m.name]);
+  const adds = Array.isArray(addsAfter) ? addsAfter
+    : names.some(n => n === 'pre_feedforward_layernorm' || n === 'post_feedforward_layernorm')
+      ? ['post_attention_layernorm', 'post_feedforward_layernorm', 'post_per_layer_input_norm']
+      : items.filter(m => m.kind === 'attn' || m.kind === 'mlp').map(m => m.name);
+  return new Set(adds.map(n => items.findIndex(m => m.name === n || (m.kind === 'group' && m.children.some(c => c.name === n)))).filter(i => i >= 0));
+}
+export const weightKey = n => Object.keys(n?.params || {}).find(k => k === 'weight' || k === 'linear.weight');   // the weight's name below a module: a wrapped projection keeps it one level down
+export const normName = n => ({input_layernorm: 'input norm', post_attention_layernorm: 'post-attn norm', pre_feedforward_layernorm: 'pre-mlp norm', post_feedforward_layernorm: 'post-mlp norm',
+  layer_norm1: 'norm 1', layer_norm2: 'norm 2'})[n] ?? n.replace('layer_norm', 'norm ');
+
 export function parseId(id) {
   if (!id) return null;
   const [kind, a, ...rest] = String(id).split(':');

@@ -119,8 +119,8 @@ def _vis_files(dataset: str, max_images: int):
 
 
 def _vis_pixels(files, batch: int = 8) -> list:
-    """Pixel batches of the pictures (cpu), computed once and reused by the baseline and every ablation pass."""
-    return [VA.pixel_values([VA.load_image(p) for _, p in files[b:b + batch]]).cpu() for b in range(0, len(files), batch)]
+    """Encoded batches of the pictures (cpu), computed once and reused by the baseline and every ablation pass."""
+    return list(VA.encoded_batches(files, batch))
 
 
 @torch.no_grad()
@@ -134,16 +134,18 @@ def _run_vis(pvs: list, capture, saes: list, extra=None, masks=None, ctx=None, d
     new_masks = []
     it = ctx.progress(range(len(pvs)), total=len(pvs), desc=desc) if ctx else range(len(pvs))
     for b in it:
-        got = VA.run(pvs[b].to(SESSION.device, SESSION.dtype), list(dict.fromkeys(capture)), extra=extra)
+        got = VA.capture(pvs[b], list(dict.fromkeys(capture)), extra=extra)
         if masks is None:
-            nm = torch.stack([v.float().norm(dim=-1) for v in got.values()])             # (S, B, T)
-            keep = (nm <= 8.0 * nm.median(-1, keepdim=True).values).all(0)              # (B, T)
-            new_masks.append(keep)
+            keeps = []                                                                   # one (T,) mask per picture
+            for j in range(len(got[capture[0]])):
+                nm = torch.stack([v[j].float().norm(dim=-1) for v in got.values()])      # (S, T)
+                keeps.append((nm <= 8.0 * nm.median(-1, keepdim=True).values).all(0))
+            new_masks.append(keeps)
         keep = (masks or new_masks)[b]
         for i, (key, sae) in enumerate(zip(capture, saes)):
-            z = sae.encode(got[key][keep].to(sae.W_enc.device)).float().cpu()
+            z = sae.encode(torch.cat([got[key][j][m] for j, m in enumerate(keep)]).to(sae.W_enc.device)).float().cpu()
             sums[i] = z.sum(0) if sums[i] is None else sums[i] + z.sum(0)
-        n += int(keep.sum())
+        n += sum(int(m.sum()) for m in keep)
     return [s / max(n, 1) for s in sums], (masks or new_masks)
 
 
@@ -157,6 +159,8 @@ def _run(texts: list[str], capture, saes: list, extra=None, use_stack=False, ctx
         _, cap, _ = forward(t, use_stack=use_stack, extra=extra, capture=capture)
         for i, (key, sae) in enumerate(zip(capture, saes)):
             h = cap[key]
+            if key[1].startswith("vis_") and (gg := SESSION._gemma4_grids()):
+                h = h[:gg[0][0] * gg[0][1]]              # Gemma 4: the rest of a vision site is padding
             h = h[1:] if h.shape[0] > 1 and not key[1].startswith("vis_") else h
             outs[i].append(sae.encode(h.to(sae.W_enc.device)).cpu())
     return [torch.cat(o) for o in outs]

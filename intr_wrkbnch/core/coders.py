@@ -240,7 +240,7 @@ _CC_CACHE: dict[int, Crosscoder] = {}
 def load_crosscoder(aid: int, device: str | None = None) -> Crosscoder:
     from . import db
     if aid not in _CC_CACHE:
-        _CC_CACHE[aid] = Crosscoder.load(db.get_artifact(aid)["path"])
+        _CC_CACHE[aid] = Crosscoder.load(db.get_artifact(aid, "crosscoder")["path"])
     return _CC_CACHE[aid].to(device or SESSION.device).eval().requires_grad_(False)
 
 

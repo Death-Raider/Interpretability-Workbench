@@ -88,11 +88,11 @@ def _collect_vision(inp: CollectIn, ctx):
     save_file({"acts": acts, "text_idx": R[:, 0].contiguous(), "token_idx": R[:, 1].contiguous(),
                "token_id": torch.zeros(len(R), dtype=torch.int32)}, str(folder / "acts.safetensors"))
     (folder / "texts.json").write_text(json.dumps({"ids": [], "images": [[n, str(p.relative_to(db.DATA / "datasets"))] for n, p in files[:info["n_images"]]],
-                                                   "grid": info["grid"]}))
+                                                   "grid": info["grid"], **({"grids": info["grids"]} if info["grids"] else {})}))
     (folder / "meta.json").write_text(json.dumps(meta, indent=2))
     where = "projector output" if inp.site == "proj_out" else f"vision block {layer} {inp.site}"
     return {"text": f"acts artifact {aid}: {acts.shape[0]} image patches x {acts.shape[1]} from {info['n_images']} images "
-                    f"({where}, patch grid {info['grid']}, mean norm {mean_norm:.1f}, {info['dropped_outliers']} outlier patches dropped, "
+                    f"({where}, {VA.grid_text(info)}, mean norm {mean_norm:.1f}, {info['dropped_outliers']} outlier patches dropped, "
                     f"{acts.numel() * 2 / 1e6:.1f} MB)", "data": meta, "artifacts": [aid]}
 
 
@@ -173,6 +173,7 @@ def load_acts(aid: int) -> dict:
         tj = json.loads((folder / "texts.json").read_text())
         t["ids"] = tj["ids"]
         t["images"], t["grid"] = tj.get("images"), tj.get("grid")           # vision acts: [[name, path under data/datasets]], (rows, cols)
+        t["grids"] = tj.get("grids")                      # Gemma 4 / Qwen-VL: (rows, cols) per picture; grid is None if they differ
         t["meta"] = a["meta"]
         while len(_ACTS_CACHE) >= 2:
             _ACTS_CACHE.pop(next(iter(_ACTS_CACHE)))
@@ -706,9 +707,10 @@ def _vision_browser(inp: BrowseIn, sae, A: dict, ix: dict, notes: list[str]):
         raise ValueError(f"features {bad} out of range 0..{ix['n_feat'] - 1}")
     grid = tuple(A["grid"]) if A.get("grid") else None
     files = [(n, db.DATA / "datasets" / p) for n, p in (A.get("images") or [])]
-    if not grid or not files:
+    grids = A.get("grids")
+    if not (grid or grids) or not files:
         raise ValueError("these activations have no patch grid / image list (collected before vision support?): collect them again")
-    lines, rows, plots, per = list(notes), [], [], {}
+    lines, rows, plots, per, shown = list(notes), [], [], {}, {}
     for f in feats:
         lo, hi = ix["bounds"][f].item(), ix["bounds"][f + 1].item()
         vals, r = ix["val"][lo:hi], ix["row"][lo:hi].long()
@@ -717,18 +719,20 @@ def _vision_browser(inp: BrowseIn, sae, A: dict, ix: dict, notes: list[str]):
         zf = torch.zeros(ix["N"])
         zf[r] = vals
         refs = torch.stack([A["text_idx"].long(), A["token_idx"].long()], 1)
-        items = VA.feature_items(zf, refs, grid, files, inp.k if inp.k <= 10 else 10)
+        items = VA.feature_items(zf, refs, grid, files, inp.k if inp.k <= 10 else 10, grids=grids)
+        shown.update({it["name"]: it["grid"] for it in items if "grid" in it})
         for n_, it in enumerate(items):
             lines.append(f"  [{it['act']:7.2f}] {it['name']} patch ({it['r']}, {it['c']})")
             rows.append([f, n_ + 1, round(it["act"], 3), it["name"], it["r"], it["c"]])
         if items:
-            plots.append(VA.panel_figure(items, grid, f"feature {f}: top {len(items)} images (outlined = strongest patch, colour = activation over the picture)"))
+            plots.append(VA.panel_figure(items, grid, f"feature {f}: top {len(items)} images (outlined = strongest patch, colour = activation over the picture)",
+                                         site=A["meta"]["site"]))
         if hi > lo:
             plots.append(P.hist(vals.tolist(), f"feature {f}: activation histogram (nonzero, SAE input scale)", "activation", nbins=40))
         per[f] = {"density": float(d[f]), "examples": [{k_: v for k_, v in it.items() if k_ not in ("img", "heat")} for it in items]}
     table = P.table(["feature", "rank", "activation", "image", "patch row", "patch col"], rows)
     if A["meta"].get("dataset"):          # lets the UI add a "show" box to each row that pops the picture up with the patch outlined
-        table["patch_show"] = VA.patch_show(A["meta"]["dataset"], grid, 3, 4, 5)
+        table["patch_show"] = VA.patch_show(A["meta"]["dataset"], grid or grids[0], 3, 4, 5, grids=shown, site=A["meta"]["site"])
     return {"text": "\n".join(lines), "table": table, "plots": plots, "data": per}
 
 

@@ -31,7 +31,7 @@ def save_vector(name: str, vec: torch.Tensor, meta: dict | None = None) -> int:
 
 
 def load_vector(aid: int) -> torch.Tensor:
-    return load_file(db.get_artifact(aid)["path"])["vector"]
+    return load_file(db.get_artifact(aid, "vector")["path"])["vector"]
 
 
 def parse_numbers(text: str) -> torch.Tensor:

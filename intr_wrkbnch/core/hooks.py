@@ -259,6 +259,8 @@ class HookManager:
 
     def _apply_tc(self, iv: Intervention, x_in: torch.Tensor, h: torch.Tensor) -> torch.Tensor:
         """Transcoder edits on one MLP: x_in = MLP input, h = MLP output, both (B, T, d)."""
+        if h.dim() == 2:                                  # Qwen-VL's vision blocks are unbatched
+            return self._apply_tc(iv, x_in[None], h[None])[0]
         T = h.shape[1]
         mask = self._positions(iv.positions, T, h.device)
         if not mask.any():

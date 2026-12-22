@@ -95,7 +95,7 @@ class LoRA:
 
     @classmethod
     def load(cls, aid: int) -> "LoRA":
-        a = db.get_artifact(aid)
+        a = db.get_artifact(aid, "lora")
         t = load_file(a["path"])
         named = dict(SESSION.model.named_modules())
         mods = {k: named[k] for k in a["meta"]["modules"]}

@@ -31,6 +31,8 @@ How to use it: copy the headings into the task, mark each line pass / fail / n/a
       it never leaves hooks, edits or temporary state behind after it finishes or fails (check with a plain run after).
 - [ ] 15 Deterministic where it claims to be (seeds fixed, sampling stated).
 - [ ] 16 Memory freed after the run (no growing GPU memory over 20 runs); long runs report progress and can be cancelled.
+- [ ] 17 Weights nested one level down (a wrapper around a Linear, e.g. `q_proj.linear.weight`) are found, listed under
+      their real names, and can be viewed and edited.
 
 ## 2. Regression: everything that already existed still works
 
@@ -112,6 +114,10 @@ Web UI (skip with a reason for backend-only changes):
 - [ ] B12 **Library**: artifacts it produces appear in the right library section, labelled with the model and site.
 - [ ] B13 **Queue & History** from the UI (I4) work for it.
 - [ ] B14 **Tutorial**: a short lesson or hint mentions it if it is a user-facing feature.
+- [ ] B15 **Late answers**: an async reply that arrives after a window moved on (other part, tool, image or model) does
+      not write into it.
+- [ ] B16 **Double-click** works as well as single click: nothing opens then closes, runs twice or breaks.
+- [ ] B17 Labels and opened parts stay clear of the inspector and the caption bar.
 
 ## 4. Data, state and persistence
 
@@ -120,6 +126,7 @@ Web UI (skip with a reason for backend-only changes):
 - [ ] C3 Switching model clears or migrates everything that belongs to the old model (images, overlays, highlights,
       open inspectors, caches) without errors.
 - [ ] C4 Concurrent use: a running job does not freeze the scene or the API; two browser tabs stay consistent.
+- [ ] C5 Two reads at once on a slow model: the second waits; it does not say "busy with a job" when no job is running.
 
 ## 5. Portability
 
@@ -131,6 +138,11 @@ Web UI (skip with a reason for backend-only changes):
 - [ ] D5 Browsers: Chrome desktop; phone width (A17). Server reachable on 0.0.0.0 from another device.
 - [ ] D6 Python API: the same feature is reachable from `iwb` and stays in sync with the open UI.
 - [ ] D7 Install: new dependencies in `pyproject.toml` and `requirements.txt`; a clean `pip install` of the package works.
+- [ ] D8 Tested on one model per architecture family, not one model for all: include post-norm blocks (Gemma) and more
+      than 5 modules per layer.
+- [ ] D9 Non-square pictures (wide and tall): grids, heatmaps and the 3D picture keep the right shape and positions.
+- [ ] D10 Processors that return flattened patches (Gemma 4, Qwen-VL) instead of a picture: the picture shown, the grid
+      and the patch order are right.
 
 ## 6. Tests, docs, sign-off
 

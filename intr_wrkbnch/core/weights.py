@@ -93,7 +93,7 @@ def save_wdir(name: str, dirs: dict[int, dict[str, torch.Tensor]], meta: dict) -
 def load_wdir(aid: int, layer: int) -> dict[str, torch.Tensor]:
     """A saved weight direction at one layer. Layers that were not saved are rebuilt from the saved recipe
     (meta source + norm), so saving at one layer never limits which layers you can compare later."""
-    a = db.get_artifact(aid)
+    a = db.get_artifact(aid, "wdir")
     t = load_file(a["path"])
     pre = f"L{layer}."
     out = {k[len(pre):]: v for k, v in t.items() if k.startswith(pre)}
@@ -228,4 +228,4 @@ def describe_dirs(d: dict) -> dict:
 
 
 def wdir_meta(aid: int) -> dict:
-    return json.loads(json.dumps(db.get_artifact(aid)["meta"]))
+    return json.loads(json.dumps(db.get_artifact(aid, "wdir")["meta"]))

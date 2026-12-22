@@ -106,6 +106,9 @@ def gen(inp: GenIn, ctx):
 class ImageIn(BaseModel):
     file: str = Field("", description="an uploaded image (png, jpg, ...), or a local file path. Empty = clear the image.",
                       json_schema_extra={"choices": "uploads", "upload": True})
+    max_side: int = Field(1024, description="if the picture's longer side is bigger than this many pixels, shrink it to this size "
+                                            "(keeps the aspect ratio; the uploaded file is not changed). 0 = keep the original size. "
+                                            "Very large pictures can make dynamic-resolution models (e.g. Qwen-VL) run out of memory.")
 
 
 def image_figure(title: str = "") -> dict | None:
@@ -118,7 +121,11 @@ def image_figure(title: str = "") -> dict | None:
     grid = SESSION.image_grid()
     ip = getattr(SESSION.processor, "image_processor", None)
     size = getattr(ip, "crop_size", None) or getattr(ip, "size", None)
-    if isinstance(size, dict) and size.get("height") and size.get("width"):
+    from ..core.visacts import patched_view
+    view = patched_view(img)                            # Gemma 4 / Qwen-VL: the dynamic size the patch grid covers
+    if view is not None:
+        img = view
+    elif isinstance(size, dict) and size.get("height") and size.get("width"):
         img = img.resize((size["width"], size["height"]))
     buf = io.BytesIO()
     img.save(buf, format="PNG")
@@ -153,10 +160,16 @@ def set_image(inp: ImageIn, ctx):
     path = up if up.exists() else Path(f)
     if not path.exists():
         raise ValueError(f"no uploaded file or local path {f!r}")
-    SESSION.set_image(str(path), name=path.name)
+    from PIL import Image
+    img = Image.open(path).convert("RGB")
+    size0, note = img.size, ""
+    if inp.max_side > 0 and max(img.size) > inp.max_side:
+        img.thumbnail((inp.max_side, inp.max_side), Image.LANCZOS)
+        note = f" Resized from {size0[0]}x{size0[1]} to {img.size[0]}x{img.size[1]} (max side {inp.max_side})."
+    SESSION.set_image(img, name=path.name)
     grid = SESSION.image_grid()
     n = len(SESSION.encode(SESSION.image_token)["input_ids"][0]) if SESSION.image_token else None
-    text = (f"Image set: {path.name}. Put {SESSION.image_token} in a prompt where the image goes, e.g. "
-            f"\"{SESSION.image_token}\\nWhat is in this picture?\"."
-            + (f" One image = {n} tokens" if n else "") + (f" ({grid[0]}x{grid[1]} patch grid)." if grid else "."))
+    text = (f"Image set: {path.name}. Put <image> in a prompt where the image goes, e.g. "
+            f"\"<image>\\nWhat is in this picture?\"."
+            + (f" One image = {n} tokens" if n else "") + (f" ({grid[0]}x{grid[1]} patch grid)." if grid else ".") + note)
     return {"text": text, "plots": [image_figure()], "data": SESSION.info()}

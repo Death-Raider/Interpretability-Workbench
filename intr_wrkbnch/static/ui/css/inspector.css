@@ -177,3 +177,6 @@ table.mm tr.sel th { color: var(--text); font-weight: 700; }
 .tf .tf-imgpickwrap input[type=text] { width: 100%; }
 .tf-imgup { cursor: pointer; }
 .tf-imghint { flex-basis: 100%; font-size: var(--fs-xs); color: var(--text-3); }
+
+.tf-imgmax{font-size:11px;opacity:.8;white-space:nowrap}
+.tf-imgmax input{width:58px;margin-left:4px}

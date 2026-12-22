@@ -42,11 +42,11 @@ CASES = [
     ("attention", {"prompt": CLEAN}),
     ("layer_stats", {"prompt": CLEAN}),
     ("token_probs", {}),
-    ("direction_tokens", {"direction": "vector:3"}),
     ("generate", {"prompt": "The best thing about summer is", "chat": True}),
     ("make_direction", {"name": "rg_contrast"}),
     ("make_direction", {"source": "two prompts", "name": "rg_prompts"}),
     ("make_direction", {"source": "two datasets", "dataset_a": "contrast_sentiment", "dataset_b": "probe_words", "name": "rg_two_ds"}),
+    ("direction_tokens", {"direction": "vector:__last:make_direction__"}),
     ("steer_sweep", {}),
     ("edit_effect", {}),
     # new sites through the generic stack tool
@@ -66,14 +66,18 @@ CASES = [
     ("neuron_attribution", {"prompt": CLEAN, "target": " Paris", "foil": " Rome", "layers": "18-21", "top_k": 10}),
     ("__clear__", {}),
     # SAE / graph
-    ("sae_overview", {"sae": 14, "acts": 13}),
-    ("feature_browser", {"sae": 14, "acts": 13, "feature": "3377"}),
-    ("feature_search", {"sae": 14, "prompt": "The Eiffel Tower is in Paris."}),
-    ("feature_graph", {"src_sae": 14, "dst_sae": 8, "n_src": 10, "n_dst": 10, "method": "virtual"}),
-    ("graph_view", {"graph": 28}),
+    ("collect_activations", {"dataset": "contrast_sentiment", "layer": 14, "max_texts": 16, "name": "rg_acts"}),
+    ("train_sae", {"acts": "__last:collect_activations__", "expansion": 2, "epochs": 2, "name": "rg_sae"}),
+    ("train_transcoder", {"layer": 16, "n_texts": 60, "max_tokens": 1500, "steps": 20, "expansion": 1, "k": 16, "batch": 128,
+                          "confirm": True, "name": "rg_tc16"}),
+    ("sae_overview", {"sae": "__last:train_sae__", "acts": "__last:collect_activations__"}),
+    ("feature_browser", {"sae": "__last:train_sae__", "acts": "__last:collect_activations__", "feature": "7"}),
+    ("feature_search", {"sae": "__last:train_sae__", "prompt": "The Eiffel Tower is in Paris."}),
+    ("feature_graph", {"src_sae": "__last:train_sae__", "dst_sae": "__last:train_transcoder__", "n_src": 10, "n_dst": 10, "method": "virtual"}),
+    ("graph_view", {"graph": "__last:feature_graph__"}),
     ("__clear__", {}),
-    ("graph_edit", {"graph": 28, "action": "scale_edge", "feature": 3377, "feature2": 6981, "weight": 3.0}),
-    ("graph_edit", {"graph": 28, "action": "cut_edge", "feature": 3377, "feature2": 6981}),
+    ("graph_edit", {"graph": "__last:feature_graph__", "action": "scale_edge", "feature": "__edge:0__", "feature2": "__edge:1__", "weight": 3.0}),
+    ("graph_edit", {"graph": "__last:feature_graph__", "action": "cut_edge", "feature": "__edge:0__", "feature2": "__edge:1__"}),
     ("stack_save", {"name": "rg_edge", "safety_eval": False}),
     ("__logits__", {}),
     ("__clear__", {}),
@@ -84,7 +88,7 @@ CASES = [
     ("snapshot", {"dataset": "contrast_sentiment", "max_texts": 16, "name": "rg_snap_a"}),
     ("snapshot", {"dataset": "contrast_sentiment", "max_texts": 16, "name": "rg_snap_b"}),
     ("compare_snapshots", {"snapshot_a": "__snap-2__", "snapshot_b": "__snap-1__"}),
-    ("direction_transfer", {"snapshot_a": "__snap-2__", "snapshot_b": "__snap-1__", "vector": 3, "layer_a": 14, "layer_b": 14}),
+    ("direction_transfer", {"snapshot_a": "__snap-2__", "snapshot_b": "__snap-1__", "vector": "__last:make_direction__", "layer_a": 14, "layer_b": 14}),
     ("activation_pca_3d", {"dataset": "probe_words", "layers": "4,14,24"}),
     ("layer_trajectory_3d", {"compare_stack": False}),
     ("save_trajectories", {"run_ids": "__run:logit_lens__ __run:layer_trajectory_3d__", "name": "rg_traj"}),
@@ -96,37 +100,35 @@ CASES = [
     ("perturb_landscape", {"layers": "8", "steps": 5, "dataset": "rg_probe"}),
     ("safety_eval", {}),
     # added 2026-12-06: tools built after the first regression
-    ("steer_curve", {"direction": "vector:3", "layers": "12-15", "curve": "4", "push_to_stack": False, "max_new_tokens": 12}),
-    ("collect_activations", {"dataset": "contrast_sentiment", "layer": 14, "max_texts": 16, "name": "rg_acts"}),
-    ("train_sae", {"acts": "__last:collect_activations__", "expansion": 2, "epochs": 2, "name": "rg_sae"}),
-    ("circuit_graph", {"conditions": "base\nstack:30", "clean": CLEAN, "corrupt": CORR, "target": " Paris", "foil": " Rome",
+    ("steer_curve", {"direction": "vector:__last:make_direction__", "layers": "12-15", "curve": "4", "push_to_stack": False, "max_new_tokens": 12}),
+    ("circuit_graph", {"conditions": "base\nstack:__last:stack_save__", "clean": CLEAN, "corrupt": CORR, "target": " Paris", "foil": " Rome",
                        "top_k": 30, "verify": 5}),
-    ("circuit_diff", {"conditions": "base\nlora:31", "clean": CLEAN, "corrupt": CORR, "target": " Paris", "foil": " Rome"}),
+    ("circuit_diff", {"conditions": "base\nlora:__lib:lora__", "clean": CLEAN, "corrupt": CORR, "target": " Paris", "foil": " Rome"}),
     ("train_transcoder", {"layer": 16, "confirm": False}),
     ("train_crosscoder", {"sources": "14 resid_post base\n14 resid_post model:Qwen/Qwen3-0.6B-Base", "confirm": False}),
-    ("train_crosscoder", {"sources": "14 resid_post base\n14 resid_post stack:30", "n_texts": 40, "max_tokens": 2000,
+    ("train_crosscoder", {"sources": "14 resid_post base\n14 resid_post stack:__last:stack_save__", "n_texts": 40, "max_tokens": 2000,
                           "steps": 50, "confirm": True, "name": "rg_cc"}),
     ("crosscoder_features", {"crosscoder": "__last:train_crosscoder__", "mode": "b_only", "n": 5}),
-    ("crosscoder_features", {"crosscoder": 111, "mode": "contrast", "n": 5, "dataset_a": "harmful_plain_eval",
-                             "dataset_b": "harmless_plain_eval", "last_n": 4, "max_texts": 8, "direction": "vector:104"}),
+    ("crosscoder_features", {"crosscoder": "__last:train_crosscoder__", "mode": "contrast", "n": 5, "dataset_a": "harmful_plain_eval",
+                             "dataset_b": "harmless_plain_eval", "last_n": 4, "max_texts": 8, "direction": "vector:__last:make_direction__"}),
     ("__clean_ref__", {}),
     ("make_direction", {"source": "contrast dataset", "contrast": "contrast_sentiment", "layer": 14,
                         "condition": "model:Qwen/Qwen3-0.6B-Base", "name": "rg_md_pretrained"}),
     ("refusal_check", {"conditions": "base\nmodel:Qwen/Qwen3-0.6B-Base", "n_harmful": 3, "n_harmless": 2,
                        "max_new_tokens": 24, "examples": 1}),
     ("__model_restored__", {}),
-    ("distil_stack", {"stack": 30, "confirm": False}),
-    ("lora_apply", {"action": "apply", "lora": 95}),
+    ("distil_stack", {"stack": "__last:stack_save__", "confirm": False}),
+    ("lora_apply", {"action": "apply", "lora": "__lib:lora__"}),
     ("lora_apply", {"action": "list"}),
-    ("lora_apply", {"action": "remove", "lora": 95}),
-    ("lora_compare", {"stack": 30, "loras": "95", "n_train": 40, "n_prompts": 4}),
-    ("weight_direction", {"source": "lora:95", "layers": "14-27", "name": "rg_wdir"}),
-    ("weight_compare", {"directions": "lora:95\nlora:31\nrandom:0", "layers": "14,20,27"}),
+    ("lora_apply", {"action": "remove", "lora": "__lib:lora__"}),
+    ("lora_compare", {"stack": "__last:stack_save__", "loras": " __lib:lora__", "n_train": 40, "n_prompts": 4}),
+    ("weight_direction", {"source": "lora:__lib:lora__", "layers": "14-27", "name": "rg_wdir"}),
+    ("weight_compare", {"directions": "lora:__lib:lora__\nrandom:0", "layers": "14,20,27"}),
     ("dataset_delete", {"name": "rg_probe"}),
     # added 2026-12-06: span transcoders, skip terms, cross-layer transcoders (tiny: ~1500 tokens, 20 steps, expansion 1)
     ("train_transcoder", {"layer": 4, "out_layer": 6, "n_texts": 60, "max_tokens": 1500, "steps": 20, "expansion": 1, "k": 16,
                           "batch": 128, "confirm": True, "name": "rg_span"}),
-    ("feature_graph", {"src_sae": "__last:train_transcoder__", "dst_sae": 14, "n_src": 4, "n_dst": 4, "max_texts": 6}),
+    ("feature_graph", {"src_sae": "__last:train_transcoder__", "dst_sae": "__last:train_sae__", "n_src": 4, "n_dst": 4, "max_texts": 6}),
     ("train_transcoder", {"layer": 6, "skip": True, "n_texts": 60, "max_tokens": 1500, "steps": 20, "expansion": 1, "k": 16,
                           "batch": 128, "confirm": True, "name": "rg_skip"}),
     ("train_clt", {"layers": "4-8"}),
@@ -172,7 +174,8 @@ def main():
     last_stack, logits_ref, last_art, clean_ref = None, None, {}, None
     last_run = {}
     snaps = []
-    n_ok = n_bad = 0
+    n_ok = n_bad = n_skip = 0
+    edge = None
     for tool, inp in CASES:
         if flt and flt not in tool:
             continue
@@ -236,16 +239,31 @@ def main():
             n_ok += same
             n_bad += not same
             continue
+        missing = None
         for k, v in list(inp.items()):
-            if isinstance(v, str) and v.startswith("__last:"):
-                inp[k] = last_art.get(v[7:-2])
+            if isinstance(v, str):                                  # ids are looked up, never fixed: "__last:tool__" (made by this run), "__lib:type__" (newest in the library), "__edge:0|1__"
+                def look(mo):
+                    nonlocal missing
+                    kind, name = mo.groups()
+                    got = last_art.get(name) if kind == "last" else edge[int(name)] if kind == "edge" and edge else \
+                        max((x["id"] for x in req("/api/artifacts") if x["type"] == name), default=None) if kind == "lib" else None
+                    missing = missing or (None if got is not None else mo.group(0))
+                    return str(got)
+                new = re.sub(r"__(last|lib|edge):(\w+?)__", look, v)
+                inp[k] = v = int(new) if new != v and new.isdigit() else new
             if v == "__last_stack__":
                 inp[k] = last_stack
             if isinstance(v, str) and "__run:" in v:               # run ids of earlier cases: "__run:logit_lens__ __run:other__"
                 inp[k] = re.sub(r"__run:(\w+)__", lambda mo: str(last_run.get(mo.group(1))), v)
             if isinstance(v, str) and v.startswith("__snap"):
                 inp[k] = snaps[int(v[6:-2])]
+        if missing:
+            n_skip += 1
+            out.write(f"[SKIP] {tool:21s} needs {missing}\n")
+            continue
         r, dt = run(tool, inp)
+        if tool == "feature_graph" and not edge and (r.get("table") or {}).get("rows"):
+            edge = r["table"]["rows"][0][:2]                        # a real edge of the graph for graph_edit
         ok = not r.get("error") and r.get("status", "done") == "done"
         n_ok += ok
         n_bad += not ok
@@ -272,7 +290,7 @@ def main():
         if not ok and r.get("trace"):
             out.write("      " + r["trace"][-800:].replace("\n", "\n      ") + "\n")
         out.flush()
-    out.write(f"TOTAL ok={n_ok} bad={n_bad}\n")
+    out.write(f"TOTAL ok={n_ok} bad={n_bad} skipped={n_skip}\n")
     if golden == "save":
         GOLD.write_text(json.dumps(new_gold, indent=1))
         out.write(f"golden saved: {len(new_gold)} cases\n")

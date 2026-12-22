@@ -109,7 +109,7 @@ def _prompts(inp: ScanIn, part: str, n: int):
 def edit_scan(inp: ScanIn, ctx):
     SESSION.require()
     if inp.from_scan:
-        a = db.get_artifact(inp.from_scan)
+        a = db.get_artifact(inp.from_scan, "scan")
         spec = json.loads(open(a["path"], encoding="utf-8").read())["spec"]
         inp = ScanIn(**{**spec, "confirm": inp.confirm, "from_scan": 0})
     if inp.judge == "model" and not inp.judge_model.strip():

@@ -1,7 +1,7 @@
 // Floating inspectors: one window per selected object (UI_SPEC "Inspector"). Talks to the rest of the UI only via store.js.
 import {addToQueue} from './queue.js';
 import {api, post, del, runTool, toggleEdit, removeEdit} from './api.js';
-import {store, parseId, editClass, stackWhere, loadArtifacts, poll} from './store.js';
+import {store, parseId, editClass, stackWhere, loadArtifacts, poll, PLE, layerItems} from './store.js';
 import {esc, toast, confirmDialog} from './ui.js';
 import {md, renderResult, toolForm, collectForm, darkLayout} from './render.js';
 import {mountMatrix, mountSphere} from './rotview.js';
@@ -239,7 +239,9 @@ function buildDataset(w, name) {
 // ---- model objects: facts, tensor, actions
 
 function findModule(L, path) {
-  for (const m of st().structure?.layers?.[L]?.modules || []) {
+  const mods = st().structure?.layers?.[L]?.modules || [];
+  if (path === PLE) return layerItems(mods).find(m => m.name === PLE) ?? null;
+  for (const m of mods) {
     if (m.name === path) return m;
     const c = (m.children || []).find(x => x.name === path);
     if (c) return {...c, children: []};
@@ -359,7 +361,7 @@ function buildModel(w, p) {
       ...(st().model?.vlm ? [{tool: 'image_lens', label: 'Image lens (this layer)', inputs: {site: 'resid_post', layer: L}}, {tool: 'image_attention', label: 'Image attention (this layer)', inputs: {layer: L}}] : [])]);
   }
   if (!m) { facts.insertAdjacentHTML('beforeend', `<p class="muted">Module ${esc(p.path)} not found in layer ${L} of the measured structure.</p>`); return; }
-  const full = p.kind === 'mod' ? `model.layers.${L}.${p.path}` : m.name;
+  const full = p.kind !== 'mod' ? m.name : m.kind === 'group' ? `model.layers.${L} · ${m.children.map(c => c.name).join(', ')}` : `model.layers.${L}.${p.path}`;
   const heads = m.kind === 'attn' ? [['heads', `${s.model.n_heads} (${s.model.n_kv_heads} KV), head_dim ${s.head_dim}`]] : [];
   facts.insertAdjacentHTML('beforeend', kv([['module', `<code>${esc(full)}</code>`], ['type', esc(m.type)], ['kind', esc(m.kind)],
     ['ran in forward pass', m.ran === undefined ? undefined : m.ran ? 'yes' : 'no'], ...heads,
@@ -370,7 +372,7 @@ function buildModel(w, p) {
       const b = el('button', 'link', `${esc(c.name.slice(c.name.lastIndexOf('.') + 1))} <span class="faint">${esc(Object.values(c.params || {}).map(shapeOf).join(' '))}</span>`);
       b.type = 'button'; b.onclick = () => store.select(`mod:${L}:${c.name}`); ch.append(b);
     }
-    section(w, 'Children').append(ch);
+    section(w, m.kind === 'group' ? 'Parts (real modules)' : 'Children').append(ch);
   }
   const moeOwner = p.kind === 'mod' ? (s.layers?.[L]?.modules || []).find(x => x.moe && (p.path === x.name || p.path === `${x.name}.${x.moe.router}` || p.path === `${x.name}.${x.moe.experts}`)) : null;
   if (moeOwner && p.path !== `${moeOwner.name}.${moeOwner.moe.experts}`) routingSection(w, L, moeOwner.moe);
@@ -391,7 +393,7 @@ function buildModel(w, p) {
     tog.querySelectorAll('button').forEach(b => { b.onclick = () => show(b.dataset.v); });
     show(!tensorSecs.length ? 'o' : viewPref);
   }
-  if (p.kind !== 'mod') return;
+  if (p.kind !== 'mod' || m.kind === 'group') return;
   if (moeOwner) {                                    // training buttons for the router / the picked expert / the whole MoE block
     const sub = p.path.slice(moeOwner.name.length + 1), e = st().expertHint;
     const train = (label, targets) => ({tool: 'train_moe', label, inputs: {targets}});
@@ -441,8 +443,9 @@ function buildVision(w, key) {
 /** Train SAE / transcoder buttons for a vision-encoder block (or the projector): the dictionaries are trained on the image PATCHES of an image dataset,
  *  so the forms are prefilled with the vision site + block index and the first image dataset (the data of 'Add image dataset' appears there). */
 function visionTrainActions(w, proj, vl, path) {
+  const shown = w.body.lastElementChild;                       // gone once this window shows something else: a late answer must not add another block's buttons
   api('/api/choices/datasets:images').catch(() => []).then(ds => {
-    if (!w.body.isConnected) return;
+    if (!shown?.isConnected) return;
     const dataset = ds[0]?.value, base = dataset ? {dataset} : {};
     const isMlp = /mlp|feed_forward|fc[12]/.test(path), isAttn = /attn|attention/.test(path);
     const collect = (site, label) => ({tool: 'collect_activations', label, inputs: {...base, site, layer: proj ? 0 : vl},

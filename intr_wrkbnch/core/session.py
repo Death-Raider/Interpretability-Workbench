@@ -60,6 +60,7 @@ class ModelSession:
     lock: threading.RLock = field(default_factory=threading.RLock)
     _paths: tuple | None = None
     _pixels: object | None = None
+    _ph_cache: object | None = None     # (processor, image placeholder text)
     processor: object | None = None     # vision-language models: the AutoProcessor (tok is its tokenizer)
     image: object | None = None         # the active PIL image; each <image> in a prompt becomes its tokens
     image_name: str | None = None
@@ -93,16 +94,28 @@ class ModelSession:
             if tok.pad_token is None:
                 tok.pad_token = tok.eos_token
             dt = getattr(torch, dtype)
+            had, model = self.model is not None, None
             try:
                 # eager attention so attention weights can be returned
                 cls = AutoModelForCausalLM
                 if vlm:
                     from transformers import AutoModelForImageTextToText as cls
-                model = cls.from_pretrained(ref, dtype=dt, attn_implementation="eager").to(device).eval()
+                model = cls.from_pretrained(ref, dtype=dt, attn_implementation="eager")
+                if str(device).startswith("cuda") and self.model is not None:
+                    # Keeping the old model until the new one works needs room for both. On a small GPU there is
+                    # none (a CUDA out-of-memory can leave the GPU unusable until restart), so free the old one first.
+                    need = sum(t.numel() * t.element_size() for t in list(model.parameters()) + list(model.buffers()))
+                    free, _ = torch.cuda.mem_get_info()
+                    if need * 1.15 > free:
+                        print(f"load: {need / 2**30:.1f} GiB needed, {free / 2**30:.1f} GiB free: unloading the current model first")
+                        self.unload()
+                model = model.to(device).eval()
             except Exception as e:
+                model = None                # a half-moved model must not keep GPU memory
+                gone = " The previous model was already unloaded to make room: load a model again." if had and self.model is None else ""
                 raise ValueError(
                     f"{ref!r} could not be loaded as a causal language model ({type(e).__name__}: {str(e)[:200]}). "
-                    f"{SUPPORTED_HINT}") from e
+                    f"{SUPPORTED_HINT}{gone}") from e
             paths = None
             for cand in _ARCH_PATHS:
                 try:
@@ -186,6 +199,13 @@ class ModelSession:
         self.model = None
         self.tok = None
         self.processor = None
+        if self.image is not None:
+            self.image_version += 1
+        self.image = self.image_name = self._pixels = self._ph_cache = None
+        from .conditions import invalidate_original_copy
+        invalidate_original_copy()
+        import gc
+        gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
@@ -253,6 +273,7 @@ class ModelSession:
     def encode(self, texts: str | list[str], max_length: int | None = None):
         single = isinstance(texts, str)
         texts = [texts] if single else list(texts)
+        texts = [self.expand_placeholder(t) for t in texts]
         if self.is_vlm and any(self.image_token in t for t in texts):
             if self.image is None:
                 raise ValueError(f"The prompt contains {self.image_token} but no image is set: run 'set_image' first.")
@@ -275,6 +296,48 @@ class ModelSession:
         return getattr(self.processor, "image_token", None) if self.processor is not None else None
 
     @property
+    def image_placeholder(self) -> str | None:
+        """The exact text this model's processor wants for ONE image in a prompt (it expands it to the per-patch
+        tokens): LLaVA '<image>', InternVL '<IMG_CONTEXT>', Qwen-VL '<|vision_start|><|image_pad|><|vision_end|>',
+        Gemma '<|image|>'. '<image>' in a prompt is a universal alias for it (see expand_placeholder)."""
+        proc = self.processor
+        if proc is None or not self.image_token:
+            return None
+        if self._ph_cache is None or self._ph_cache[0] is not proc:
+            self._ph_cache = (proc, self._derive_placeholder(proc))
+        return self._ph_cache[1]
+
+    @staticmethod
+    def _derive_placeholder(proc) -> str:
+        """Render the chat template with and without an image: what differs is the model's own image chunk."""
+        tok = proc.image_token
+        try:
+            def render(content):
+                return proc.apply_chat_template([{"role": "user", "content": content}], tokenize=False)
+            a = render([{"type": "text", "text": "XQX"}])
+            b = render([{"type": "image"}, {"type": "text", "text": "XQX"}])
+            lcp = 0
+            while lcp < min(len(a), len(b)) and a[lcp] == b[lcp]:
+                lcp += 1
+            lcs = 0
+            while lcs < min(len(a), len(b)) - lcp and a[len(a) - 1 - lcs] == b[len(b) - 1 - lcs]:
+                lcs += 1
+            chunk = b[lcp:len(b) - lcs].strip()
+            if tok in chunk and chunk.count(tok) == 1:
+                return chunk
+        except Exception:
+            pass
+        return tok
+
+    def expand_placeholder(self, text: str) -> str:
+        """On a VLM, the universal '<image>' becomes this model's own image placeholder (no-op when they are the same;
+        a prompt already written in the model's native form has no '<image>' and is left alone)."""
+        if "<image>" not in text or not self.is_vlm:
+            return text
+        ph = self.image_placeholder
+        return text if not ph or ph == "<image>" else text.replace("<image>", ph)
+
+    @property
     def image_token_id(self) -> int | None:
         c = self.model.config if self.model is not None else None
         tid = getattr(c, "image_token_id", None) or getattr(c, "image_token_index", None)
@@ -285,6 +348,9 @@ class ModelSession:
         if self.image is None or self.processor is None:
             return None
         enc = self._image_enc()
+        g4 = self._gemma4_grids(enc)
+        if g4:                                     # Gemma 4: padded variable-size patch grid, pooled k x k per soft token
+            return g4[1]
         thw = enc[0].get("image_grid_thw") if enc else None
         if thw is not None and len(thw):           # Qwen-VL: dynamic grid; the merger folds merge_size x merge_size patches
             ms = getattr(self.vision_cfg, "spatial_merge_size", None) or getattr(self.processor.image_processor, "merge_size", 1)
@@ -300,11 +366,35 @@ class ModelSession:
         w = size.get("width") or size.get("shortest_edge") if isinstance(size, dict) else getattr(size, "width", None)
         return (h // ps, w // ps) if h and w else None
 
+    def _gemma4_grids(self, enc=None):
+        """Gemma 4 (dynamic resolution): ((patch rows, patch cols), (soft-token rows, cols)) for the active image, or None.
+        The processor resizes to H_p x W_p patches (multiples of the pooling kernel k), pads the patch list to max_patches
+        with position -1 and returns image_position_ids (x = column, y = row); the vision pooler averages k x k patches
+        into one soft token, row-major with W_p // k columns, and drops the padding -- so the LM image tokens are an
+        (H_p // k) x (W_p // k) row-major grid and the first H_p * W_p vision-encoder patches are the real ones."""
+        enc = enc if enc is not None else self._image_enc()
+        pos = enc[0].get("image_position_ids") if enc else None
+        if pos is None or not torch.is_tensor(pos) or pos.dim() != 3 or pos.shape[0] < 1:
+            return None
+        p = pos[0]
+        real = (p != -1).all(-1)
+        if not bool(real.any()):
+            return None
+        k = getattr(self.vision_cfg, "pooling_kernel_size", None) or \
+            getattr(getattr(self.processor, "image_processor", None), "pooling_kernel_size", None)
+        if not k:
+            return None
+        wp, hp = int(p[real, 0].max()) + 1, int(p[real, 1].max()) + 1
+        n_real = int(real.sum())
+        if wp * hp != n_real or not bool(real[:n_real].all()) or hp % k or wp % k or (hp // k) * (wp // k) != enc[1]:
+            return None
+        return (hp, wp), (hp // k, wp // k)
+
     def _image_enc(self):
         """(extra processor outputs for the active image: pixel_values, image_grid_thw, ...; image tokens per image)."""
         if self._pixels is None and self.image is not None and self.processor is not None:
             try:
-                enc = self.processor(text=[self.image_token], images=[self.image], return_tensors="pt")
+                enc = self.processor(text=[self.image_placeholder or self.image_token], images=[self.image], return_tensors="pt")
                 tid = self.image_token_id
                 extra = {k: v for k, v in enc.items() if torch.is_tensor(v) and k not in
                          ("input_ids", "attention_mask", "token_type_ids", "mm_token_type_ids")}
@@ -349,6 +439,7 @@ class ModelSession:
 
     def ids(self, text: str, add_special_tokens: bool = True) -> list[int]:
         """Token ids of one text, with each <image> expanded to the active image's tokens (VLMs)."""
+        text = self.expand_placeholder(text)
         if self.is_vlm and self.image_token and self.image_token in text:
             return self.encode(text)["input_ids"][0].tolist()
         return self.tok(text, add_special_tokens=add_special_tokens)["input_ids"]
@@ -440,11 +531,15 @@ class ModelSession:
             c, vl = self.vision_cfg, self.vision_layers
             fl = getattr(self.model.config, "vision_feature_layer", -1)
             used = [(f if f >= 0 else len(vl) + 1 + f) for f in (fl if isinstance(fl, (list, tuple)) else [fl])]
-            return {"n_layers": len(vl), "d": getattr(c, "embed_dim", None) or getattr(c, "hidden_size", None), "type": type(self.vision_tower).__name__,
+            info = {"n_layers": len(vl), "d": getattr(c, "embed_dim", None) or getattr(c, "hidden_size", None), "type": type(self.vision_tower).__name__,
                     "patch_size": getattr(c, "patch_size", None), "image_size": getattr(c, "image_size", None),
                     "feature_layers": used,    # hidden_states index read by the projector (0 = embeddings, k = after block k-1)
                     "select": getattr(self.model.config, "vision_feature_select_strategy", None),
                     "projector": type(self.projector).__name__, "grid": self.image_grid()}
+            g4 = self._gemma4_grids() if self.image is not None and self.processor is not None else None
+            if g4:       # Gemma 4: the encoder works on a finer (padded) patch grid than the LM's soft tokens
+                info.update(grid=g4[0], lm_grid=g4[1], padded_to=int(self._image_enc()[0]["image_position_ids"].shape[1]))
+            return info
         except ValueError as e:
             return {"error": str(e)}
 

@@ -24,6 +24,9 @@ from .session import SESSION
 # where each vision site sits inside a block (the same order as the text sites)
 VIS_ORDER = {"vis_resid_pre": 0, "vis_attn_out": 2, "vis_mlp_in": 3, "vis_mlp_out": 4, "vis_resid_post": 5}
 TC_SITES = tuple(VIS_ORDER)          # sites a vision transcoder can read from / write to
+BATCH_PATCHES = 8192                 # Gemma 4 / Qwen-VL: most patches in one batch of pictures
+TILED = ("this vision tower cuts pictures into several tiles (anyres): vision SAEs and transcoders need one patch grid "
+         "per picture")
 
 
 def is_vision_site(site: str) -> bool:
@@ -57,12 +60,152 @@ def _processor():
     return getattr(p, "image_processor", p)
 
 
-def pixel_values(images) -> torch.Tensor:
+def patch_grids(out) -> list[tuple[int, int]] | None:
+    """(patch rows, patch cols) of every picture in an image-processor output that holds FLATTENED patches (Gemma 4:
+    image_position_ids, x = column, y = row, -1 = padding; Qwen-VL: image_grid_thw); None for ordinary (C, H, W) pixels."""
+    thw = out.get("image_grid_thw")
+    if thw is not None:
+        return [(int(h), int(w)) for _, h, w in thw]
+    pos = out.get("image_position_ids")
+    if pos is None or pos.dim() != 3:
+        return None
+    real = [p[(p != -1).all(-1)] for p in pos]
+    return [(int(p[:, 1].max()) + 1, int(p[:, 0].max()) + 1) for p in real]
+
+
+def patch_grid(out) -> tuple[int, int] | None:
+    """patch_grids() of the first picture."""
+    g = patch_grids(out)
+    return g[0] if g else None
+
+
+def encode(images) -> dict:
+    """Pictures -> {"kw": the vision model's inputs (cpu), "grids": (rows, cols) per picture for towers that take flattened
+    patches (Gemma 4, Qwen-VL), None for fixed-size towers}."""
     out = _processor()(images=list(images), return_tensors="pt")
-    if "image_grid_thw" in out or out["pixel_values"].dim() != 4:
-        raise ValueError("this vision tower takes tiled / variable-size pictures (Qwen-VL, anyres): vision SAEs and transcoders "
-                         "support plain fixed-size towers such as LLaVA's CLIP / SigLIP for now")
-    return out["pixel_values"].to(SESSION.device, SESSION.dtype)
+    grids = patch_grids(out)
+    if grids is None and out["pixel_values"].dim() != 4:
+        raise ValueError(TILED)
+    keys = ("pixel_values", "image_position_ids", "image_grid_thw") if grids else ("pixel_values",)
+    return {"kw": {k: out[k] for k in keys if k in out}, "grids": grids}
+
+
+def _patch_budget() -> int:
+    """Patches per batch: BATCH_PATCHES, or one picture at a time when the model leaves under 1.5 GB of the GPU free (a bigger
+    batch would only push more into system memory; no slower on Qwen3-VL-2B with 4 GB)."""
+    if not str(SESSION.device).startswith("cuda"):
+        return BATCH_PATCHES
+    free = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+    return BATCH_PATCHES if free > 1.5e9 else 1
+
+
+def encoded_batches(files, batch: int = 8):
+    """files = iterable of (name, path) -> encode()d batches of `batch` pictures. Gemma 4 / Qwen-VL pictures can be large, so
+    their batches also hold at most _patch_budget() patches (a single bigger picture goes alone)."""
+    held, n, budget = [], 0, _patch_budget()
+    for _, path in files:
+        e = encode([load_image(path)])
+        pv = e["kw"]["pixel_values"]
+        if e["grids"] is None:
+            if len(pv) != 1:                  # multi-tile anyres: rows would no longer be pictures
+                raise ValueError(TILED)
+            size = 0
+        else:
+            size = pv.shape[0] * pv.shape[1] if pv.dim() == 3 else pv.shape[0]
+        if held and (len(held) >= batch or n + size > budget):
+            yield _join(held)
+            held, n = [], 0
+        held.append(e)
+        n += size
+    if held:
+        yield _join(held)
+
+
+def _join(encs: list[dict]) -> dict:
+    return {"kw": {k: torch.cat([e["kw"][k] for e in encs]) for k in encs[0]["kw"]},
+            "grids": None if encs[0]["grids"] is None else [g for e in encs for g in e["grids"]]}
+
+
+def _patch_px() -> int:
+    ps = patch_dims()[0] or getattr(_processor(), "patch_size", None)
+    return int(ps)
+
+
+def patched_view(img, out=None):
+    """For patchified encoders (Gemma 4, Qwen-VL): the picture resized to exactly (patch rows, patch cols) * patch size, so
+    patch grids and heatmaps lie on it. None for every other processor (or if it cannot be worked out)."""
+    try:
+        from PIL import Image
+        out = out if out is not None else _processor()(images=[img], return_tensors="pt")
+        g = patch_grid(out)
+        if g is None:
+            return None
+        ps = _patch_px()
+        return img.convert("RGB").resize((g[1] * ps, g[0] * ps), Image.BICUBIC)
+    except Exception:
+        return None
+
+
+@torch.no_grad()
+def capture(enc: dict, keys: list[tuple[int, str]], extra=None, use_stack: bool = False) -> dict:
+    """One encode()d batch -> {key: the vectors of each picture}. Fixed-size towers: exactly run(), a (B, T, d) tensor.
+    Gemma 4 / Qwen-VL: a list of (T_i, d) tensors holding only the real patches, row-major over that picture's grid (at
+    proj_out: over its merged / soft-token grid)."""
+    kw = {k: v.to(SESSION.device, SESSION.dtype) if v.is_floating_point() else v.to(SESSION.device) for k, v in enc["kw"].items()}
+    grids = enc["grids"]
+    if grids is None:
+        return run(kw["pixel_values"], keys, extra=extra, use_stack=use_stack)
+    with STACK.run(use_stack=use_stack, extra=extra or [], capture=keys) as cap:
+        SESSION.model.get_image_features(**kw)
+    A = {k: torch.cat(v) for k, v in cap.items()}
+    if "image_position_ids" not in enc["kw"]:
+        return _qwen_raster(A, enc["kw"]["image_grid_thw"], grids)
+    # Gemma 4: blocks see (B, max_patches, d) with padding; the projector gets the soft tokens of all pictures in one row
+    real = (enc["kw"]["image_position_ids"] != -1).all(-1)
+    soft = [h * w // int(SESSION.vision_cfg.pooling_kernel_size) ** 2 for h, w in grids]
+    return {k: (list(v[0].split(soft)) if k[1] in SESSION.PROJ_SITES else [v[i][real[i]] for i in range(len(grids))])
+            for k, v in A.items()}
+
+
+@torch.no_grad()
+def run_active(keys: list[tuple[int, str]], use_stack: bool = False) -> tuple[dict, tuple[int, int] | None]:
+    """The ACTIVE image through the vision tower (+ projector). -> ({key: (T, d) float cpu}, vision patch grid or None).
+    Fixed-size towers: exactly run() (CLS dropped, grid None). Patchified ones (Gemma 4, Qwen-VL): only the real patches,
+    in row-major order over the returned grid; proj_out is row-major over SESSION.image_grid()."""
+    active = SESSION._image_enc()
+    extra = active[0] if active else {}
+    grids = patch_grids(extra)
+    enc = {"kw": {k: extra[k] for k in ("pixel_values", "image_position_ids", "image_grid_thw") if k in extra},
+           "grids": grids} if grids else encode([SESSION.image])
+    cap = capture(enc, keys, use_stack=use_stack)
+    return {k: v[0] for k, v in cap.items()}, (grids[0] if grids else None)
+
+
+def _qwen_raster(A: dict, thw, grids: list[tuple[int, int]]) -> dict:
+    """Qwen-VL concatenates all pictures into one sequence, merge-unit by merge-unit (ms x ms patches each), and Qwen2.5
+    additionally shuffles the units into attention windows. Undo both and split: row i*cols+j of a picture is its patch (i, j)."""
+    import sys
+    vt, cfg = SESSION.vision_tower, SESSION.vision_cfg
+    ms = int(getattr(cfg, "spatial_merge_size", 1) or 1)
+    sizes = [h * w // (ms * ms) for h, w in grids]
+    order = None
+    window = getattr(vt, "window_size", None)
+    find = getattr(sys.modules[type(vt).__module__], "get_vision_window_index", None)
+    if window and find:
+        order = find(thw.to(SESSION.device), ms, window, vt.patch_size, kwargs={})[0].cpu()
+    out = {}
+    for k, a in A.items():
+        d = a.shape[-1]
+        u = a.reshape(sum(sizes), -1, d)
+        if order is not None:
+            v = torch.empty_like(u)
+            v[order] = u
+            u = v
+        pics = u.split(sizes)
+        if k[1] not in SESSION.PROJ_SITES:
+            pics = [p.reshape(h // ms, w // ms, ms, ms, d).permute(0, 2, 1, 3, 4) for p, (h, w) in zip(pics, grids)]
+        out[k] = [p.reshape(-1, d) for p in pics]
+    return out
 
 
 def grid_of(n: int) -> tuple[int, int] | None:
@@ -94,7 +237,9 @@ def run(pv: torch.Tensor, keys: list[tuple[int, str]], extra=None, use_stack: bo
 def collect(files: list[tuple[str, Path]], sources: list[tuple[int, str]], max_patches: int = 10 ** 9, per_image: int = 0,
             outlier_x: float = float("inf"), batch: int = 8, ctx=None, seed: int = 0):
     """files = [(name, path)]. sources = [(layer, site)].
-    -> X (N, S, d) float16 cpu, refs (N, 2) int32 (picture index, patch index), info {grid, n_images, n_patches, dropped_outliers}.
+    -> X (N, S, d) float16 cpu, refs (N, 2) int32 (picture index, row-major patch index),
+    info {grid, grids, n_images, n_patches, dropped_outliers}. grids = (rows, cols) of every collected picture for Gemma 4 /
+    Qwen-VL (None for fixed-size towers); grid = the grid all pictures share, None when they differ.
     per_image > 0 keeps that many random patches per picture; patches with a norm > outlier_x * the median in ANY source are dropped."""
     SESSION.require()
     for L, s in sources:
@@ -104,26 +249,33 @@ def collect(files: list[tuple[str, Path]], sources: list[tuple[int, str]], max_p
     keys = list(dict.fromkeys(sources))
     g = torch.Generator().manual_seed(seed)
     cols: list[list] = [[] for _ in sources]
-    refs, grid, n_img = [], None, 0
-    batches = range(0, len(files), batch)
-    it = ctx.progress(batches, total=len(batches), desc="collect patches") if ctx else batches
-    for b in it:
-        imgs = [load_image(p) for _, p in files[b:b + batch]]
-        got = run(pixel_values(imgs), keys)
-        T = {h.shape[1] for h in got.values()}
-        if len(T) != 1:
-            raise ValueError(f"the sources have different patch counts {sorted(T)}: pick sites of one patch grid")
-        T = T.pop()
-        grid = grid or grid_of(T)
-        if not per_image and T * len(files) > max_patches:      # spread the patch budget over all pictures, not just the first ones
-            per_image = max(1, max_patches // len(files))
-        for j in range(len(imgs)):
-            sel = torch.arange(T) if not per_image or per_image >= T else torch.randperm(T, generator=g)[:per_image].sort().values
+    refs, grid, grids, n_img, used = [], None, [], 0, 0
+    it = ctx.progress(files, total=len(files), desc="collect patches") if ctx else files
+    for enc in encoded_batches(it, batch):
+        got = capture(enc, keys)
+        for j in range(len(got[keys[0]])):
+            T = {got[k][j].shape[0] for k in keys}
+            if len(T) != 1:
+                raise ValueError(f"the sources have different patch counts {sorted(T)}: pick sites of one patch grid")
+            T = T.pop()
+            keep = per_image
+            if enc["grids"] is None:
+                grid = grid or grid_of(T)
+                if not per_image and T * len(files) > max_patches:      # spread the patch budget over all pictures, not just the first ones
+                    keep = per_image = max(1, max_patches // len(files))
+            else:
+                h, w = enc["grids"][j]
+                m = math.isqrt(h * w // T)                              # > 1 at proj_out: the merged grid
+                grids.append((h // m, w // m))
+                if not per_image:                                       # sizes differ: what small pictures leave goes to the later ones
+                    keep = max(1, (max_patches - used) // (len(files) - n_img))
+            sel = torch.arange(T) if not keep or keep >= T else torch.randperm(T, generator=g)[:keep].sort().values
             for si, (L, s) in enumerate(sources):
-                cols[si].append(got[(L, s)][j, sel].clamp(-65000, 65000).half())
-            refs.append(torch.stack([torch.full((len(sel),), b + j, dtype=torch.int32), sel.to(torch.int32)], 1))
-        n_img = b + len(imgs)
-        if sum(len(r) for r in refs) >= max_patches:
+                cols[si].append(got[(L, s)][j][sel].clamp(-65000, 65000).half())
+            refs.append(torch.stack([torch.full((len(sel),), n_img, dtype=torch.int32), sel.to(torch.int32)], 1))
+            n_img += 1
+            used += len(sel)
+        if used >= max_patches:
             break
     X = torch.stack([torch.cat(c) for c in cols], 1)[:max_patches]
     R = torch.cat(refs)[:max_patches]
@@ -133,7 +285,17 @@ def collect(files: list[tuple[str, Path]], sources: list[tuple[int, str]], max_p
         keep = (norms <= outlier_x * norms.median(0).values).all(1)
         dropped = int((~keep).sum())
         X, R = X[keep], R[keep]
-    return X, R, {"grid": grid, "n_images": n_img, "n_patches": int(len(X)), "dropped_outliers": dropped}
+    if grids:
+        grid = grids[0] if len(set(grids)) == 1 else None
+    return X, R, {"grid": grid, "grids": grids or None, "n_images": n_img, "n_patches": int(len(X)), "dropped_outliers": dropped}
+
+
+def grid_text(info: dict) -> str:
+    """'patch grid (27, 27)', or the shapes when the pictures differ."""
+    if info["grid"] or not info.get("grids"):
+        return f"patch grid {info['grid']}"
+    shapes = sorted(set(info["grids"]))
+    return f"patch grids differ per picture: {', '.join(f'{r}x{c}' for r, c in shapes[:4])}{' ...' if len(shapes) > 4 else ''}"
 
 
 # ---------------------------------------------------------------- figures
@@ -176,21 +338,38 @@ def encoder_view(img):
         import numpy as np
         from PIL import Image
         ip = _processor()
-        px = ip(images=img, return_tensors="pt")["pixel_values"]
+        out = ip(images=img, return_tensors="pt")
+        view = patched_view(img, out)
+        if view is not None:                            # Gemma 4 / Qwen-VL: pixel_values are flattened patches, not a picture
+            return view
+        px = out["pixel_values"]
         while px.dim() > 3:
-            px = px[0]
+            px = px[0]                                  # first tile of a multi-tile (anyres) batch
         a = px.float().numpy().transpose(1, 2, 0) * np.array(ip.image_std) + np.array(ip.image_mean)
         return Image.fromarray((a.clip(0, 1) * 255).astype("uint8"))
     except Exception:                                   # unusual processor / text model: the plain picture is a fine stand-in
         return img
 
 
-def patch_show(dataset: str, grid: tuple[int, int], image_col: int, row_col: int, col_col: int) -> dict:
+def _own_patch_px(site: str) -> int | None:
+    """Pixels per patch of the resized picture on a Gemma 4 / Qwen-VL grid (proj_out: one merged / soft token)."""
+    ps = patch_dims()[0]
+    c = SESSION.vision_cfg if ps and site in SESSION.PROJ_SITES else None
+    m = getattr(c, "spatial_merge_size", None) or getattr(c, "pooling_kernel_size", None) or 1
+    return ps * int(m) if ps else None
+
+
+def patch_show(dataset: str, grid: tuple[int, int], image_col: int, row_col: int, col_col: int, grids: dict | None = None,
+               site: str = "") -> dict:
     """Hint for the UI's per-row "show" box on a result table: which column holds the picture name (of `dataset`), which hold the
-    patch row / column, and the patch geometry for the caption. Stored on the table dict as table["patch_show"]."""
+    patch row / column, and the patch geometry for the caption. Stored on the table dict as table["patch_show"].
+    grids = {picture name: (rows, cols)} for Gemma 4 / Qwen-VL, where every picture has its own grid."""
     ps, sz = patch_dims()
-    return {"dataset": dataset, "grid": [int(grid[0]), int(grid[1])], "patch_px": ps, "image_px": sz,
+    hint = {"dataset": dataset, "grid": [int(grid[0]), int(grid[1])], "patch_px": ps, "image_px": sz,
             "image_col": image_col, "row_col": row_col, "col_col": col_col}
+    if grids:
+        hint.update(grids={n: [int(r), int(c)] for n, (r, c) in grids.items()}, patch_px=_own_patch_px(site), image_px=None)
+    return hint
 
 
 # activation colour: transparent-ish at 0 (a collected patch where the feature is silent), then purple -> pink -> orange -> yellow
@@ -198,11 +377,10 @@ _HEAT = [[0, "rgba(255,255,255,0.06)"], [0.02, "rgba(120,20,160,0.35)"], [0.35, 
          [0.7, "rgba(255,140,50,0.75)"], [1, "rgba(255,235,120,0.85)"]]
 
 
-def panel_figure(items: list[dict], grid: tuple[int, int], title: str, per_row: int = 5) -> dict:
-    """items = [{img (PIL), name, r, c, act, heat (rows x cols nested list, None where unknown) | None}] -> a Plotly figure with
+def panel_figure(items: list[dict], grid: tuple[int, int], title: str, per_row: int = 5, site: str = "") -> dict:
+    """items = [{img (PIL), name, r, c, act, heat (rows x cols nested list, None where unknown) | None, grid (own grid) | absent}] -> a Plotly figure with
     one panel per example: the picture at its own aspect ratio, the feature's activation on the patches that were collected (nothing
     is drawn on patches that were not), a faint patch grid, and the strongest patch outlined. The subtitle gives the patch size."""
-    rows_n, cols_n = grid
     n = len(items)
     pr = min(per_row, max(n, 1))
     nrow = math.ceil(n / pr)
@@ -211,12 +389,13 @@ def panel_figure(items: list[dict], grid: tuple[int, int], title: str, per_row: 
     data, shapes, images, notes, lay = [], [], [], [], {}
     hi = max([it["act"] for it in items] + [1e-9])
     crop = _crops()
-    gx, gy = [], []                                              # faint patch-boundary lines, one trace per panel (same coordinates)
-    for k in range(cols_n + 1):
-        gx += [k - .5, k - .5, None]; gy += [-.5, rows_n - .5, None]
-    for k in range(rows_n + 1):
-        gx += [-.5, cols_n - .5, None]; gy += [k - .5, k - .5, None]
     for i, it in enumerate(items):
+        rows_n, cols_n = it.get("grid") or grid
+        gx, gy = [], []                                          # faint patch-boundary lines, one trace per panel
+        for k in range(cols_n + 1):
+            gx += [k - .5, k - .5, None]; gy += [-.5, rows_n - .5, None]
+        for k in range(rows_n + 1):
+            gx += [-.5, cols_n - .5, None]; gy += [k - .5, k - .5, None]
         ax = "" if i == 0 else str(i + 1)
         rr, cc = divmod(i, pr)
         x0, y1 = cc * (w + gap), 1 - rr * (h + 0.12)
@@ -243,15 +422,22 @@ def panel_figure(items: list[dict], grid: tuple[int, int], title: str, per_row: 
                        "y1": it["r"] + .5, "line": {"color": "#00e5ff", "width": 2.5}})
         notes.append({"xref": f"x{ax} domain", "yref": f"y{ax} domain", "x": .5, "y": -.02, "yanchor": "top", "showarrow": False,
                       "text": f"{it['name'][:24]}<br>({it['r']},{it['c']}) act {it['act']:.2f}", "font": {"size": 10}})
-    lay.update({"title": {"text": f"{title}<br><sup>{caption(grid)}</sup>"}, "images": images, "shapes": shapes, "annotations": notes,
+    own = sorted({tuple(it["grid"]) for it in items if it.get("grid")})
+    if own:
+        px = _own_patch_px(site)
+        sub = (f"patch = {px} px of the resized picture, " if px else "") + \
+              (f"grid {own[0][0]}\u00d7{own[0][1]}" if len(own) == 1 else "grid differs per picture")
+    else:
+        sub = caption(grid)
+    lay.update({"title": {"text": f"{title}<br><sup>{sub}</sup>"}, "images": images, "shapes": shapes, "annotations": notes,
                 "height": 190 + nrow * 250, "showlegend": False, "margin": {"l": 10, "r": 10, "t": 74, "b": 10}})
     return {"data": data, "layout": lay}
 
 
-def feature_items(z: torch.Tensor, refs: torch.Tensor, grid: tuple[int, int], files: list[tuple[str, Path]], k: int = 5) -> list[dict]:
+def feature_items(z: torch.Tensor, refs: torch.Tensor, grid: tuple[int, int], files: list[tuple[str, Path]], k: int = 5,
+                  grids: list | None = None) -> list[dict]:
     """The k pictures where a feature fires hardest (one patch per picture). z (N,) = its activation on every collected patch,
-    refs (N, 2) = (picture index, patch index) of each row, files[i] = (name, path). -> items for panel_figure()."""
-    rows_n, cols_n = grid
+    refs (N, 2) = (picture index, patch index) of each row, files[i] = (name, path), grids[i] = picture i's own grid (Gemma 4 / Qwen-VL). -> items for panel_figure()."""
     items, seen = [], set()
     for row in z.argsort(descending=True).tolist():
         a = float(z[row])
@@ -261,10 +447,12 @@ def feature_items(z: torch.Tensor, refs: torch.Tensor, grid: tuple[int, int], fi
         if i in seen:
             continue
         seen.add(i)
+        rows_n, cols_n = grids[i] if grids else grid
         sel = (refs[:, 0] == i).nonzero().squeeze(-1)
         heat = [[None] * cols_n for _ in range(rows_n)]
         for rr, pp in zip(sel.tolist(), refs[sel, 1].tolist()):
             heat[pp // cols_n][pp % cols_n] = round(float(z[rr]), 4)
         name, path = files[i]
-        items.append({"img": load_image(path), "name": name, "r": pidx // cols_n, "c": pidx % cols_n, "act": a, "heat": heat, "image_idx": i})
+        items.append({"img": load_image(path), "name": name, "r": pidx // cols_n, "c": pidx % cols_n, "act": a, "heat": heat, "image_idx": i,
+                      **({"grid": (rows_n, cols_n)} if grids else {})})
     return items

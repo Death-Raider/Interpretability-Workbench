@@ -52,7 +52,7 @@ def adapters_off():
 
 def _load_stack_ivs(aid: int) -> list[Intervention]:
     from ..core.sae import load_artifact
-    items = torch.load(db.get_artifact(aid)["path"], weights_only=False)
+    items = torch.load(db.get_artifact(aid, "stack")["path"], weights_only=False)
     ivs, bufs = [], {}
     for it in items:
         p = dict(it["params"])
@@ -626,7 +626,7 @@ def lora_compare(inp: CompareIn, ctx):
     gp = prompts[:3]
     gens = [[p, generate(p, 30, use_stack=False), generate(p, 30, use_stack=False, extra=ivs)] for p in gp]
     for aid in ctx.progress(ids, desc="LoRAs"):
-        a = db.get_artifact(aid)
+        a = db.get_artifact(aid, "lora")
         lora = LR.apply(aid)
         try:
             ev = _eval_kls(lora, ivs, held, inp.max_length)

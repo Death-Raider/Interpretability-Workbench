@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import threading
+import time
 from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
@@ -96,7 +97,11 @@ def index_classic():
 def _model_free(wait: float = 3.0):
     """Hold the model lock while a request reads, hooks or runs the model, or edits the stack. A job holds the lock while
     it runs and hooks are global to the model, so answer 'busy' instead of mixing into it (or tying up a server thread)."""
-    if not SESSION.lock.acquire(timeout=wait):
+    end = time.time() + 60
+    got = SESSION.lock.acquire(timeout=wait)
+    while not got and not any(j.status == "running" for j in list(JOBS.values())) and time.time() < end:
+        got = SESSION.lock.acquire(timeout=1.0)         # no job: another short read (slow on a model bigger than the GPU) - wait our turn
+    if not got:
         raise HTTPException(503, "the model is busy with a running job: try again when it finishes")
     try:
         yield
@@ -132,19 +137,8 @@ def model_image(maxpx: int = 256, v: int | None = None):
     from fastapi.responses import Response
     if SESSION.model is None or not SESSION.is_vlm or SESSION.image is None:
         raise HTTPException(404, "no image is set")
-    img = SESSION.image
-    try:
-        import numpy as np
-        from PIL import Image
-        ip = SESSION.processor.image_processor
-        px = ip(images=SESSION.image, return_tensors="pt")["pixel_values"]
-        while px.dim() > 3:
-            px = px[0]                                            # first tile of a multi-tile (anyres) batch
-        a = px.float().numpy().transpose(1, 2, 0) * np.array(ip.image_std) + np.array(ip.image_mean)
-        img = Image.fromarray((a.clip(0, 1) * 255).astype("uint8"))
-    except Exception:                                             # unusual processor: the plain image is a fine stand-in
-        pass
-    img = img.copy()
+    from intr_wrkbnch.core import visacts
+    img = visacts.encoder_view(SESSION.image).copy()
     img.thumbnail((max(16, min(maxpx, 1024)),) * 2)
     buf = io.BytesIO(); img.save(buf, "PNG")
     return Response(buf.getvalue(), media_type="image/png", headers={"Cache-Control": "no-store"})
@@ -530,13 +524,13 @@ def model_vis_resid(patch: str = "", use_stack: bool = True):
     n = len(SESSION.vision_layers)
     keys = [(0, "vis_resid_pre")] + [(l, "vis_resid_post") for l in range(n)] + [(0, "proj_out")]
     try:
-        cap = visacts.run(visacts.pixel_values([SESSION.image]), keys, use_stack=use_stack)
+        cap, pgrid_vis = visacts.run_active(keys, use_stack=use_stack)     # pgrid_vis: patchified towers' (rows, cols)
     except ValueError as e:
         raise HTTPException(400, f"vision residuals are not available for this vision tower: {e}")
-    A = {k: v[0].float().numpy() for k, v in cap.items()}                  # key -> (T, d), CLS dropped
+    A = {k: v.float().numpy() for k, v in cap.items()}                     # key -> (T, d), CLS / padding dropped
     emb, post, proj = A[(0, "vis_resid_pre")], [A[(l, "vis_resid_post")] for l in range(n)], A[(0, "proj_out")]
     T, Tp, d = post[-1].shape[0], proj.shape[0], int(post[-1].shape[1])
-    grid, note = visacts.grid_of(T), None
+    grid, note = pgrid_vis or visacts.grid_of(T), None
     if grid is None:
         grid, note = (1, T), f"the vision tower has {T} patches and no square grid: shown as a 1x{T} strip"
     pg = SESSION.image_grid()
@@ -731,8 +725,8 @@ def _vis_resid_norm(layer: int, site: str):
         if key not in _NORM_CACHE:
             n = 1 if site in SESSION.PROJ_SITES else len(SESSION.vision_layers)
             keys = [(l, site) for l in range(n)]
-            cap = visacts.run(visacts.pixel_values([SESSION.image]), keys)
-            _NORM_CACHE[key] = [float(cap[k][0].float().reshape(cap[k].shape[1], -1).norm(dim=-1).mean()) for k in keys]
+            cap, _ = visacts.run_active(keys)
+            _NORM_CACHE[key] = [float(cap[k].float().reshape(cap[k].shape[0], -1).norm(dim=-1).mean()) for k in keys]
         norms = _NORM_CACHE[key]
         return {"layer": layer, "site": site, "norm": norms[0 if site in SESSION.PROJ_SITES else layer], "n_texts": 1, "vision": True,
                 "available": True, "note": "mean over the active image's patches"}

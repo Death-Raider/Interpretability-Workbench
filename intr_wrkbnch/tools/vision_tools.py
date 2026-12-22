@@ -68,7 +68,7 @@ def _image_positions(prompt: str, chat: bool) -> tuple[list[int], tuple[int, int
     tid = SESSION.image_token_id
     pos = [i for i, t in enumerate(ids) if t == tid]
     if not pos:
-        raise ValueError(f"the prompt has no image: put {SESSION.image_token} in it.")
+        raise ValueError(f"the prompt has no image: put <image> in it.")
     grid = SESSION.image_grid()
     if grid and len(pos) >= grid[0] * grid[1]:
         pos = pos[:grid[0] * grid[1]]           # several <image> in the prompt: the first one
@@ -375,6 +375,10 @@ def patch_activations(inp: PatchActIn, ctx):
     if inp.site in SESSION.VIS_SITES or inp.site in SESSION.PROJ_SITES:
         n = h.shape[0]
         g = _grid_fit(n, grid)
+        vi = SESSION.vision_info() or {}
+        if g is None and vi.get("padded_to") == n and vi.get("grid"):     # Gemma 4: real patches first, then padding
+            g = tuple(vi["grid"])
+            h, note = h[:g[0] * g[1]], f" The {n - g[0] * g[1]} padding patches at the end are dropped."
         if g is None and (vg := (SESSION.vision_info() or {}).get("grid")) and n == vg[0] * vg[1] + 1:
             h, g, note = h[1:], vg, " The first vector (the CLS token) is dropped."
         grid_used = g

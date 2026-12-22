@@ -431,3 +431,36 @@ def test_feature_graph_between_vision_saes(image_set, iwb, tmp_path):
         iwb.run("feature_graph", src_sae=ids[0], dst_sae=ids[1], dataset="probe_words")
     with pytest.raises(Exception, match="later layer"):
         iwb.run("feature_graph", src_sae=ids[1], dst_sae=ids[0], dataset="graph_imgs")
+
+def test_image_placeholder_alias():
+    """'<image>' is a universal alias for each model's own image text (Qwen-VL wraps its pad token in vision markers)."""
+    from types import SimpleNamespace
+    from intr_wrkbnch.core.session import ModelSession
+
+    def render(msgs, tokenize=False):
+        c = msgs[0]["content"]
+        body = "".join("<|vision_start|><|image_pad|><|vision_end|>" if x["type"] == "image" else x["text"] for x in c)
+        return f"<|im_start|>user\n{body}<|im_end|>\n"
+    proc = SimpleNamespace(image_token="<|image_pad|>", apply_chat_template=render)
+    assert ModelSession._derive_placeholder(proc) == "<|vision_start|><|image_pad|><|vision_end|>"
+    proc.apply_chat_template = lambda *a, **k: (_ for _ in ()).throw(ValueError("no template"))
+    assert ModelSession._derive_placeholder(proc) == "<|image_pad|>"       # fallback: the processor's own token
+    proc.apply_chat_template = render
+    st = ModelSession()
+    st.processor = proc
+    assert st.expand_placeholder("<image>\nhi") == "<|vision_start|><|image_pad|><|vision_end|>\nhi"
+    native = "<|vision_start|><|image_pad|><|vision_end|>\nhi"
+    assert st.expand_placeholder(native) == native and st.expand_placeholder("no image") == "no image"
+
+
+def test_alias_is_identity_on_llava(S):
+    assert S.image_placeholder == "<image>" and S.expand_placeholder(IMG_PROMPT) == IMG_PROMPT
+
+
+
+def test_vision_block_order_and_adds_after(S):
+    from intr_wrkbnch.core.structure import structure
+    s = structure()
+    assert [m["name"] for m in s["vision"]["modules"]] == ["layer_norm1", "self_attn", "layer_norm2", "mlp"]
+    assert s["vision"]["adds_after"] == ["self_attn", "mlp"]
+    assert all(lay["adds_after"] == ["self_attn", "mlp"] for lay in s["layers"])

@@ -1,6 +1,6 @@
 # Verification: vision-language models
 
-Early LLaVA support (ROADMAP.md, steps L0-L1) checked against plain Hugging Face `transformers` on
+The first LLaVA support (ROADMAP.md, steps L0-L1) checked against plain Hugging Face `transformers` on
 `llava-hf/llava-interleave-qwen-0.5b-hf` (SigLIP encoder + Qwen2 0.5B, 24 layers), CPU, float32, 2026-12-20.
 
 Prompt: `<image>\nWhat color is the circle? Answer in one word.` in the chat template, with a 400x300 picture of a
@@ -15,7 +15,8 @@ red circle on white. One image = 729 tokens (27x27 patch grid), labelled `<img 0
 | Greedy generation, 8 tokens | HF `'Red'`, workbench `'Red'` |
 | Text-only prompt on the same model | `' Paris.'` for "The capital of France is" |
 
-Not covered yet: the vision encoder and projector as hookable sites (step L2), and 7B LLaVA (step L6, needs a GPU pod).
+The sections below compare all four families (LLaVA, InternVL, Qwen-VL, Gemma 4) with plain Hugging Face. [VISION.md](VISION.md)
+describes the vision-encoder tools. 7B LLaVA (step L6) is still unchecked: it needs a GPU pod.
 
 Rerun: `.venv\Scripts\python tests/verify/verify_llava.py <scratch dir>`
 

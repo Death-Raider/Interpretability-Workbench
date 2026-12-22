@@ -1,12 +1,22 @@
 # Roadmap
 
-Version 0.1.0 handles text causal language models (decoder-only, Hugging Face). This file is the plan from here.
+Version 0.1.0 (PyPI) handles text causal language models (decoder-only, Hugging Face). The `vision` branch adds vision-language models. This file is the plan from here.
 
 | Line | Focus | Status |
 |------|-------|--------|
 | 1.x | Stabilise and deepen the text-only experience | ongoing |
-| 2.x | Vision-language models: LLaVA-style, then InternVL, then Qwen-VL | **started: LLaVA** |
+| 2.x | Vision-language models: LLaVA-style, then InternVL, then Qwen-VL | **LLaVA, InternVL, Qwen-VL and Gemma 4 load and run; gaps below** |
 | 3.x | Diffusion models, after the spatial and step-by-step views from 2.x exist | later |
+
+## Next steps
+
+In this order:
+
+1. Longer vision SAE / transcoder runs on Qwen-VL and Gemma 4: training works on the real models (small test runs, 2026-12-22), but nothing has been trained long enough to study.
+2. The 7B LLaVA check on a rented GPU ([docs/RUNPOD_VLM_CHECK.md](docs/RUNPOD_VLM_CHECK.md)).
+3. Dead features in vision SAEs.
+4. Parity of `/v2` and `/classic` with `/ui`.
+5. Diffusion (3.x).
 
 ## 1.x: text models
 
@@ -48,13 +58,20 @@ Each step ships on its own and keeps every text-model feature working.
 - [x] **L5 3D scene.** A vision-encoder column and a projector bridge into the residual stream. *Done and browser-checked
   2026-12-21 (LLaVA 0.5B): vision column with staged block opening, per-head weights, Stack edits lit on vision blocks,
   tool results painted on the 3D picture (fly-to close-up, "show" patch boxes), vision_layers tint, vision coders anchored to
-  their block, vision residual panel (27×27 patch-norm map per block + one patch's vector). Grids for InternVL / Qwen-VL /
-  Gemma are listed, not drawn.*
+  their block, vision residual panel (27×27 patch-norm map per block + one patch's vector).*
 - [ ] **L6 Real-model check.** *0.5B done 2026-12-20: identical to HF (docs/VERIFICATION_VLM.md); 7B pending.* A small real LLaVA (e.g. `llava-hf/llava-interleave-qwen-0.5b-hf`, about 1.8 GB), compared
   against plain Hugging Face outputs; then `llava-hf/llava-1.5-7b-hf` on a GPU pod. Results go in `docs/VERIFICATION_VLM.md`.
-- [ ] **L7 Gemma 4.** Same `model.language_model` layout. Extra care for per-layer embedding inputs, post-block norms and
-  KV-shared layers. *2026-12-21: gemma-4-E2B-it loads and matches HF exactly (diff 0, CPU fp32); logit lens applies the
-  final-logit softcap. Open: image grid not drawn (tokens listed), no tiny test builder, not checked in the browser.*
+- [x] **L7 Gemma 4.** Same `model.language_model` layout, with per-layer embedding inputs, post-block norms and KV-shared
+  layers. *`google/gemma-4-E2B-it` loads and runs in the web UI. It matched HF on CPU fp32 on 2026-12-21
+  (docs/VERIFICATION_VLM.md), and the logit lens applies the final-logit softcap. Added since: the image grid and picture
+  are drawn, the 3D scene groups the per-layer input, and a tiny random test model is in `tests/test_patch_vlm.py`.*
+
+### InternVL and Qwen-VL
+
+- [x] **InternVL.** `OpenGVLab/InternVL3-1B-hf` loads and runs in the web UI. Several tiles are listed, not drawn.
+- [x] **Qwen-VL.** `Qwen/Qwen3-VL-2B-Instruct` loads and runs in the web UI, with its variable patch grid.
+- [x] `<image>` in a prompt works for all four families; `set_image` shrinks big pictures (`max_side`, default 1024).
+- [x] Vision SAEs and transcoders for variable-size pictures (Qwen-VL, Gemma 4): tested on tiny random models (`tests/test_patch_vlm.py`) and with small runs on real ones on 2026-12-22: an SAE on Qwen3-VL-2B; SAEs, a transcoder and a feature graph on Gemma 4 E2B. The Qwen-VL transcoder and graph were run on tiny models only.
 
 Needs from the start: 2-D (patch grid) awareness in views and positions, high-resolution / many-token images, and Stack
 edits that can target image tokens.

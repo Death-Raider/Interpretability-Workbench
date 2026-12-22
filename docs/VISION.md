@@ -1,16 +1,19 @@
-# Vision-language models (LLaVA)
+# Vision-language models
 
-The workbench can load LLaVA-style vision-language models: a vision encoder, a projector, and a decoder language model. The image becomes a block of ordinary token positions in the prompt, so most tools that work on text work on the picture too. This guide covers what is supported today (steps L0-L4 of [ROADMAP.md](../ROADMAP.md)).
+The workbench can load vision-language models: a vision encoder, a projector, and a decoder language model. The image becomes a block of ordinary token positions in the prompt, so most tools that work on text work on the picture too. LLaVA, InternVL3, Qwen3-VL and Gemma 4 load and run in the web app (see [ROADMAP.md](../ROADMAP.md) for what is still open).
 
-Not done yet: the vision encoder and projector in the 3D scene (L5), the 7B model check (L6), Gemma 4 (L7), InternVL and Qwen-VL. Images that the processor splits into several tiles (anyres) or several images in one prompt are listed rather than drawn on a grid.
+Not done yet: long vision SAE and transcoder runs on Qwen-VL and Gemma 4 (see [Limits](#limits)), and the 7B LLaVA check. Images that the processor splits into several tiles (anyres) or several images in one prompt are listed rather than drawn on a grid.
 
 ## Which models work
 
 | Model | Status |
 |-------|--------|
-| `llava-hf/llava-interleave-qwen-0.5b-hf` (SigLIP + Qwen2 0.5B, about 1.8 GB) | Checked against plain Hugging Face: input ids, logits at every position, logit lens and greedy generation are identical ([VERIFICATION_VLM.md](VERIFICATION_VLM.md)). Runs on CPU. |
-| `llava-hf/llava-1.5-7b-hf` | Same code path, **not yet verified**. Needs a GPU. |
-| Other LLaVA-layout checkpoints | Should load if the config has a `vision_config` and the language model sits at `model.language_model`. Untested. |
+| `llava-hf/llava-interleave-qwen-0.5b-hf` (SigLIP + Qwen2 0.5B, about 1.8 GB) | Loads and runs. Compared with plain Hugging Face ([VERIFICATION_VLM.md](VERIFICATION_VLM.md)). Runs on CPU. |
+| `OpenGVLab/InternVL3-1B-hf` | Loads and runs. Compared with plain Hugging Face. |
+| `Qwen/Qwen3-VL-2B-Instruct` | Loads and runs. Compared with plain Hugging Face. |
+| `google/gemma-4-E2B-it` (about 9.5 GiB) | Loads and runs. Compared with plain Hugging Face. |
+| `llava-hf/llava-1.5-7b-hf` | Same code path as the 0.5B LLaVA, **not yet checked** ([RUNPOD_VLM_CHECK.md](RUNPOD_VLM_CHECK.md)). Needs a GPU. |
+| Other checkpoints of these families | Untested. |
 
 A text-only model still works exactly as before. Vision tools and sites on a text-only model give an error that says so.
 
@@ -24,11 +27,15 @@ import interpretability_workbench as iwb
 iwb.load("llava-hf/llava-interleave-qwen-0.5b-hf")
 ```
 
-Loading a new model clears the Stack and the active image.
+Loading a new model clears the Stack and the active image. On a GPU, if the new model does not fit beside the current one, the current one is unloaded first; if the load then fails, no model is loaded and you have to load one again.
+
+On a 4 GB GPU, Gemma 4 E2B does not fit and spills into system memory. It works, but slowly: about 15 seconds for a simple tool.
 
 ## Set an image
 
 **Web app:** Model > **Set image**. Upload a file (or give a local path) and press Run. The result shows the picture as the model sees it (after the processor's resize and crop) with the patch grid drawn on. An empty `file` clears the image.
+
+A picture whose longer side is over `max_side` pixels is shrunk when it is set (default 1024; 0 keeps the original size). The image bar on the tool forms has the same "max side" field. Very large pictures can run dynamic-resolution models such as Qwen-VL out of memory.
 
 **Python:**
 
@@ -40,7 +47,7 @@ The image is uploaded to the server the same way as the page's button, so the we
 
 ## The `<image>` placeholder and `<img r,c>` labels
 
-Put `<image>` in a prompt where the picture goes. The workbench expands it to the image's tokens: on the 0.5B model, one image is **729 tokens**, a 27x27 patch grid.
+Put `<image>` in a prompt where the picture goes. `<image>` works on every family: the workbench swaps in the model's own image text, and the processor expands it to the image's tokens. On the 0.5B LLaVA one image is **729 tokens**, a 27x27 patch grid. Other families give other counts, and Gemma 4 and Qwen-VL change the grid with the picture's size and shape.
 
 ```python
 prompt = "<image>\nWhat color is the circle?"
@@ -49,7 +56,7 @@ iwb.run("generate", prompt=prompt, chat=True)       # chat=True: wrap in the mod
 
 - Without `<image>` the prompt is text-only, even with an image set. Use that to compare with and without the picture.
 - `<image>` with no image set is an error that tells you to run `set_image` first.
-- In token lists and heatmaps, an image token is labelled `<img r,c>`: row and column of its patch, counted from `<img 0,0>` (top left) to `<img 26,26>`. If the tokens are not one plain grid (anyres, several images) they are labelled `<img i>` in order.
+- In token lists and heatmaps, an image token is labelled `<img r,c>`: row and column of its patch, counted from `<img 0,0>` (top left); on the 0.5B LLaVA the last one is `<img 26,26>`. If the tokens are not one plain grid (anyres, several images) they are labelled `<img i>` in order.
 - With several `<image>` in a prompt, the image tools read the first one.
 
 ## Vision sites
@@ -67,13 +74,29 @@ Hooks can read and edit the vision encoder and the projector, not just the decod
 
 **Layer numbers.** For `vis_*` sites, `layer` counts **vision-encoder blocks** from 0, not decoder layers. Run `vision_layers` to see how many there are. `layers="all"` means every vision block. Negative numbers count from the end. For `proj_out` there is one projector, so `layer` is ignored (use `0`). Decoder sites (`resid_post`, `attn_out`, ...) keep their usual decoder numbering, so a Stack can mix both kinds.
 
-Positions on a vision site are patch indices (`row * columns + column`, so patch `(2, 5)` on a 27-wide grid is 59). They are not positions in the prompt.
+Positions on a vision site are patch indices (`row * columns + column`, so patch `(2, 5)` on a 27-wide grid is 59). They are not positions in the prompt. Two families differ:
+
+- **Gemma 4**: the vision encoder works on a finer patch grid (for example 48x48) than the image tokens the language model gets (16x16). `vis_*` positions use the fine grid (padding patches come after the real ones); `proj_out` positions use the token grid.
+- **Qwen-VL**: the encoder keeps patches in the processor's order (2x2 merge units), so on `vis_*` sites `row * columns + column` does not point at patch `(row, column)`. `patch_activations` lists these patches instead of drawing them. The Vision residuals strip does put them in picture order.
 
 Two things to know about the encoder: the projector may read an earlier hidden state than the last one, in which case the later blocks run but their output is never used and edits there change nothing (`vision_layers` marks this). And the Stack's `positions` keywords `all`, `last`, `prompt`, `gen` refer to the prompt on decoder sites.
 
-## The vision residual view (3D scene)
+## The 3D scene
 
-Switch **Residuals: on** in the top bar with an image set and each vision block gets two tiles at its boundary, next to the language model's own residual tiles. The **map** is the L2 norm of `vis_resid_post` at every patch (an R x C grid, e.g. 27 x 27, colour clipped at the 99th percentile; the chosen patch has a white frame). The **vector** below it is that one patch's residual at the block, drawn in the same 64-wide grid style as the language-model tiles, with a label `V3 resid · |x| ...` (the vector's norm). The embeddings (`vis_resid_pre` of block 0, tile `emb`) and the projector output (`proj`) get the same pair. A caption above the column states the grid, the patch (r,c) and how it was chosen. By default that is the patch with the largest final-block norm among the non-outliers (norm up to 4x the median), since a few outlier patches dominate the colour scale; **click a cell of any map** to pick another patch, or press a result table's "show" box (event `wb:showpatch`). The view follows the image, the model and the Stack (edits on vision sites show up in the maps). Towers without a square patch grid (and Qwen-VL / InternVL style tiled towers, for now) show a 1 x N strip or report that the view is unavailable. The data comes from `GET /api/model/vis_resid?patch=r,c`, which runs only the vision tower and projector once on the active image.
+With a vision-language model loaded, the scene draws the picture, the vision encoder's blocks, the projector and the language model's layers. Click the picture to zoom in on it. Click a vision block to open it into its parts, then click its attention or MLP to open that further. Stack edits light up the block they change, and results of the Vision tools are painted on the picture.
+
+Gemma 4's four per-layer-embedding modules in a language layer are shown as one "per-layer input" box. Click it to open it.
+
+## The Vision residuals strip
+
+Switch **Residuals: on** in the top bar with an image set. A **Vision residuals** strip appears at the bottom left of the scene, with one map for the embeddings (`emb`), each vision block (`V0`, `V1`, ...) and the projector output (`proj`). Each map is the L2 norm of the residual stream at every patch, with colour clipped at the 99th percentile. One larger picture shows the chosen patch's vector at one block.
+
+- Hover a map to light up its block in 3D and show that block's vector.
+- Click a cell to pick another patch. A result table's "show" box does the same.
+- Click a vision block or the projector in 3D to scroll to its map.
+- The arrow on the title folds the strip.
+
+The first patch chosen is the one with the largest final-block norm among the non-outliers (norm up to 4x the median), since a few outlier patches dominate the colour scale. The strip follows the image, the model and the Stack, so edits on vision sites show up in the maps. On Gemma 4 the block maps use the fine patch grid and the `proj` map uses the token grid. A tower without a plain grid is shown as a 1 x N strip, or the view reports that it is not available.
 
 ## The Vision tools
 
@@ -188,5 +211,5 @@ The model no longer describes the shapes and says something like "a wall". Witho
 ## Limits
 
 - One image per prompt is the supported case. Anyres tiling and several images are listed in the tables, not drawn on a patch grid.
-- Heatmaps are in the Vision tool results; there is no dedicated image panel in the 3D scene yet.
-- Only the 0.5B model is verified against Hugging Face. Treat numbers from other checkpoints as unchecked until they appear in [VERIFICATION_VLM.md](VERIFICATION_VLM.md).
+- Vision SAEs and transcoders work on fixed-size towers (LLaVA) and on Gemma 4 and Qwen-VL, where every picture has its own patch grid: each patch is stored as `row * columns + column` of its own picture, and padding patches are left out. On the real Qwen3-VL-2B (SAE) and Gemma 4 E2B (SAE, transcoder, graph) only small test runs have been done. On a 4 GB GPU, collecting takes about 1 to 2 seconds per picture on Qwen3-VL-2B and about 10 on Gemma 4 E2B. Towers that cut a picture into several tiles (anyres) are refused. Large pictures make many patches and need a lot of memory.
+- The 7B LLaVA is not checked yet. Treat numbers from checkpoints that are not in [VERIFICATION_VLM.md](VERIFICATION_VLM.md) as unchecked.

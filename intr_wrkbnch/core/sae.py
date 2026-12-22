@@ -230,7 +230,7 @@ def load_artifact(aid: int, device: str | None = None) -> SAE:
     from . import db
     from .session import SESSION
     if aid not in _CACHE:
-        a = db.get_artifact(aid)
+        a = db.get_artifact(aid, "sae", "transcoder")
         _CACHE[aid] = SAE.load(a["path"])
         _CACHE[aid].cfg.setdefault("name", a["name"])
     return _CACHE[aid].to(device or SESSION.device).eval().requires_grad_(False)

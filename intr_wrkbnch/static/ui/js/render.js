@@ -52,6 +52,8 @@ export function darkLayout(layout = {}) {
     hoverlabel: {bgcolor: css('--surface-2'), bordercolor: css('--border-strong'), font: {color: css('--text'), family: css('--mono'), size: 12}, ...layout.hoverlabel},
     xaxis: axis({automargin: true, ...layout.xaxis}), yaxis: axis({automargin: true, ...layout.yaxis})};   // automargin: axis titles never clip
   for (const k of Object.keys(layout)) if (/^[xy]axis\d+$/.test(k)) out[k] = axis({automargin: true, ...layout[k]});
+  const xt = layout.xaxis?.title?.text ?? layout.xaxis?.title;
+  if (xt && layout.margin && layout.margin.b < 68) out.margin = {...layout.margin, b: 68};            // automargin alone cuts the title in half after the panel is resized
   if (layout.scene) {
     const sc = layout.scene;
     out.scene = {...sc, bgcolor: 'rgba(0,0,0,0)', xaxis: axis(sc.xaxis), yaxis: axis(sc.yaxis), zaxis: axis(sc.zaxis)};
@@ -416,14 +418,15 @@ function wireImageBar(f, tool, props) {
   bar.innerHTML = `<img class="tf-imgthumb" alt="" hidden><span class="tf-imgname"></span>
     <span class="tf-imgpickwrap"><input type="text" class="tf-imgpick" placeholder="pick an uploaded image…" autocomplete="off"><datalist data-kind="uploads" data-ext="png|jpe?g|gif|bmp|webp|tiff?"></datalist></span>
     <button type="button" class="tf-imgup">Upload image…</button><input type="file" accept="image/*" hidden>
+    <label class="tf-imgmax" title="pictures bigger than this are shrunk (longer side, in pixels) when set; 0 = keep the original size">max side <input type="number" class="tf-imgmaxin" min="0" step="64" value="1024"></label>
     <button type="button" class="link tf-imgclear">clear</button><span class="tf-upmsg faint"></span>
     <span class="tf-imghint" hidden>the picture is only seen where <code class="tf-imgtok"></code> appears in the prompt <button type="button" class="link tf-imgins">insert <span class="tf-imgtok"></span></button></span>`;
   f.prepend(bar);
   const q = s => bar.querySelector(s), thumb = q('.tf-imgthumb'), nameEl = q('.tf-imgname'), pick = q('.tf-imgpick'), dl = q('datalist'), file = q('input[type=file]'),
-        up = q('.tf-imgup'), clr = q('.tf-imgclear'), msg = q('.tf-upmsg'), hint = q('.tf-imghint'), field = textKey ? f.elements.namedItem(textKey) : null;
+        up = q('.tf-imgup'), maxIn = q('.tf-imgmaxin'), clr = q('.tf-imgclear'), msg = q('.tf-upmsg'), hint = q('.tf-imghint'), field = textKey ? f.elements.namedItem(textKey) : null;
   let shownVer = null, seen = false;
   const draw = () => {
-    const m = store.state.model || {}, tok = m.image_token || '<image>';
+    const m = store.state.model || {}, tok = '<image>';   // the server maps <image> to every VLM's own image token
     bar.hidden = !m.vlm;
     nameEl.textContent = m.image || 'no image set'; nameEl.title = m.image || '';
     clr.hidden = !m.image;
@@ -436,7 +439,7 @@ function wireImageBar(f, tool, props) {
   thumb.onerror = () => { thumb.hidden = true; };
   const setImage = async (name) => {
     for (const b of [up, clr]) b.disabled = true; pick.disabled = true;
-    try { await runTool('set_image', {file: name}); await poll(); msg.textContent = ''; }
+    try { await runTool('set_image', name ? {file: name, max_side: Math.max(0, parseInt(maxIn.value, 10) || 0)} : {file: ''}); await poll(); msg.textContent = ''; }
     catch (e) { toast(e.message, 'err'); }
     for (const b of [up, clr]) b.disabled = false; pick.disabled = false; draw();
   };
@@ -456,7 +459,7 @@ function wireImageBar(f, tool, props) {
   clr.onclick = () => setImage('');
   q('.tf-imgins').onclick = () => {
     if (!field) return;
-    field.value = `${store.state.model?.image_token || '<image>'}\n${field.value}`;
+    field.value = `<image>\n${field.value}`;
     field.dispatchEvent(new Event('input', {bubbles: true})); field.dispatchEvent(new Event('change', {bubbles: true}));
     field.focus(); draw();
   };

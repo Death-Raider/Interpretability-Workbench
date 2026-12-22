@@ -488,7 +488,7 @@ class LoadIn(BaseModel):
 @tool("stack_load", "Steer", "Load stack", "Replay a saved stack onto the current stack.", LoadIn)
 def stack_load(inp: LoadIn, ctx):
     from ..core.sae import load_artifact
-    a = db.get_artifact(inp.stack)
+    a = db.get_artifact(inp.stack, "stack")
     items = torch.load(a["path"], weights_only=False)
     if inp.replace:
         STACK.clear()

@@ -68,10 +68,13 @@ def write_text_atomic(path: Path, text: str) -> None:
     tmp.replace(path)
 
 
-def get_artifact(aid: int) -> dict:
+def get_artifact(aid: int, *want: str) -> dict:
+    """want = the artifact types the caller can use: any other type is refused by name instead of failing on the file."""
     a = q("SELECT * FROM artifacts WHERE id=?", (aid,), one=True)
     if not a:
         raise KeyError(f"artifact {aid} not found")
+    if want and a["type"] not in want:
+        raise ValueError(f"artifact #{aid} ({a['name']}) is a {a['type']}, not a {' or '.join(want)}")
     a["meta"] = json.loads(a["meta"] or "{}")
     return a
 

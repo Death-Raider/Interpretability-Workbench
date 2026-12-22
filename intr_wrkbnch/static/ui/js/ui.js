@@ -27,7 +27,7 @@ export function confirmDialog(title, body, okLabel = 'Confirm', danger = true) {
     back.className = 'dialog-back';
     back.innerHTML = `<div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dlg-t">
       <h3 id="dlg-t" style="margin:0 0 8px">${esc(title)}</h3><div class="muted">${esc(body)}</div>
-      <div class="row"><button data-a="no">Cancel</button><button data-a="yes" class="${danger ? 'danger' : 'primary'}">${esc(okLabel)}</button></div></div>`;
+      <div class="row"><button data-a="no">${okLabel.startsWith('Cancel') ? 'Keep running' : 'Cancel'}</button><button data-a="yes" class="${danger ? 'danger' : 'primary'}">${esc(okLabel)}</button></div></div>`;
     const close = v => { back.remove(); done(v); };
     back.addEventListener('click', e => { if (e.target === back) close(false); const a = e.target.dataset?.a; if (a) close(a === 'yes'); });
     back.addEventListener('keydown', e => { if (e.key === 'Escape') close(false); });

@@ -302,7 +302,7 @@ def _train_vision_transcoder(inp: TCIn, ctx):
     pairs = [(L_, s_) for L_, s_, _ in all_srcs]
     X_all, _, info = VA.collect(train_files, pairs, max_patches=inp.max_tokens, ctx=ctx)
     H_all, _, _ = VA.collect(held, pairs)
-    ctx.log(f"collected {len(X_all)} patches from {info['n_images']} pictures (patch grid {info['grid']}), {len(H_all)} held-out patches")
+    ctx.log(f"collected {len(X_all)} patches from {info['n_images']} pictures ({VA.grid_text(info)}), {len(H_all)} held-out patches")
     results = []
     for n, L_ in enumerate(layers):
         lo_ = L_ if inp.out_layer < 0 else inp.out_layer
@@ -329,9 +329,9 @@ def _eval_vision_transcoder(tc, out_layer: int, out_site: str, held: list, dev) 
     zero = Intervention("zero", out_layer, out_site, "all", {})
     key = [(0, "proj_out")]
     er, ez, n = [], [], 0
-    for b in range(0, len(held), 4):
-        pv = VA.pixel_values([VA.load_image(p) for _, p in held[b:b + 4]])
-        base, a, z = (VA.run(pv, key, extra=e)[key[0]] for e in ([], [rep], [zero]))
+    for enc in VA.encoded_batches(held, 4):
+        # one row per real projector token of the batch (no padding)
+        base, a, z = (torch.cat(list(VA.capture(enc, key, extra=e)[key[0]])) for e in ([], [rep], [zero]))
         den = base.norm(dim=-1).clamp(min=1e-6)
         er.append(((a - base).norm(dim=-1) / den).flatten())
         ez.append(((z - base).norm(dim=-1) / den).flatten())

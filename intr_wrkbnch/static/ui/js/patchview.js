@@ -2,7 +2,8 @@
 // view of that picture, as the vision encoder sees it, with the patch outlined and its size in pixels noted.
 //
 // Which tables get the box:
-//  - tables carrying a server hint, table.patch_show = {dataset, grid:[R,C], patch_px, image_px, image_col, row_col, col_col}
+//  - tables carrying a server hint, table.patch_show = {dataset, grid:[R,C], patch_px, image_px, image_col, row_col, col_col,
+//    grids?: {picture: [R,C]} when every picture has its own grid}
 //    (feature_browser / transcoder_features on vision dictionaries: the picture is served by /api/dataset/image);
 //  - vision tools on the CURRENT image, recognised by their column names: "patch (row, col)" cells like "(3, 5)" (patch_activations,
 //    image_lens, image_attention) and "block row" / "block col" / "patches (rows, cols)" cells like "patches (0-2, 3-5)" (occlusion_scan).
@@ -20,7 +21,7 @@ export function patchSpec(t, r) {
     const q = f => `/api/dataset/image?name=${encodeURIComponent(ps.dataset)}&file=${encodeURIComponent(f)}&maxpx=320`;
     return {grid: ps.grid, patchPx: ps.patch_px, imagePx: ps.image_px, at: row => {
       const rr = +row[ps.row_col], cc = +row[ps.col_col], f = row[ps.image_col];
-      return Number.isInteger(rr) && Number.isInteger(cc) && f ? {src: q(f), r0: rr, c0: cc, r1: rr, c1: cc, title: String(f), current: false} : null;
+      return Number.isInteger(rr) && Number.isInteger(cc) && f ? {src: q(f), r0: rr, c0: cc, r1: rr, c1: cc, grid: ps.grids?.[f], title: String(f), current: false} : null;
     }};
   }
   const cols = (t.columns || []).map(c => String(c).toLowerCase());
@@ -50,10 +51,10 @@ const onKey = e => { if (e.key === 'Escape') { e.stopImmediatePropagation(); e.p
 /** Pop the picture up next to the clicked box, the patch / block outlined. */
 export function showPatch(spec, hit, anchor) {
   close();
-  const [R, C] = spec.grid, nr = hit.r1 - hit.r0 + 1, nc = hit.c1 - hit.c0 + 1;
+  const [R, C] = hit.grid || spec.grid, nr = hit.r1 - hit.r0 + 1, nc = hit.c1 - hit.c0 + 1;
   const pct = (a, n) => `${(100 * a / n).toFixed(3)}%`;
   const one = nr === 1 && nc === 1;
-  const px = spec.patchPx ? `patch = ${fmtPx(spec.patchPx)} px of the ${spec.imagePx} px input, grid ${R}×${C}` : `grid ${R}×${C}`;
+  const px = spec.patchPx ? `patch = ${fmtPx(spec.patchPx)} px of the ${spec.imagePx ? `${spec.imagePx} px input` : 'resized picture'}, grid ${R}×${C}` : `grid ${R}×${C}`;
   const where = one ? `patch (row ${hit.r0}, col ${hit.c0})` : `block rows ${hit.r0}-${hit.r1}, cols ${hit.c0}-${hit.c1} (${nr}×${nc} patches)`;
   const box = spec.patchPx ? ` · pixels x ${fmtPx(hit.c0 * spec.patchPx)}-${fmtPx((hit.c1 + 1) * spec.patchPx)}, y ${fmtPx(hit.r0 * spec.patchPx)}-${fmtPx((hit.r1 + 1) * spec.patchPx)}` : '';
   pop = document.createElement('div');

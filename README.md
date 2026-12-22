@@ -209,15 +209,10 @@ The numbers from the core tools are compared with [TransformerLens](https://gith
 
 ## Future directions
 
-The workbench handles text models today, with early support for LLaVA-style vision-language models (load the model, `set_image`, then put `<image>` in a prompt). The step-by-step plan is in [ROADMAP.md](ROADMAP.md). In short:
+The workbench handles text models and four families of vision-language models (LLaVA, InternVL, Qwen-VL, Gemma 4): load the model, set a picture with `set_image`, then put `<image>` in a prompt. [docs/VISION.md](docs/VISION.md) says what works on them, and the step-by-step plan is in [ROADMAP.md](ROADMAP.md). In short:
 
-1. **Vision-language models.**
-   - Load multimodal checkpoints: LLaVA-style first, then InternVL, then Qwen-VL; Gemma 4 shares LLaVA's layout (`model.language_model.layers`) but adds a per-layer embedding input, norms after each block and layers that share attention keys.
-   - Allow images in prompts. Image patches become ordinary positions, so patching, attribution, the Stack and the dictionaries work on them, and attention and attribution can be drawn back onto the picture.
-   - Add a column for the vision encoder in the 3D scene.
-2. **Inside the vision encoder.**
-   - Hooks for its layers and heads, and patching with a corrupted image (masked or swapped patches).
-   - SAEs and transcoders on the encoder and on the projector that maps image features into the language model, so circuits can be followed from pixels to words. Audio would follow the same pattern.
+1. **Vision-language models: working, being polished.** The vision encoder has its own column in the 3D scene, hookable blocks and its own SAEs and transcoders. Checked on small checkpoints only (0.5B to 2B); larger ones still need a run on a bigger GPU.
+2. **Audio encoders.** They would follow the same pattern as the vision encoder.
 3. **Text diffusion models** (for example `diffusion_gemma` in `transformers`). They still have tokens and logits, so most tools carry over. Each view gains one new axis: the denoising step.
 4. **Image diffusion models** (DiTs, UNets).
    - Hooks on patch-token blocks, with a timestep axis everywhere: early steps tend to settle layout, later ones texture.
