@@ -116,6 +116,7 @@ class HookManager:
         self.s = session
         self.stack: list[Intervention] = []
         self.hidden_stack: list[Intervention] | None = None   # the user's stack while condition() swaps self.stack
+        self._own_hooks: set[int] = set()     # ids of the output hooks registered here (torch never reuses an id)
         self._auto_len = False
         self._prompt_len = 0
         self._offset = 0      # absolute index of the first token in the current forward call
@@ -297,7 +298,7 @@ class HookManager:
             x_in = args[0] if args else kwargs.get("hidden_states", kwargs.get("x"))
             h, rebuild = self._split(out)
             return rebuild(fn(x_in, h))
-        return mod.register_forward_hook(hook, with_kwargs=True)
+        return self._output_hook(mod, hook, with_kwargs=True)
 
     def _register_tc(self, iv: Intervention) -> list:
         li, si, lo, so = tc_sites(iv.params["tc"])
@@ -380,11 +381,21 @@ class HookManager:
 
     def _register(self, layer: int, site: str, fn) -> torch.utils.hooks.RemovableHandle:
         mod = self.s.module_for(layer, site)
-        if site in ("resid_pre", "attn_heads", "mlp_neurons", "mlp_in", "vis_resid_pre", "vis_mlp_in", "vis_mlp_neurons"):
+        if site in ("resid_pre", "attn_heads", "mlp_neurons", "mlp_in", "vis_resid_pre", "vis_mlp_in", "vis_mlp_neurons", "vis_attn_heads"):
             return mod.register_forward_pre_hook(self._pre_hook(fn), with_kwargs=True)
-        # prepend: transformers' own hidden-state recorders (vision towers feed hidden_states[k] to the projector) are forward
-        # hooks too; ours must run first or an edit would not reach what they record.
-        return mod.register_forward_hook(self._post_hook(fn), prepend=True)
+        return self._output_hook(mod, self._post_hook(fn))
+
+    def _output_hook(self, mod, hook, **kw) -> torch.utils.hooks.RemovableHandle:
+        """Forward hook that runs before everybody else's but after the ones registered here earlier. Before: transformers' own
+        hidden-state recorders (vision towers feed hidden_states[k] to the projector) are forward hooks too, and an edit must reach
+        what they record. After: edits apply in Stack order and a capture sees them (a plain prepend=True runs ours backwards)."""
+        hs = mod._forward_hooks
+        mine = [i for i in hs if i in self._own_hooks]
+        handle = mod.register_forward_hook(hook, prepend=True, **kw)
+        for i in reversed(mine):
+            hs.move_to_end(i, last=False)
+        self._own_hooks.add(handle.id)
+        return handle
 
     @torch.no_grad()
     def _weight_inplace(self, iv: Intervention):
@@ -424,7 +435,7 @@ class HookManager:
                 add = (x.index_select(-1, cols).float() * dl).sum(-1)
                 out[..., r] = (out[..., r].float() + add).to(out.dtype)
             return out
-        return mod.register_forward_hook(hook)
+        return self._output_hook(mod, hook)
 
     def _mask_hook(self, iv: Intervention):
         """weight_mask: zero every weight of a Linear (or of one block of it: rows r0:r1, cols c0:c1) whose |w| is below threshold
@@ -444,7 +455,7 @@ class HookManager:
             out = output.clone()
             out[..., r0:r1] = (out[..., r0:r1].float() - d).to(out.dtype)
             return out
-        return mod.register_forward_hook(hook)
+        return self._output_hook(mod, hook)
 
     BYPASS_SITE = {"block": "resid_post", "attn": "attn_out", "mlp": "mlp_out"}
 
@@ -460,7 +471,7 @@ class HookManager:
                 x = args[0] if args else kwargs.get("hidden_states")
                 return rebuild(x) if x is not None else None
             return rebuild(torch.zeros_like(h))
-        return mod.register_forward_hook(hook, with_kwargs=True)
+        return self._output_hook(mod, hook, with_kwargs=True)
 
     def _expert_mask_hook(self, iv: Intervention):
         """expert_mask: the MoE router of one layer may not pick these experts; the others share the weight. All tokens."""
@@ -554,7 +565,10 @@ class HookManager:
                     handles.append(self._expert_mask_hook(iv))
                 else:
                     handles.append(self._register(iv.layer, iv.site, lambda h, iv=iv: self._apply(iv, h)))
-            for (layer, site) in (capture or []):
+            for (layer, site, *tap) in (capture or []):
+                if tap:                                   # (layer, site, fn): fn sees the activation as it passes (after the edits), nothing is kept
+                    handles.append(self._register(layer, site, tap[0]))
+                    continue
                 captured[(layer, site)] = []
 
                 def grab(h, key=(layer, site)):
@@ -567,6 +581,7 @@ class HookManager:
             self._sink = None
             for h in handles:
                 h.remove()
+                self._own_hooks.discard(h.id)
             for u in reversed(undo):
                 u()
 
