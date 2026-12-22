@@ -64,6 +64,8 @@ Check on **three models**: a dense text model (Qwen3-0.6B), an MoE model (a save
       on the path, e.g. vision → projector → LM); pause/stop work; the glow reflects the *current* run.
 - [ ] A7 **Residuals toggle**: LM tiles and the vision residual panel; expanding a layer with residuals on does not push
       blocks into other layers.
+- [ ] A21 **Legend**: anything new drawn in the scene gets a row (colour, name, a few plain words) in the panel behind the
+      "Legend" button; no paragraphs over the scene. Only short live messages go in the note at the bottom left.
 - [ ] A8 **See-through toggle**: all three modes (blocks → neurons → weights) change **every** block and opened part: text
       attention / MLP / norms, MoE experts, vision blocks (closed and opened), the projector. Step through the modes once
       while looking at each kind of block; a block that stays plain in a mode is a fail (only exception: norms in neuron

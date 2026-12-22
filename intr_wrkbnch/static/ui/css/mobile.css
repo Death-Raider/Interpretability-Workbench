@@ -35,8 +35,8 @@
   .tf-menu div { padding: 9px 8px; font-size: var(--fs-m); }
 
   .sc-ctl { top: var(--sp-1); left: var(--sp-1); right: var(--sp-1); flex-wrap: wrap; }
-  .sc-hint { display: none; }
-  .sc-legend { bottom: var(--sp-1); max-width: 90%; }
+  .sc-note { bottom: var(--sp-1); left: var(--sp-1); max-width: 90%; }
+  .sc-help { top: 96px; left: var(--sp-1); width: calc(100% - 2 * var(--sp-1)); max-height: 60%; }
   .sc-over { top: 96px; max-width: 75vw; max-height: 35%; overflow: auto; }
   .sc-resid { left: var(--sp-1); right: var(--sp-1); transform: none; flex-wrap: wrap; }
   .sc-resid input { width: 100%; }

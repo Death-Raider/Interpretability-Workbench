@@ -9,6 +9,7 @@ import {store, parseId, editClass, OVERLAY_TYPES, PLE, layerItems, addPoints, no
 import {pendingItems} from './queue.js';
 import {api} from './api.js';
 import {toast} from './ui.js';
+import {legendPanel, SW} from './legend.js';
 import {latArc, toXYZ, COL as RCOL} from './rotview.js';
 
 const P = 12;                                                   // layer pitch along x
@@ -147,6 +148,7 @@ export function initScene(el) {
       </div>
       <button class="icon" data-act="flow" aria-pressed="${!reduced.matches}" aria-label="Animate the data flow" title="Moving light on the fibres and along the stream (off = still picture)">✦</button>
       <button data-act="trace" aria-pressed="false" title="Playhead: sweep through the layers, with the logit-lens predictions of each layer (shown on its own when a logit-lens run is drawn)">Trace</button>
+      <button data-act="legend" aria-pressed="false" title="What the colours, dots and lines mean, and the mouse and keys (?)">Legend</button>
       <button data-act="back" hidden aria-label="Back to layer view" title="Back (Escape)">← Back</button>
       <input type="range" min="0" max="0" value="0" aria-label="First layer in view" title="Slide along the layers">
       <span class="sc-read" aria-live="polite"></span>
@@ -163,17 +165,11 @@ export function initScene(el) {
       </div>
     </div>
     <div class="sc-over" hidden></div>
-    <div class="sc-legend" hidden></div>
-    <div class="sc-hint faint">wheel: zoom to the cursor · alt+wheel: slide layers · drag: orbit · right/middle-drag or WASD/QE: pan · double-click: orbit around that point (on a block: components) · arrows: move focus</div>
+    <div class="sc-note" role="status" hidden></div>
     <div class="sc-stage"><canvas aria-hidden="true"></canvas><div class="sc-labels"></div><div class="sc-tip" hidden></div></div>`;
   const stage = el.querySelector('.sc-stage'), canvas = stage.querySelector('canvas'), labelsEl = stage.querySelector('.sc-labels');
-  const tip = stage.querySelector('.sc-tip'), legend = el.querySelector('.sc-legend'), overEl = el.querySelector('.sc-over');
-  // the legend is one line until clicked (it used to cover the lower third of the scene); the choice is remembered
-  let legendOpen = localStorage.getItem('wb.ui.legendOpen') === '1';
-  legend.addEventListener('click', () => {
-    legendOpen = !legendOpen; localStorage.setItem('wb.ui.legendOpen', legendOpen ? '1' : '0');
-    legend.classList.toggle('open', legendOpen); legend.title = legendOpen ? 'Click to collapse' : 'Click to read the whole legend';
-  });
+  const tip = stage.querySelector('.sc-tip'), note = el.querySelector('.sc-note'), overEl = el.querySelector('.sc-over');
+  const legend = legendPanel(el, el.querySelector('[data-act=legend]'));
   const playEl = el.querySelector('.sc-play'), spCard = playEl.querySelector('.sp-card'), spScrub = playEl.querySelector('.sp-scrub'), spRead = playEl.querySelector('.sp-read');
   const ctl = el.querySelector('.sc-ctl'), slider = ctl.querySelector('input'), read = ctl.querySelector('.sc-read');
   const fresh = st.view.span === 4;                           // the store's untouched default: open on the whole model instead
@@ -851,8 +847,8 @@ export function initScene(el) {
     }
     const bb = new THREE.Box3(); for (let i = build0; i < world.children.length; i++) bb.expandByObject(world.children[i]);
     visBox = bb;
-    if (visRew) { const ks = Object.keys(visRew.vals), top = ks.reduce((a, k) => visRew.vals[k] > visRew.vals[a] ? k : a, ks[0]); legendShow.push(`vision blocks tinted by how much each rewrites the residual stream (1 − cos to the previous state): dark blue = little, gold = most (V${top}: ${visRew.vals[top].toFixed(3)}) · cleared by the next result`); }
-    if (visFocus != null) legendShow.push(`${visFocus === 'proj' ? 'the projector' : 'vision block V' + visFocus} is lit: the last result reads it · cleared by the next result`);
+    if (visRew) { const ks = Object.keys(visRew.vals), top = ks.reduce((a, k) => visRew.vals[k] > visRew.vals[a] ? k : a, ks[0]); legendShow.push({title: 'Vision blocks', rows: [[SW.vis, 'Tint', `how much each block changes the residual stream: dark blue = little, gold = most (V${top}: ${visRew.vals[top].toFixed(3)}); the next result clears it`]]}) }
+    if (visFocus != null) notes.push(`${visFocus === 'proj' ? 'the projector' : 'vision block V' + visFocus} is lit: the last result reads it · cleared by the next result`);
   }
 
   // ---------- light: fibres through the plates (model view) and sparks along the stream (layer / component view)
@@ -997,11 +993,14 @@ export function initScene(el) {
         dots.frustumCulled = false; dots.renderOrder = 4; gd.add(dots);
       }
       world.add(gd); detail.push(gd);
-      legendShow.push('layer view: each pink / green plate is a component the stream passes through; dots on its face = attention heads (disc size = the norm of the head output) or the strongest MLP neuron bins; strands = their strongest hand-off into the ring (the add node where the sub-layer joins the stream) · the tile is the residual vector at that boundary');
+      legendShow.push({title: 'In Layer view', rows: [[SW.dots, 'Dots on a plate', 'attention heads (bigger = stronger output) or the strongest MLP neurons'], [SW.stream, 'Strands', 'what they hand to the ring, where the result is added to the stream'],
+        [SW.resid, 'Tile', 'the residual vector between two layers']]});
     }
     troughOff = true;
     grp.renderOrder = 2; grp.userData.warp = true; world.add(grp); fibres = grp;
-    legendShow.push(`tube = the residual stream after every layer: thickness = its size (log), colour green→pink = how much that layer rewrote it (1 − cosine to the layer before; the ${T.outliers.length} massive dims ${T.outliers.join(', ')} are left out so they do not hide everything) · dots on the plates = this prompt's activations at the last token, ${JSON.stringify(T.tokens[T.tokens.length - 1])}: top = attention heads, bottom = MLP neurons (green +, pink −, largest value of each bin) · fibres = the 10 + 10 strongest bins of each layer · arcs above = layers whose updates point the same way (green) or cancel (pink)`);
+    legendShow.push({title: 'The stream', rows: [[SW.stream, 'Tube', `the residual stream after every layer: thicker = larger, green to pink = how much that layer changed it${T.outliers.length ? ` (without the ${T.outliers.length} huge dims ${T.outliers.join(', ')})` : ''}`],
+      [SW.dots, 'Dots along it', `what fires at the last token ${JSON.stringify(T.tokens[T.tokens.length - 1])}: heads on top, MLP neurons below; green = positive, pink = negative`],
+      [SW.mlp, 'Fine lines', 'the 20 strongest of those in each layer'], [SW.arcs, 'Arcs above', 'two layers whose changes agree (green) or cancel out (pink)']]});
   }
   function ribbonMesh(grp, o, width, n, order, base = .3, open = {value: 9}) {
     if (!o.pos.length) return;
@@ -1040,7 +1039,7 @@ export function initScene(el) {
       })});
     }
     ensureTrace();
-    if (trace.data && trace.data.n === n) buildTrace(trace.data, n); else legendShow.push(trace.err || 'reading the residual stream and the activations of the prompt…');
+    if (trace.data && trace.data.n === n) buildTrace(trace.data, n); else notes.push(trace.err || 'reading the residual stream and the activations of the prompt…');
     // expert nodes: one glowing dot per expert on its plate; size = router probability for the chosen token, bright = picked
     if (data) {
       const np = [], ns = [], nc2 = [];
@@ -1052,7 +1051,7 @@ export function initScene(el) {
         fragmentShader: 'varying vec3 vC; void main(){ float a = smoothstep(.5, .12, length(gl_PointCoord - .5)); gl_FragColor = vec4(vC * a, 1.); }'}));
       expertDots.frustumCulled = false; expertDots.renderOrder = 4; expertDots.userData.warp = true; world.add(expertDots);
       legendShow.push(`dots above each plate = the router's real choices for the token ${JSON.stringify(data.tokens[tok])} of "${short(String(mv.prompt), 40)}": a dot per expert on each plate (bigger = higher router probability, dim = not picked), coloured per expert · pick another token under Trace`);
-    } else if (anyMoe) legendShow.push('router dots: reading the router decisions for the prompt…');
+    } else if (anyMoe) notes.push('router dots: reading the router decisions for the prompt…');
     // sparks sliding along the stream: x comes from the clock in the shader
     const M = 520, sp = [], dummy = [];
     for (let i = 0; i < M; i++) { sp.push(r(), (r() - .5) * .5, (r() - .5) * STREAM.z * 1.7); dummy.push(0, 0, 0); }
@@ -1071,12 +1070,19 @@ export function initScene(el) {
     playFrame.visible = false; world.add(playFrame);
   }
   let playFrame = null;
+  function showLegend() {                // what is drawn at this level of detail, then what the overlays added while building
+    const model = st.view.level === 'model';
+    legend.set([{title: 'The blocks', rows: [...(model ? [[SW.mlp, 'Green sheets', 'the layers of the language model (L0, L1, …)']]
+      : [[SW.attn, 'Pink plate', 'the attention of a layer'], [SW.mlp, 'Green plate', 'the MLP of a layer'], [SW.norm, 'Small beige box', 'a norm'], [SW.ring, 'White ring', 'the result is added to the stream here']]),
+      ...(visBlocks() ? [[SW.resid, 'Blue sheets', 'the blocks of the vision encoder (V0, V1, …)']] : []), [C.modified, 'Glowing block', 'something on the Stack changes it']]},
+      ...[...new Set(legendShow)].filter(e => !model || e.title !== 'In Layer view')], notes);
+  }
   function applyLevel() {                // model view = plates + fibres; layer / component view = the detailed blocks + sparks
     const model = st.view.level === 'model';
     detail.forEach(o => { o.visible = !model; }); slabs.forEach(o => { o.visible = model; }); if (trough) trough.visible = !model && !troughOff; modelOnly.forEach(o => { o.visible = model; });
     if (fibres) fibres.visible = model; if (expertDots) expertDots.visible = model; if (streamFlow) streamFlow.visible = !model;
     if (playFrame) playFrame.visible = model;
-    syncPlay();
+    showLegend(); syncPlay();
     startAnim(); requestRender();
   }
 
@@ -1535,7 +1541,7 @@ export function initScene(el) {
   }
   function buildTraj(it) {
     const {data, label: src} = it;
-    if (!data?.paths) { legendShow.push(`trajectory ${src} was recorded before 3D paths existed: open it and press Replay to draw it here`); return; }
+    if (!data?.paths) { notes.push(`trajectory ${src} was recorded before 3D paths existed: open it and press Replay to draw it here`); return; }
     // centre every layer on the mean of all paths there: the drift all prompts share (PC1 is mostly norm growth) is already
     // the x axis, so what is left is how the prompts differ at that layer
     const L = Math.min(data.layers, nL()), mean = Array.from({length: L}, (_, l) => [0, 1].map(i => data.paths.reduce((a, p) => a + p.pcs[l][i], 0) / data.paths.length));
@@ -1571,7 +1577,7 @@ export function initScene(el) {
   }
   function buildLens(it, li, n, base) {
     const {data, label: src} = it, col = it.color = OVER_COLORS[li % OVER_COLORS.length];
-    if (!data?.last_top) { legendShow.push(`logit lens ${src} was recorded before per-layer top tokens were saved: open it and press Replay to draw it here`); return; }
+    if (!data?.last_top) { notes.push(`logit lens ${src} was recorded before per-layer top tokens were saved: open it and press Replay to draw it here`); return; }
     const L = Math.min(data.last_top.length, nL()), useT = !!data.target_prob?.length, tok = t => JSON.stringify(t);
     const val = l => Math.max(0, Math.min(1, useT ? data.target_prob[l] : data.last_top1_p[l]));
     const z = (li - (n - 1) / 2) * .9;                        // equal values of several runs must not hide each other
@@ -1734,7 +1740,7 @@ export function initScene(el) {
         label(mid, `w ${m.userData.w >= 0 ? '+' : ''}${m.userData.w.toFixed(3)}`, {cls: 'gw'});
       }
     }
-    if (sel && sel.nodes.size && !lit.E.size) legendShow.push('no edge between the picked features in this graph');
+    if (sel && sel.nodes.size && !lit.E.size) notes.push('no edge between the picked features in this graph');
     return zEnd + 5;
   }
 
@@ -2019,12 +2025,12 @@ export function initScene(el) {
   }
 
   // ---------- build the world (on data changes) and frame the camera (on view changes)
-  let legendShow = [], childFrame = null, ghostZ = 0, frontZ = 0, laneSlots = {};
+  let legendShow = [], notes = [], childFrame = null, ghostZ = 0, frontZ = 0, laneSlots = {};
   function dispose(o) { o.traverse(c => { c.geometry?.dispose(); [].concat(c.material || []).forEach(m => { if (m.map && m.map !== _cell) m.map.dispose(); const ut = m.uniforms?.uTex?.value; if (ut) ut.dispose(); m.dispose(); }); }); }
   function build() {
     scene.remove(world); dispose(world); world = new THREE.Group(); scene.add(world);
     tip.hidden = true; hovered = null;
-    labelsEl.textContent = ''; labels = []; jobAnims = []; pick = []; slabs = []; detail = []; modelOnly = []; openNodes = []; ringMeshes = []; standIn = null; shiftObjs = []; hideObjs = []; troughOff = false; trough = null; fibres = null; streamFlow = null; expertDots = null; routeInfo = []; playFrame = null; legendShow = []; ghostZ = 0; frontZ = 0; overTop = 0; laneSlots = {};
+    labelsEl.textContent = ''; labels = []; jobAnims = []; pick = []; slabs = []; detail = []; modelOnly = []; openNodes = []; ringMeshes = []; standIn = null; shiftObjs = []; hideObjs = []; troughOff = false; trough = null; fibres = null; streamFlow = null; expertDots = null; routeInfo = []; playFrame = null; legendShow = []; notes = []; ghostZ = 0; frontZ = 0; overTop = 0; laneSlots = {};
     if (!st.structure || !nL()) {
       labelsEl.innerHTML = `<div class="sc-empty"><b>${st.model?.loaded === false ? 'No model loaded' : 'Loading the model structure…'}</b><span>${st.model?.loaded === false ? 'Load a model from the model inspector (click the model name in the top bar).' : ''}</span></div>`;
       requestRender(); return;
@@ -2039,9 +2045,6 @@ export function initScene(el) {
     buildOverlays();
     childFrame = buildChildren();
     renderOver();
-    legend.hidden = !legendShow.length; legend.textContent = [...new Set(legendShow)].join('  ·  ');
-    legend.classList.toggle('open', legendOpen);
-    legend.title = legendOpen ? 'Click to collapse' : 'Click to read the whole legend';
     markSelection(); updateCtl(); applySee(); applyResid(); applyLevel();
     if (bay && childFrame) { collectShift(); startOpen(`${bay.L}:${bay.mod}`); }        // after applyLevel: hideObjs must record the final visibility
     else if (visOpenK != null && openNodes.length) startOpen(`vis:${visOpenK}:${visSub ?? ''}`);         // an opened vision block unfolds with the same animation
@@ -2284,12 +2287,14 @@ export function initScene(el) {
     else if (e.key === 'Escape') escapeScene(e);
   });
   function escapeScene(e) {
-    if (gsel || focusSel != null) { e.preventDefault(); gsel = null; focusSel = null; build(); }
+    if (legend.open) { e.preventDefault(); legend.toggle(false); }
+    else if (gsel || focusSel != null) { e.preventDefault(); gsel = null; focusSel = null; build(); }
     else if (visOpenK != null) { e.preventDefault(); setVisOpen(visSub != null ? visOpenK : null); }      // like component -> layer -> model: one step out per press
     else if (st.view.level === 'component') { e.preventDefault(); setLevel('layer'); }
   }
   // after a click in the 3D scene nothing has the focus: Escape still folds the open block (window: runs after a focused inspector window has had it)
   window.addEventListener('keydown', e => { if (e.key === 'Escape' && !e.defaultPrevented && document.activeElement === document.body && !document.querySelector('.dialog-back')) escapeScene(e); });
+  window.addEventListener('keydown', e => { if (e.key === '?' && !e.defaultPrevented && !e.target.closest?.('input,select,textarea,[contenteditable]') && !document.querySelector('.dialog-back')) { e.preventDefault(); legend.toggle(); } });
   const labelX = n => labels.find(l => l.node === n)?.x ?? 0;
   labelsEl.addEventListener('focusin', e => {          // roving tab stop: the focused label is the scene's one tab stop
     const n = e.target.closest('[data-oid]'); if (!n) return;
@@ -2550,11 +2555,11 @@ export function initScene(el) {
   const keepHome = () => { if (st.view.level === 'model' && homePose && (tween ? tween.b.p : camera.position).distanceTo(homePose) < 1) frameView(); };     // the whole-model framing follows the free space, unless the user moved the camera
   function visPanPlace() {
     if (!visPan) return;
-    const b = legend.hidden ? 30 : 26 + legend.offsetHeight + 6, on = !visPan.root.hidden;
+    const b = note.hidden ? 12 : 12 + note.offsetHeight + 6, on = !visPan.root.hidden;
     visPan.root.style.bottom = `${b}px`;
-    el.classList.toggle('has-vres', on); playEl.style.bottom = on ? `${b + visPan.root.offsetHeight + 8}px` : '';       // same corner: the player sits on top of the maps, its card gives way to them
+    el.classList.toggle('has-vres', on); playEl.style.bottom = `${on ? b + visPan.root.offsetHeight + 8 : b}px`;       // same corner: the player sits on top of the maps, its card gives way to them
   }
-  try { new ResizeObserver(visPanPlace).observe(legend); } catch (e) { /* no ResizeObserver: placed on every update */ }
+  try { new ResizeObserver(visPanPlace).observe(note); } catch (e) { /* no ResizeObserver: placed on every update */ }
   function hideVisPanel() { if (!visPan) return; visPan.root.hidden = true; visHotSet(null); }
   // the state under the pointer glows in 3D: its block (or the projector) gets the selection outline + a brighter emission, put back when the pointer leaves
   const visHot = new Map(); let visHotIdx = null, visHotWorld = null;
