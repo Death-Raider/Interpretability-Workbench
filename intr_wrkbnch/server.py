@@ -24,6 +24,7 @@ from . import tools as _tools  # noqa: F401  (registers tools)
 from .core import datasets as D
 from .core import db
 from .core import judging
+from .core import persist
 from .core import lora as _lora
 from .core.hooks import STACK
 from .core.registry import JOBS, TOOLS, get_run, run_tool
@@ -529,7 +530,9 @@ def model_unit_tokens(layer: int, unit: int, site: str = "mlp_neurons", k: int =
     # only a norm AFTER the MLP (Gemma, OLMo 2, GLM-4); Llama / Qwen's post_attention_layernorm comes before it
     post = next((n for n in ("post_feedforward_layernorm", "post_mlp_layernorm") if getattr(getattr(block, n, None), "weight", None) is not None), None)
     if post:
-        v = v * getattr(block, post).weight.detach().float().to(v.device)
+        w = getattr(block, post).weight
+        with torch.no_grad():      # an RMS norm of ones is its scale (Gemma 2/3 store it as weight = scale - 1)
+            v = v * getattr(block, post)(torch.ones(1, len(v), device=w.device, dtype=w.dtype))[0].float().to(v.device)
         note += f"; includes the {post} scale"
     W = SESSION.unembed.weight
     with torch.no_grad():
@@ -977,7 +980,7 @@ def model_moe_expert_act(layer: int, prompt: str = "The capital of France is", t
 @app.get("/api/status")
 def status():
     return {"model": SESSION.info(), "stack": STACK.user_view(), "tool_load_errors": _tools.LOAD_ERRORS,
-            "active_loras": list(_lora.ACTIVE),
+            "active_loras": list(_lora.ACTIVE), "restored": persist.RESTORED,
             "jobs": [j.view() for j in JOBS.values() if j.status == "running"]}
 
 
@@ -1304,13 +1307,18 @@ def main():
     # jobs live in memory: a run still marked running in the log is from an earlier server process
     db.q("UPDATE runs SET status='interrupted' WHERE status='running'")
     port = int(os.environ.get("WB_PORT", 8770))
+    persist.enable()                     # the Stack, image and LoRAs survive a restart (WB_RESTORE=0: off)
     if os.environ.get("WB_AUTOLOAD", "1") == "1":
         try:
             SESSION.load(os.environ.get("WB_MODEL", "Qwen/Qwen3-0.6B"))
             print("loaded", SESSION.info())
+            persist.restore_on_start()
         except Exception as e:
             print("autoload failed:", e)
-    uvicorn.run(app, host=_host(), port=port)
+    try:
+        uvicorn.run(app, host=_host(), port=port)
+    finally:
+        persist.flush()
 
 
 if __name__ == "__main__":

@@ -116,28 +116,38 @@ class HookManager:
         self.s = session
         self.stack: list[Intervention] = []
         self.hidden_stack: list[Intervention] | None = None   # the user's stack while condition() swaps self.stack
+        self.on_change = None    # called after add/remove/toggle/clear (core/persist.py saves the Stack)
         self._own_hooks: set[int] = set()     # ids of the output hooks registered here (torch never reuses an id)
         self._auto_len = False
         self._prompt_len = 0
         self._offset = 0      # absolute index of the first token in the current forward call
+        self._batch = 1       # rows of the current forward call
         self._sink = None     # (B,) absolute index of each row's first real token (left padding); None = 0
         self._img = None      # (T0,) bool: which tokens of the prompt (first forward call) are image tokens; for positions "image"/"text"
 
     # ---------- stack management ----------
     def add(self, iv: Intervention) -> Intervention:
         self.stack.append(iv)
+        self._changed()
         return iv
 
     def remove(self, iv_id: int):
         self.stack = [i for i in self.stack if i.id != iv_id]
+        self._changed()
 
     def toggle(self, iv_id: int, enabled: bool | None = None):
         for i in self.stack:
             if i.id == iv_id:
                 i.enabled = (not i.enabled) if enabled is None else enabled
+        self._changed()
 
     def clear(self):
         self.stack = []
+        self._changed()
+
+    def _changed(self):
+        if self.on_change:
+            self.on_change()
 
     def describe(self) -> list[dict]:
         return [i.describe() for i in self.stack]
@@ -302,9 +312,11 @@ class HookManager:
 
     def _register_tc(self, iv: Intervention) -> list:
         li, si, lo, so = tc_sites(iv.params["tc"])
-        if (li, si, lo, so) == (li, "mlp_in", li, "mlp_out"):          # same MLP block: one hook sees both
+        if (li, si, lo, so) == (li, "mlp_in", li, "mlp_out") and self.s.module_for(li, si) is self.s.module_for(li, so):
+            # same MLP block: one hook sees both (not so with a post-MLP norm, or OPT's fc1 -> fc2)
             return [self._register_mlp_io(iv.layer, lambda xi, h: self._apply_tc(iv, xi, h))]
-        if (li, si, lo, so) == (li, "vis_mlp_in", li, "vis_mlp_out"):  # a vision block's MLP (vision-encoder transcoder)
+        if (li, si, lo, so) == (li, "vis_mlp_in", li, "vis_mlp_out") and self.s.module_for(li, si) is self.s.module_for(li, so):
+            # a vision block's MLP (vision-encoder transcoder); Gemma 4 has a post-MLP norm and goes through the two hooks below
             return [self._register_mlp_io(iv.layer, lambda xi, h: self._apply_tc(iv, xi, h), "vis_mlp_out")]
         if iv.kind == "tc_tap":                                          # read-only: the input point is enough
             return [self._register(li, si, lambda h: self._apply_tc(iv, h, h))]
@@ -379,8 +391,19 @@ class HookManager:
             return None
         return hook
 
+    def _batched(self, fn):
+        """OPT runs its MLP on (B*T, d): give fn (B, T, d) and hand the result back in the module's own shape."""
+        def wrapped(h):
+            if h.dim() != 2:
+                return fn(h)
+            new = fn(h.view(self._batch, -1, h.shape[-1]))
+            return None if new is None else new.reshape(h.shape)
+        return wrapped
+
     def _register(self, layer: int, site: str, fn) -> torch.utils.hooks.RemovableHandle:
         mod = self.s.module_for(layer, site)
+        if site not in self.s.VIS_SITES and site not in self.s.PROJ_SITES:
+            fn = self._batched(fn)
         if site in ("resid_pre", "attn_heads", "mlp_neurons", "mlp_in", "vis_resid_pre", "vis_mlp_in", "vis_mlp_neurons", "vis_attn_heads"):
             return mod.register_forward_pre_hook(self._pre_hook(fn), with_kwargs=True)
         return self._output_hook(mod, self._post_hook(fn))
@@ -510,6 +533,8 @@ class HookManager:
                 except Exception:
                     am, ids = kwargs.get("attention_mask"), kwargs.get("input_ids")
                     self._offset = int(am.shape[-1] - ids.shape[-1]) if am is not None and ids is not None and am.dim() == 2 else 0
+            ids = kwargs.get("input_ids", args[0] if args else None)
+            self._batch = ids.shape[0] if torch.is_tensor(ids) else 1
             # caller gave no prompt length (teacher forcing): the whole first call is the prompt, so -1 = its last token
             if self._auto_len and self._offset == 0:
                 ids = kwargs.get("input_ids")

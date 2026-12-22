@@ -531,6 +531,11 @@ def serve(port: int | None = None, host: str | None = None, block: bool = False)
     if b.server is None:
         import uvicorn
         from .server import app
+        from .core import lora, persist
+        from .core.hooks import STACK
+        from .core.session import SESSION
+        if persist.enable() and SESSION.model is not None and not (STACK.stack or lora.ACTIVE or SESSION.image):
+            persist.restore_on_start()           # only into an untouched session
         port = int(port or os.environ.get("WB_PORT", 8770))
         host = host or os.environ.get("WB_HOST", "0.0.0.0")       # reachable from the local network, like the standalone server
         cfg = uvicorn.Config(app, host=host, port=port, log_level="warning")

@@ -146,6 +146,16 @@ export async function loadDatasets() {
   return api('/api/choices/datasets');
 }
 
+/** One toast per server start saying what came back from the last session. */
+function broughtBack(r) {
+  if (localStorage.getItem('wb-restored') === String(r.at)) return;
+  localStorage.setItem('wb-restored', String(r.at));
+  const parts = [r.n && `${r.n} Stack edit${r.n > 1 ? 's' : ''}`, r.image, r.loras && `${r.loras} LoRA${r.loras > 1 ? 's' : ''}`].filter(Boolean);
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0];
+  if (list) toast(`Brought back ${list} from last time`, 'ok');
+  if (r.skipped.length) toast(`Could not bring back ${r.skipped.length} thing(s): ${r.skipped.join('; ')}`, 'error');
+}
+
 let lastModelKey = null;
 /** Poll live state (status, jobs, runs). Reloads structure/artifacts when the model or artifact count changes. */
 export async function poll() {
@@ -153,6 +163,7 @@ export async function poll() {
     const s = await api('/api/status');
     const key = s.model.loaded ? `${s.model.source}|${s.model.n_layers}` : 'none';
     store.set('model', s.model);
+    if (s.restored) broughtBack(s.restored);
     if (JSON.stringify(s.stack) !== JSON.stringify(store.state.stack)) store.set('stack', s.stack);
     if (JSON.stringify(s.active_loras) !== JSON.stringify(store.state.activeLoras)) store.set('activeLoras', s.active_loras);
     if (key !== lastModelKey) { lastModelKey = key; if (s.model.loaded) await loadStructure(); }

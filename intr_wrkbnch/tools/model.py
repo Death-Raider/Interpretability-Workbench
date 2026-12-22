@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from ..core import db
+from ..core import db, persist
 from ..core.gen import generate
 from ..core.registry import tool
 from ..core.session import SESSION
@@ -17,6 +17,7 @@ class LoadIn(BaseModel):
     source: str = Field("Qwen/Qwen3-0.6B", description="HF repo id, huggingface.co link, local folder, or an uploaded .zip name")
     device: Literal["auto", "cuda", "cpu"] = "auto"
     dtype: Literal["bfloat16", "float16", "float32"] = "bfloat16"
+    restore: bool = Field(False, description="bring back the Stack, image and LoRAs you last had on this model")
 
 
 @tool("load_model", "Model", "Load model", "Load any HF causal LM (replaces the current one).", LoadIn, long=True)
@@ -35,11 +36,23 @@ def load_model(inp: LoadIn, ctx):
         cfgs = list(dest.rglob("config.json"))
         src = str(cfgs[0].parent if cfgs else dest)
     ctx.log(f"loading {src} ...")
+    persist.flush()     # the old model's last change, before it is gone
     info = SESSION.load(src, None if inp.device == "auto" else inp.device, inp.dtype)   # raises: the old model stays
-    ctx.stack.clear()   # interventions are layer-indexed; a new model invalidates them
-    from ..core import lora as _lora
-    _lora.remove()      # adapters belonged to the old model's modules
-    return {"text": f"Loaded {info['source']} on {info['device']}", "data": info}
+    persist.drop_for_new_model()   # edits and adapters are tied to the old model's layers and modules
+    text = f"Loaded {info['source']} on {info['device']}"
+    if inp.restore:
+        r = persist.restore()
+        if r is None:
+            text += ("\nNothing is saved for this model yet." if persist.is_on() else
+                     "\nNothing brought back: saving between sessions is off here (it works in the server, unless WB_RESTORE=0).")
+        else:
+            text += (f"\nBrought back {r['n']} Stack item(s), {r['loras']} LoRA(s)"
+                     + (f" and the image {r['image']}" if r["image"] else "") + ".")
+            text += "".join(f"\nSkipped {x}" for x in r["skipped"])
+            info = SESSION.info()
+    elif persist.has_state():
+        text += "\nA saved Stack, image or LoRA from last time is kept for this model (load with restore ticked) until you change something."
+    return {"text": text, "data": info}
 
 
 class NoIn(BaseModel):
@@ -157,6 +170,7 @@ def set_image(inp: ImageIn, ctx):
     f = inp.file.strip()
     if not f:
         SESSION.set_image(None)
+        persist.changed()
         return {"text": "image cleared", "data": SESSION.info()}
     up = db.DATA / "uploads" / f
     path = up if up.exists() else Path(f)
@@ -169,6 +183,7 @@ def set_image(inp: ImageIn, ctx):
         img.thumbnail((inp.max_side, inp.max_side), Image.LANCZOS)
         note = f" Resized from {size0[0]}x{size0[1]} to {img.size[0]}x{img.size[1]} (max side {inp.max_side})."
     SESSION.set_image(img, name=path.name)
+    persist.changed()
     grid = SESSION.image_grid()
     n = len(SESSION.encode(SESSION.image_token)["input_ids"][0]) if SESSION.image_token else None
     text = (f"Image set: {path.name}. Put <image> in a prompt where the image goes, e.g. "
