@@ -111,6 +111,7 @@ function ivText(iv) {
   let t;
   if (iv.kind === 'ablate_heads') t = headsOf(iv).length ? `ablate ${headsOf(iv).join(',')}` : 'ablate heads';
   else if ((iv.kind === 'add' || iv.kind === 'set_proj') && p.coef != null && typeof p.direction === 'string') t = `${iv.kind === 'add' ? 'add' : 'set'} ${p.coef}·${p.direction.replace(/^vector:/, 'v')}`;
+  else if (iv.kind === 'expert_scale') t = `L${iv.layer} expert ${p.expert}${p.factors ? '' : ` ×${p.factor}`}`;
   else t = iv.label && iv.label !== iv.kind ? `${iv.kind} ${iv.label}` : iv.kind;
   return short(t, 28) + (iv.enabled ? '' : ' · off');
 }
@@ -1289,6 +1290,11 @@ export function initScene(el) {
         if (blk?.moe && rel === `${blk.name}.${blk.moe.router}`) moeMark(L, true, null, cls, off);
         else if (blk?.moe && rel.startsWith(`${blk.name}.${blk.moe.experts}.`)) moeMark(L, false, [parseInt(rel.slice(`${blk.name}.${blk.moe.experts}.`.length), 10)], cls, off);
         else { if (blk) hl(L, blk.kind, cls, off); hl(L, rel, cls, off); }
+        continue;
+      }
+      if (iv.kind === 'expert_scale') {        // one expert's neurons: the layer, its MoE box and that expert's box
+        const L = +iv.layer, cls = editClass(iv), off = !iv.enabled;
+        if (layout[L]) { at(L).badges.push({text: ivText(iv), cls, off, oid: `iv:${iv.id}`}); moeMark(L, false, [+iv.params?.expert], cls, off); }
         continue;
       }
       for (const L of [].concat(iv.layer)) {

@@ -916,55 +916,56 @@ _EXACT_CACHE: dict = {}
 
 @app.get("/api/model/moe_expert_act")
 @_locked
-def model_moe_expert_act(layer: int, prompt: str = "The capital of France is", token: int = -1, use_stack: bool = True):
+def model_moe_expert_act(layer: int, prompt: str = "The capital of France is", token: int = -1, use_stack: bool = True, expert: int = -1):
     """Every expert's hidden ("neuron") activations in one MoE layer for ONE token: act(gate(x)) * up(x), where x is the block's real
-    input captured during a forward pass. Includes experts the router did not pick (what they WOULD compute). Matrix (experts, hidden), float16."""
+    input captured during a forward pass. Includes experts the router did not pick (what they WOULD compute). Matrix (experts, hidden), float16.
+    With the Stack, the units scaled by expert_scale items are shown scaled. expert >= 0: that one expert for every token instead (the last 64),
+    matrix (tokens, hidden) as /api/model/site_out returns it, plus routed: per token the routing weight it was sent to this expert with, or null."""
     import base64
     import numpy as np
     import torch
-    from transformers.activations import ACT2FN
+    from intr_wrkbnch.core.experts import expert_unit, experts_of
     from intr_wrkbnch.core.gen import forward
-    from intr_wrkbnch.core.structure import moe_info
     SESSION.require()
-    key = (layer, prompt, token, use_stack, _model_state())
+    key = (layer, prompt, token, use_stack, expert, _model_state())
     if key in _EXACT_CACHE:
         return _EXACT_CACHE[key]
-    L = SESSION.layers[layer]
-    blk = next(((n, m, moe_info(m)) for n, m in L.named_children() if moe_info(m)), None)
-    if blk is None:
-        raise ValueError(f"layer {layer} is not a mixture-of-experts layer")
-    _, mod, mi = blk
+    ex, mi = experts_of(layer)
+    which = [expert] if expert >= 0 else list(range(mi["num_experts"]))
+    units = [expert_unit(layer, e) for e in which]
     got = {}
-    h = mod.register_forward_pre_hook(lambda _m, a, kw=None: got.__setitem__("x", a[0].detach()))
+
+    def grab(_m, args):                    # during the run: weight edits are in place and token positions are known
+        x = args[0].reshape(-1, args[0].shape[-1])
+        T = x.shape[0]
+        t = max(0, min(token if token >= 0 else T - 1, T - 1))
+        rows = slice(max(0, T - 64), T) if expert >= 0 else slice(t, t + 1)
+        hid = []
+        for e, u in zip(which, units):
+            a = u.hidden(x[rows])
+            ivs = [iv for iv in STACK.stack if use_stack and iv.enabled and iv.kind == "expert_scale"
+                   and iv.layer == layer and int(iv.params["expert"]) == e]
+            if ivs:
+                a = a * STACK.expert_factors(ivs, u.n, T, a.device)[rows]
+            hid.append(a.cpu())
+        got.update(t=t, first=rows.start, hid=torch.stack(hid), idx=args[1].reshape(T, -1).cpu(), w=args[2].reshape(T, -1).float().cpu())
+
+    h = ex.register_forward_pre_hook(grab)
     try:
         _, _, toks = forward(prompt, use_stack=use_stack)
     finally:
         h.remove()
-    x = got["x"].reshape(-1, got["x"].shape[-1])
-    t = max(0, min(token if token >= 0 else x.shape[0] - 1, x.shape[0] - 1))
-    xt = x[t].float()
-    act = ACT2FN[getattr(SESSION.cfg, "hidden_act", "silu")]
-    ex = getattr(mod, mi["experts"])
-    with torch.no_grad():
-        if mi["fused"] and hasattr(ex, "gate_up_proj_bias"):                       # gpt-oss: (E, H, 2I) + bias, interleaved gate/up, clamped
-            gu = torch.einsum("h,ehi->ei", xt, ex.gate_up_proj.float()) + ex.gate_up_proj_bias.float()
-            hid = ex._apply_gate(gu)
-        elif mi["fused"]:
-            gu = ex.gate_up_proj.float()                                    # (E, 2I, H): gate rows then up rows
-            g, u = torch.einsum("eih,h->ei", gu, xt).chunk(2, dim=-1)
-            hid = act(g) * u
-        else:
-            rows = []
-            for e in ex:
-                gate = getattr(e, "gate_proj", None) or getattr(e, "w1", None)
-                up = getattr(e, "up_proj", None) or getattr(e, "w3", None)
-                if gate is None or up is None:
-                    raise ValueError(f"cannot read the hidden activations of {type(e).__name__}")
-                rows.append(act(gate(xt.to(gate.weight.dtype)).float()) * up(xt.to(up.weight.dtype)).float())
-            hid = torch.stack(rows)
-    a = hid.cpu().numpy()
-    out = {"layer": layer, "token": t, "tokens": toks, "n_experts": int(a.shape[0]), "n": int(a.shape[1]),
+    a = (got["hid"][0] if expert >= 0 else got["hid"][:, 0]).numpy()
+    out = {"layer": layer, "tokens": toks, "n_experts": mi["num_experts"], "n": int(a.shape[1]),
            "absmax": float(np.abs(a).max()) or 1.0, "b64": base64.b64encode(a.astype(np.float16).tobytes()).decode()}
+    if expert >= 0:
+        first = got["first"]
+        hit = got["idx"][first:] == expert
+        share = (got["w"][first:] * hit).sum(-1)
+        out.update(expert=expert, tokens=toks[first:], T=int(a.shape[0]), first_token=first, top_k=int(hit.shape[1]),
+                   routed=[float(s) if on else None for s, on in zip(share.tolist(), hit.any(-1).tolist())])
+    else:
+        out["token"] = got["t"]
     _EXACT_CACHE.clear(); _EXACT_CACHE[key] = out
     return out
 

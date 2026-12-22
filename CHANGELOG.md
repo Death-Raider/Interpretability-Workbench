@@ -9,6 +9,7 @@ All notable changes to this project are written here. The format follows [Keep a
 ### Added
 
 - `scale` takes `factors`, one multiplier per entry of `dims`, as an alternative to `factor` (form field, `iwb.stack.push("scale", ..., factors=[0, 0.5])`). One Stack item, one switch.
+- Mixture-of-experts experts have an Output view (one expert's neurons per prompt token, with the tokens the router sent to it marked), and the new Stack kind `expert_scale` multiplies chosen neurons of one expert. 1.0.x does not know this kind.
 - Output view: **Add to pattern** collects picks with different multipliers; **Add to Stack** adds them as one item, and the pattern can be saved as a stack without touching the live Stack.
 
 ### Compatibility

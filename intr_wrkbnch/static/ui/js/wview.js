@@ -331,7 +331,14 @@ export function weightView(name, shape, w) {
     else { const h = +hs.value; reg = heads.axis === 'rows' ? {r0: h * heads.size, c0: 0, rows: heads.size, cols: C} : {r0: 0, c0: h * heads.size, rows: R, cols: heads.size}; }
     refetch();
   };
-  q('.exp')?.addEventListener('change', e => { expert = +e.target.value; sel = null; flash = null; showSel(); reg = whole(); fetchRegion(); fetchTop(); });
+  if (E) {                                                    // the picked expert is shared with the layer's other expert views (weights and output)
+    const layer = +(/\.layers?\.(\d+)\./.exec(name)?.[1] ?? -1), pickExpert = v => { expert = v; sel = null; flash = null; showSel(); reg = whole(); fetchRegion(); fetchTop(); };
+    q('.exp').addEventListener('change', e => { pickExpert(+e.target.value); store.state.expertHint = expert; store.emit('expert', {layer, expert}); });
+    const offExp = store.on('expert', x => {
+      if (!box.isConnected) return offExp();
+      if (x.layer === layer && x.expert !== expert && x.expert < E) { q('.exp').value = x.expert; pickExpert(x.expert); }
+    });
+  }
 
   // ---- where to look: the largest weights, rows and columns of the whole tensor
   const axisLabel = (axis, i) => (heads && heads.axis === axis ? `H${Math.floor(i / heads.size)}·${i % heads.size}` : `${axis === 'rows' ? yWord : xWord} ${i}`);
