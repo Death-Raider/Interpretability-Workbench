@@ -221,7 +221,7 @@ class ModelSession:
 
     @property
     def final_norm(self):
-        return _get(self.model, self._paths[1])
+        return _get(self.model, self._paths[1]) or torch.nn.Identity()     # OPT-350m has no final norm
 
     @property
     def embed(self):
@@ -483,7 +483,9 @@ class ModelSession:
 
     def logits_from_resid(self, h: torch.Tensor) -> torch.Tensor:
         """Logit lens: final norm + unembedding applied to a residual vector."""
-        out = self.unembed(self.final_norm(h))
+        h = self.final_norm(h)
+        proj = getattr(getattr(self.model.model, "decoder", None), "project_out", None) if hasattr(self.model, "model") else None
+        out = self.unembed(h if proj is None else proj(h))              # OPT-350m projects down before the unembedding
         sc = getattr(self.cfg, "logits_scaling", None)      # Granite divides its logits by a constant
         out = out / sc if sc else out
         cap = getattr(self.cfg, "final_logit_softcapping", None)    # Gemma 2/3/4: logits = cap * tanh(logits / cap)
@@ -571,10 +573,15 @@ class ModelSession:
         found = None
         if site in ("resid_post", "resid_pre"):
             return L
+        # Gemma 2/3/4 (its vision blocks too), OLMo 2: a norm follows attention and the MLP, and ITS output is what gets
+        # added to the residual
+        post = first(L, ("post_feedforward_layernorm", "post_mlp_layernorm"))
         if site == "attn_out":
-            found = first(L, ("self_attn", "attn", "attention"))
+            found = post and first(L, ("post_attention_layernorm", "post_self_attn_layernorm"))
+            found = found or first(L, ("self_attn", "attn", "attention"))
         elif site in ("mlp_out", "mlp_in"):     # mlp_in = the MLP's input (after the pre-MLP norm), a pre-hook
-            found = first(L, ("mlp", "feed_forward", "block_sparse_moe", "moe"))
+            found = (site == "mlp_out" and post) or first(L, ("mlp", "feed_forward", "block_sparse_moe", "moe",
+                                                             "fc2" if site == "mlp_out" else "fc1"))   # OPT: no MLP module
         elif site == "attn_heads":     # input of the attention output projection: (.., n_heads*head_dim)
             att = first(L, ("self_attn", "attn", "attention"))
             vis = obj_is_vision                                                        # vision: InternVL's projection_layer, Qwen-VL's attn.proj
@@ -584,7 +591,10 @@ class ModelSession:
                                  "its attention head outputs cannot be read or edited")
         elif site == "mlp_neurons":    # input of the MLP down projection: (.., d_mlp)
             mlp = first(L, ("mlp", "feed_forward", "block_sparse_moe", "moe"))
-            found = mlp is not None and first(mlp, ("down_proj", "c_proj", "dense_4h_to_h", "fc2", "w2", "linear_fc2"))
+            found = getattr(L, "fc2", None) if mlp is None else first(mlp, ("down_proj", "c_proj", "dense_4h_to_h", "fc2", "w2", "linear_fc2"))
+            if not found and hasattr(mlp, "experts"):
+                raise ValueError("this layer is a mixture-of-experts block: it has no single MLP down projection, so MLP "
+                                 "neurons cannot be read or edited")
         if not found:
             raise ValueError(f"Unknown site {site!r} for {type(L).__name__}")
         return found
@@ -612,7 +622,8 @@ class ModelSession:
         if site == "attn_heads":
             return self.n_heads * self.head_dim
         if site == "mlp_neurons":
-            return self.module_for(0, "mlp_neurons").in_features
+            m = self.module_for(0, "mlp_neurons")
+            return getattr(m, "in_features", None) or m.weight.shape[0]     # GPT-2's Conv1D stores (in, out)
         return self.d_model
 
 

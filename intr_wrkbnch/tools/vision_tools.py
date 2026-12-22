@@ -381,6 +381,13 @@ def patch_activations(inp: PatchActIn, ctx):
             h, note = h[:g[0] * g[1]], f" The {n - g[0] * g[1]} padding patches at the end are dropped."
         if g is None and (vg := (SESSION.vision_info() or {}).get("grid")) and n == vg[0] * vg[1] + 1:
             h, g, note = h[1:], vg, " The first vector (the CLS token) is dropped."
+        if g is None and inp.site in SESSION.VIS_SITES:                   # Qwen-VL (own patch order), InternVL (finer grid than the image tokens): same patches in picture order
+            from ..core.visacts import run_active
+            got, vg = run_active([key], use_stack=inp.use_stack)
+            x, side = got[key].float(), math.isqrt(len(got[key]))
+            vg = vg or ((side, side) if side * side == len(x) else None)
+            if vg and n - len(x) in (0, 1):                               # else: several tiles, listed as before
+                h, g, note = x, tuple(vg), " The first vector (the CLS token) is dropped." if n > len(x) else ""
         grid_used = g
         where = "vision encoder" if inp.site in SESSION.VIS_SITES else "projector output"
     else:

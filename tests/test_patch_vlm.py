@@ -235,6 +235,16 @@ def test_gemma_vis_resid(gemma):
     assert n["available"] and n["norm"] == pytest.approx(float(A[(1, "vis_resid_post")].norm(dim=-1).mean()), rel=1e-4)
 
 
+def test_gemma_vision_parts_add_up(gemma):
+    """Gemma 4's vision blocks normalise after attention and after the MLP: the sites hold what is really added."""
+    from intr_wrkbnch.core import visacts
+    for l in range(2):
+        sites = ("vis_resid_pre", "vis_attn_out", "vis_mlp_out", "vis_resid_post")
+        A = visacts.run_active([(l, s) for s in sites])[0]
+        pre, attn, mlp, post = (A[(l, s)] for s in sites)
+        assert torch.allclose(pre + attn + mlp, post, atol=1e-4)
+
+
 def test_gemma_occlusion_scan_and_tiled_refusal(gemma, iwb, tmp_path, monkeypatch):
     from intr_wrkbnch.core import visacts
     r = iwb.run("occlusion_scan", prompt=PROMPT, block=4)
@@ -499,3 +509,13 @@ def test_sae_transcoder_features_and_graph_on_mixed_grids(tower, iwb, tmp_path):
     assert t.data["n_heldout_images"] >= 2 and t.data["rel_err_replace"] > 0 and t.data["rel_err_zero_mlp"] > 0
     assert all(math.isfinite(t.data[k]) for k in ("rel_err_replace", "rel_err_zero_mlp", "heldout_explained_variance"))
     check_show(iwb.run("transcoder_features", transcoder=t.artifacts[0], dataset=name, n=3, examples=3).table)
+
+
+def test_patch_activations_draws_vision_blocks_in_picture_order(tower, iwb):
+    """Every family: the tool's values are the block's patches row by row, the same as the neuron view reads them."""
+    from intr_wrkbnch.core import visacts
+    r = iwb.run("patch_activations", prompt="<image>\nHi", chat=False, site="vis_mlp_neurons", layer=0, unit=3)
+    want = visacts.unit_run([(0, "vis_mlp_neurons")], {(0, "vis_mlp_neurons")})
+    v = want["A"][(0, "vis_mlp_neurons")][:, 3].float()
+    assert tuple(r.data["grid"]) == tuple(want["grid"]) and len(r.data["values"]) == len(v)
+    assert torch.allclose(torch.tensor(r.data["values"]), v, atol=2e-3)
