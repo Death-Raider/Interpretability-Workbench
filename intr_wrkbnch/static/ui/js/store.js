@@ -1,4 +1,4 @@
-// Single source of truth for the v2 UI + a tiny event bus (UI_SPEC.md "Data contract").
+// Single source of truth for the 3D UI + a tiny event bus (UI_SPEC.md "Data contract").
 // Views never keep their own copy of server state: they read store.state and re-render on events.
 import {api, runTool} from './api.js';
 import {toast} from './ui.js';

@@ -526,7 +526,7 @@ def serve(port: int | None = None, host: str | None = None, block: bool = False)
     If a server already runs at WB_URL, your calls already go there and show in its page: nothing to start."""
     b = backend()
     if b.kind == "remote":
-        print(f"[iwb] already using the server at {b.url}: open {b.url}/ui")
+        print(f"[iwb] already using the server at {b.url}: open {b.url}")
         return b.url
     if b.server is None:
         import uvicorn
@@ -547,7 +547,7 @@ def serve(port: int | None = None, host: str | None = None, block: bool = False)
         if not srv.started:
             raise WorkbenchError(f"the web server could not start on port {port} (in use?); try iwb.serve(port=...)")
         b.server, b.server_thread, b.server_url = srv, th, f"http://127.0.0.1:{port}"
-        print(f"[iwb] web app: {b.server_url}/ui  (this process's model and Stack)")
+        print(f"[iwb] web app: {b.server_url}  (this process's model and Stack)")
     if block:
         try:
             b.server_thread.join()
@@ -559,7 +559,7 @@ def serve(port: int | None = None, host: str | None = None, block: bool = False)
 def start_server(port: int | None = None, host: str | None = None, open_browser: bool = True, block: bool = False) -> str:
     """Start the web app on this process's model and Stack (see serve), open it in the browser, return its URL.
     With a server already running, just opens that one."""
-    url = serve(port, host) + "/ui"
+    url = serve(port, host) + "/"
     if open_browser:
         import webbrowser
         webbrowser.open(url)

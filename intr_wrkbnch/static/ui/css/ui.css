@@ -1,4 +1,4 @@
-/* The redesign layer: loaded after every other sheet so the v2 rules stay readable underneath. */
+/* The style layer: loaded after the other sheets (except mobile.css), so their rules stay readable underneath. */
 body { background: radial-gradient(1200px 700px at 70% -10%, #15150f 0%, var(--bg) 60%); -webkit-font-smoothing: antialiased; letter-spacing: .1px; }
 
 /* top bar: a hairline, a wordmark, pill buttons */

@@ -4,7 +4,7 @@ A local, browser-based workbench for looking inside a transformer language model
 
 It runs on your machine (FastAPI backend + three.js/Plotly front end, no CDN, no account). The default model is `Qwen/Qwen3-0.6B`, which loads on CPU or GPU, so it works straight after install. Other Hugging Face causal LMs can be loaded with `WB_MODEL` (SmolLM3-3B has been used with it).
 
-There are three front ends on the same backend and the same API: **`/ui`** (the newest: the 3D view described below), `/` (the previous one) and `/classic` (a plain form-based one). The 3D screenshots in this README are from `/ui`; the tables and plots in the inspector are the same in all of them.
+There are two front ends on the same backend and the same API: **`/`** (the 3D view described below; `/ui` opens the same page) and **`/classic`** (a plain form-based one). The 3D screenshots in this README are from the 3D view; the tables and plots are the same in both.
 
 ![Transcoders, a cross-layer transcoder and a feature graph drawn on the model](docs/img/ui-hero.jpg)
 
@@ -98,7 +98,7 @@ python app.py
 
 Or install it as a package: `pip install interpretability-workbench` (or `pip install -e .` in the clone), then start the server with `interpretability-workbench` or from Python (see [Python API](#python-api)).
 
-Open <http://localhost:8770/ui> (the previous interface is at `/` and `/v2`, the form-based one at `/classic`). The first start downloads the default model from the Hugging Face Hub, so it needs internet once.
+Open <http://localhost:8770> (the form-based interface is at `/classic`). The first start downloads the default model from the Hugging Face Hub, so it needs internet once.
 
 ## Quick start
 
@@ -191,7 +191,7 @@ Everything the app creates (run history database, saved artifacts such as SAEs/L
 - `interpretability_workbench/` – the package you import (`import interpretability_workbench as iwb`); `intr_wrkbnch/` – its internals, with the Python API in `intr_wrkbnch/api.py`
 - `intr_wrkbnch/core/` – model session, hooks (the Stack), generation, datasets, database
 - `intr_wrkbnch/tools/` – the tools, one module per family
-- `intr_wrkbnch/static/ui/` – the newest front end (3D scene, inspector, weight viewer); `intr_wrkbnch/static/v2/` – the previous one; both use the same API
+- `intr_wrkbnch/static/ui/` – the 3D front end (scene, inspector, weight viewer); `intr_wrkbnch/static/index.html` – the form-based one; both use the same API
 - `tests/` – static checks and regression tests
 - `examples/` – small made-up files for the judge lesson, and `pipeline.py` (the Python API)
 - `docs/` – screenshots and the verification report

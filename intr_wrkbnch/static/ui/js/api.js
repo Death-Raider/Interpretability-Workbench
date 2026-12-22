@@ -1,4 +1,4 @@
-// HTTP helpers for the v2 UI. Everything the UI shows comes through here from the real server.
+// HTTP helpers for the 3D UI. Everything the UI shows comes through here from the real server.
 
 export async function api(url, opts = {}) {
   const r = await fetch(url, opts);

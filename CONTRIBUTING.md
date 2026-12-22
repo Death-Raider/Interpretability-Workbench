@@ -23,7 +23,7 @@ pip install pytest
 python app.py
 ```
 
-Open <http://localhost:8770/ui>. The first start downloads `Qwen/Qwen3-0.6B`. Useful variables: `WB_MODEL` (model to load), `WB_DEVICE` (`cpu` or `cuda`), `WB_PORT` (default 8770), `WB_AUTOLOAD=0` (start without a model), `WB_DATA` (where runs and artifacts go). The full table is in the README. The front end is plain files in `intr_wrkbnch/static/`, so a browser refresh picks up changes there; Python changes need a server restart.
+Open <http://localhost:8770>. The first start downloads `Qwen/Qwen3-0.6B`. Useful variables: `WB_MODEL` (model to load), `WB_DEVICE` (`cpu` or `cuda`), `WB_PORT` (default 8770), `WB_AUTOLOAD=0` (start without a model), `WB_DATA` (where runs and artifacts go). The full table is in the README. The front end is plain files in `intr_wrkbnch/static/`, so a browser refresh picks up changes there; Python changes need a server restart.
 
 ## Run the tests
 

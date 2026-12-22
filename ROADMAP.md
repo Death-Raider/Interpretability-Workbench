@@ -1,6 +1,6 @@
 # Roadmap
 
-Version 0.1.0 (PyPI) handles text causal language models (decoder-only, Hugging Face). The `vision` branch adds vision-language models. This file is the plan from here.
+Version 0.1.0 (PyPI) handles text causal language models (decoder-only, Hugging Face). The next release adds vision-language models, already in `main`. This file is the plan from here.
 
 | Line | Focus | Status |
 |------|-------|--------|
@@ -15,7 +15,7 @@ In this order:
 1. Longer vision SAE / transcoder runs on Qwen-VL and Gemma 4: training works on the real models (small test runs, 2026-12-22), but nothing has been trained long enough to study.
 2. The 7B LLaVA check on a rented GPU ([docs/RUNPOD_VLM_CHECK.md](docs/RUNPOD_VLM_CHECK.md)).
 3. Dead features in vision SAEs.
-4. Parity of `/v2` and `/classic` with `/ui`.
+4. Parity of `/classic` with the 3D interface.
 5. Diffusion (3.x).
 
 ## 1.x: text models

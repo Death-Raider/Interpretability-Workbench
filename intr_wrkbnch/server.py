@@ -1,7 +1,7 @@
 """Interp Workbench server: the FastAPI app and its routes.
 
 Start it with `python app.py`, `python -m intr_wrkbnch.server` or `interp-workbench` (after `pip install -e .`), then open
-http://127.0.0.1:8770/ui. From Python, `iwb.serve()` starts it on a background thread of your own process (see intr_wrkbnch/api.py)."""
+http://127.0.0.1:8770. From Python, `iwb.serve()` starts it on a background thread of your own process (see intr_wrkbnch/api.py)."""
 from __future__ import annotations
 
 import os
@@ -17,7 +17,7 @@ os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 
 import uvicorn
 from fastapi import Body, FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import tools as _tools  # noqa: F401  (registers tools)
@@ -74,19 +74,16 @@ async def _err(request, exc):
 
 
 @app.get("/")
+@app.get("/ui")
 def index():
-    return FileResponse(STATIC / "v2" / "index.html")
+    """The 3D interface (static/ui). /ui is the same page."""
+    return FileResponse(STATIC / "ui" / "index.html")
 
 
 @app.get("/v2")
 def index_v2():
-    return FileResponse(STATIC / "v2" / "index.html")
-
-
-@app.get("/ui")
-def index_ui():
-    """The redesigned interface (static/ui): a copy of v2 that is restyled, so the two can be compared side by side."""
-    return FileResponse(STATIC / "ui" / "index.html")
+    """The old interface is gone: send its bookmarks to /."""
+    return RedirectResponse("/", status_code=307)
 
 
 @app.get("/classic")
@@ -1228,7 +1225,7 @@ def artifact_download(aid: int):
 
 @app.get("/api/artifacts/{aid}/graph")
 def artifact_graph(aid: int):
-    """Read-only: a graph artifact's nodes + weighted edges (for drawing it on the model in the v2 scene)."""
+    """Read-only: a graph artifact's nodes + weighted edges (for drawing it on the model in the 3D scene)."""
     a = db.get_artifact(aid)
     if a["type"] != "graph":
         raise HTTPException(400, f"artifact {aid} is a {a['type']}, not a graph")
@@ -1237,7 +1234,7 @@ def artifact_graph(aid: int):
 
 @app.get("/api/artifacts/{aid}/trajectory")
 def artifact_trajectory(aid: int):
-    """Read-only: a saved trajectory set (lines drawn above the model in the v2 scene)."""
+    """Read-only: a saved trajectory set (lines drawn above the model in the 3D scene)."""
     a = db.get_artifact(aid)
     if a["type"] != "trajectory":
         raise HTTPException(400, f"artifact {aid} is a {a['type']}, not a trajectory set")

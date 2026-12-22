@@ -24,6 +24,12 @@ All notable changes to this project are written here. The format follows [Keep a
 ### Changed
 
 - New dependencies: `torchvision` (the image processors of Qwen-VL, InternVL and Gemma need it; install the build that matches your torch) and `pillow`.
+- `/` now opens the 3D interface. `/ui` still opens the same page.
+- `/classic` was brought up to date with vision models.
+
+### Removed
+
+- The old interface that was at `/` and `/v2`. `/v2` now redirects to `/`.
 
 ### Fixed
 

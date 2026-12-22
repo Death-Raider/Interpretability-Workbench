@@ -10,7 +10,7 @@ body:
     id: what
     attributes:
       label: What happened
-      description: What you did, what you expected, and what you got. Say which front end (`/ui`, `/`, `/classic`) or whether it was the Python API.
+      description: What you did, what you expected, and what you got. Say which front end (`/`, `/classic`) or whether it was the Python API.
     validations:
       required: true
   - type: textarea

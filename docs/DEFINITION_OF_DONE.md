@@ -13,7 +13,7 @@ for each kind of part; an empty cell is a fail. "Not possible" needs a reason wr
 so where the user would look for it, not just show nothing.
 
 How to use it: copy the headings into the task, mark each line pass / fail / n/a with a note, attach numbers for
-"correct" items and screenshots for "look" items. Web UI checks are in `/ui`; `/v2` and `/classic` are under "Later".
+"correct" items and screenshots for "look" items. Web UI checks are in `/` (the same page as `/ui`); `/classic` is under "Later".
 
 ---
 
@@ -51,7 +51,7 @@ Check on **three models**: a dense text model (Qwen3-0.6B), an MoE model (a save
 - [ ] R4 Python API: `import interpretability_workbench as iwb`, `iwb.run(...)`, `iwb.stack`, `iwb.set_image`,
       `iwb.start_server()` behave as before.
 
-- [ ] A1 **Boot**: `/ui` loads with no console errors; model name, status line, layer count correct; no 404s in the network log.
+- [ ] A1 **Boot**: `/` loads with no console errors; model name, status line, layer count correct; no 404s in the network log.
 - [ ] A2 **Model view**: all layers drawn, evenly spaced, labels readable, nothing overlapping, nothing floating below/behind the grid.
 - [ ] A3 **Layer view / Component view** and the layer slider ("all N layers") still select and frame the right layers.
 - [ ] A4 **Opening a layer** (click): staged open (abstract boxes → click a box → its parts), neighbours slide aside,
@@ -193,7 +193,7 @@ Web UI (skip with a reason for backend-only changes):
 
 ## Later (not required now)
 
-- `/v2` and `/classic` parity for every item above.
+- `/classic` parity for every item above.
 
 ## Status of the vision work against this list
 

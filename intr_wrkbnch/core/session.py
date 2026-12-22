@@ -40,7 +40,7 @@ _ARCH_PATHS = [
 
 SUPPORTED_HINT = ("Supported: text causal LMs (Llama, Qwen, Mistral, Gemma, SmolLM, GPT-2, Pythia, OPT and "
                   "similar) whose decoder layers are a list at a known path (see README), and LLaVA-style "
-                  "vision-language models (early support, see ROADMAP.md). Not supported: diffusion, audio models, "
+                  "vision-language models (InternVL, Qwen-VL, Gemma 4 too; see docs/VISION.md). Not supported: diffusion, audio models, "
                   "plain MLPs, encoder-only models and models that need trust_remote_code.")
 
 
