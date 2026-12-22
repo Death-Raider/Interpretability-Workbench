@@ -14,6 +14,6 @@ page shows each change as it happens. The implementation lives in the internal `
 from intr_wrkbnch.api import (Result, Stack, WorkbenchError, backend, connect, help, list_tools, load, preview_stack, read, set_image,
                               run, serve, session, stack, start_server, status, stop, stop_server, use_local, wait)
 
-__version__ = "0.1.0"
+__version__ = "1.0.0"
 __all__ = ["Result", "Stack", "WorkbenchError", "backend", "connect", "help", "list_tools", "load", "preview_stack", "read", "set_image",
            "run", "serve", "session", "stack", "start_server", "status", "stop", "stop_server", "use_local", "wait"]

@@ -1,12 +1,11 @@
 # Roadmap
 
-Version 0.1.0 (PyPI) handles text causal language models (decoder-only, Hugging Face). The next release adds vision-language models, already in `main`. This file is the plan from here.
+Version 1.0.0 (PyPI) releases text causal language models (decoder-only, Hugging Face) and vision-language models together. Diffusion comes later. This file is the plan from here.
 
 | Line | Focus | Status |
 |------|-------|--------|
-| 1.x | Stabilise and deepen the text-only experience | ongoing |
-| 2.x | Vision-language models: LLaVA-style, then InternVL, then Qwen-VL | **LLaVA, InternVL, Qwen-VL and Gemma 4 load and run; gaps below** |
-| 3.x | Diffusion models, after the spatial and step-by-step views from 2.x exist | later |
+| 1.x | Text and vision-language models (LLaVA, InternVL, Qwen-VL, Gemma 4) | **released in 1.0.0; gaps below** |
+| 2.x | Diffusion models | later |
 
 ## Next steps
 
@@ -16,7 +15,7 @@ In this order:
 2. The 7B LLaVA check on a rented GPU ([docs/RUNPOD_VLM_CHECK.md](docs/RUNPOD_VLM_CHECK.md)).
 3. Dead features in vision SAEs.
 4. Parity of `/classic` with the 3D interface.
-5. Diffusion (3.x).
+5. Diffusion (2.x).
 
 ## 1.x: text models
 
@@ -29,7 +28,7 @@ In this order:
 - [ ] Extend `docs/VERIFICATION.md` to more models, prompts and tools.
 - [ ] Packaging polish: error messages, install experience, issue templates.
 
-## 2.x: vision-language models
+## 1.x: vision-language models
 
 Goal: see and edit the vision encoder, the projector and the language model in one view.
 
@@ -77,11 +76,11 @@ Each step ships on its own and keeps every text-model feature working.
 Needs from the start: 2-D (patch grid) awareness in views and positions, high-resolution / many-token images, and Stack
 edits that can target image tokens.
 
-## 3.x: diffusion
+## 2.x: diffusion
 
 Harder than VLMs: UNet or DiT blocks, timestep conditioning, a denoising trajectory, spatial latents.
 Text diffusion (`diffusion_gemma`) reuses the token view plus a step axis, so it comes first. Image diffusion follows
-once the spatial views from 2.x are mature. Not in the same major version as VLM support.
+once the spatial views of 1.x are mature. Not in the same major version as VLM support.
 
 ## Risks
 

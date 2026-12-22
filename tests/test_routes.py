@@ -6,6 +6,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+import interpretability_workbench
 from intr_wrkbnch.server import STATIC, app
 
 client = TestClient(app)
@@ -69,3 +70,12 @@ def test_every_referenced_file_exists():
     names = {p.relative_to(STATIC).as_posix() for p in seen}
     # the walk really followed the imports
     assert {"ui/js/main.js", "ui/vendor/OrbitControls.js", "ui/vendor/three.core.js", "plotly.min.js"} <= names, names
+
+
+def test_release_metadata():
+    root = Path(__file__).resolve().parents[1]
+    version = re.search(r'^version = "([^"]+)"', (root / "pyproject.toml").read_text(encoding="utf-8"), re.M)[1]
+    assert version == interpretability_workbench.__version__
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    links = re.findall(r"!\[[^\]]*\]\(([^)\s]+)", readme) + re.findall(r'<img[^>]*\bsrc="([^"]+)"', readme)
+    assert links and all(x.startswith("https://") for x in links), links

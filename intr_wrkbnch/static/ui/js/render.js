@@ -97,14 +97,14 @@ function plotTools(div, idx, r) {
   const shut = () => {
     div.classList.remove('rx-full'); document.body.classList.remove('rx-fullbody'); document.removeEventListener('keydown', esc_, true);
     if (ph) { if (ph.isConnected) ph.replaceWith(div); else div.remove(); ph = null; }   // the card was redrawn meanwhile: its plot is gone, drop this one
-    div.style.height = div.dataset.h || ''; setTimeout(() => { if (!div.isConnected || !div.offsetParent) return; Plotly.Plots.resize(div); if (!div._fullLayout?.scene) Plotly.relayout(div, {'margin.b': null}); }, 50);
+    div.style.height = div.dataset.h || ''; setTimeout(() => { if (!div.isConnected || !div.getClientRects().length) return; Plotly.Plots.resize(div); if (!div._fullLayout?.scene) Plotly.relayout(div, {'margin.b': null}); }, 50);
   };
   const esc_ = e => { if (e.key === 'Escape' && div.classList.contains('rx-full')) { e.stopImmediatePropagation(); e.preventDefault(); shut(); } };   // capture phase: Esc leaves full view only, the window stays
   bar.querySelector('.px').onclick = () => {
     if (div.classList.contains('rx-full')) return shut();
     ph = document.createElement('div'); ph.style.height = div.dataset.h || '260px'; div.before(ph); document.body.append(div);
     div.classList.add('rx-full'); document.body.classList.add('rx-fullbody'); document.addEventListener('keydown', esc_, true);
-    div.style.height = ''; setTimeout(() => { if (!div.isConnected || !div.offsetParent) return; Plotly.Plots.resize(div); if (!div._fullLayout?.scene) Plotly.relayout(div, {'margin.b': 84}); }, 50);   // room for the x-axis title
+    div.style.height = ''; setTimeout(() => { if (!div.isConnected || !div.getClientRects().length) return; Plotly.Plots.resize(div); if (!div._fullLayout?.scene) Plotly.relayout(div, {'margin.b': 84}); }, 50);   // room for the x-axis title
   };
 }
 

@@ -1,8 +1,12 @@
 # Changelog
 
-All notable changes to this project are written here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (the workbench is a research tool, so saved formats and interfaces may still change between 0.x releases).
+All notable changes to this project are written here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (the workbench is a research tool, so breaking changes are marked **Breaking** below).
 
 ## [Unreleased]
+
+## [1.0.0] - 2026-12-22
+
+Vision-language models (LLaVA, InternVL, Qwen-VL and Gemma 4) now load, show and can be edited alongside text models. **Breaking:** `attn_out` / `mlp_out` on Gemma 2/3/4 and OLMo 2 changed meaning, so SAEs, transcoders and vectors trained at those sites must be trained again (see Fixed).
 
 ### Added
 
@@ -35,10 +39,11 @@ All notable changes to this project are written here. The format follows [Keep a
 
 - The **Trace** button in the web UI.
 - Cancel stops a job in the middle of a step, not only between steps, and progress bars count finished work (a one-step job no longer shows 100 % while it runs).
-- Gemma 2/3/4 and OLMo 2: `attn_out` and `mlp_out` (and `vis_attn_out` / `vis_mlp_out` in Gemma 4's vision blocks) are now what is really added to the stream, after the norm that follows attention and the MLP. **SAEs, transcoders and vectors trained at those sites on these models before this version should be trained again.** `circuit_graph` and the neuron view had related mistakes on Gemma, fixed too.
+- **Breaking:** Gemma 2/3/4 and OLMo 2: `attn_out` and `mlp_out` (and `vis_attn_out` / `vis_mlp_out` in Gemma 4's vision blocks) are now what is really added to the stream, after the norm that follows attention and the MLP. **SAEs, transcoders and vectors trained at those sites on these models before this version should be trained again.** `circuit_graph` and the neuron view had related mistakes on Gemma, fixed too.
 - OPT: MLP edits and MLP neurons work; OPT-350m logit lens. GPT-2: MLP neuron width. MoE layers say clearly that they have no single set of MLP neurons.
 - `chat` with LLaVA 1.5: its chat template ignored the prompt, so the model never saw the question.
 - 3D PCA gives the same picture every time.
+- Expanding a plot in the 3D interface fills the window again.
 - `tests/regress.py` compares numbers with a tolerance, ignores ids, says what differs, and shows its progress.
 
 ## [0.1.0] - 2026-12-16
@@ -53,5 +58,6 @@ First release, on PyPI as `interpretability-workbench`.
 - Verification against TransformerLens on Qwen3-0.6B: 48 of 48 comparisons within tolerance ([docs/VERIFICATION.md](docs/VERIFICATION.md)).
 - The in-app Learning tab with lessons, and guides for every tool.
 
-[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v0.1.0...v1.0.0
 [0.1.0]: https://github.com/Death-Raider/Interpretability-Workbench/releases/tag/v0.1.0
