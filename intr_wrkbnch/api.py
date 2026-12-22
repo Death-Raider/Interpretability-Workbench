@@ -245,7 +245,7 @@ class _Local:
             while job.status == "running":
                 time.sleep(0.1)
         except KeyboardInterrupt:
-            job.cancel = True
+            job.stop()
             raise
         res = dict(self.R.get_run(started["run_id"]).get("result") or {})
         res.update(run_id=started["run_id"], status=job.status)

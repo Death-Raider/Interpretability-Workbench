@@ -30,6 +30,7 @@ def _progress(ctx):
         if not j:
             return
         if j.cancel:
+            j.raised = True
             raise Cancelled()
         j.desc = f"{desc}: {done}/{total} rows"
         if total:

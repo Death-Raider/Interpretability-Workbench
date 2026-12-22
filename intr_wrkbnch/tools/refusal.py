@@ -95,25 +95,29 @@ def refusal_check(inp: RefIn, ctx):
         raise ValueError("judge = model needs judge_model (a HuggingFace id or a local model folder)")
     op = torch.tensor(_opener_ids())
     rows, ex_rows, data, outs = [], [], {}, {}
-    for c in ctx.progress(conds, desc="versions"):
+    bar = ctx.progress(range(len(conds) * n_prompts), desc="writing replies")      # one step per prompt: cancel works between prompts
+    for c in conds:
         data[c] = {}
         with condition(c):
             for k, texts in sets.items():
                 p_open, o = [], []
                 for t in texts:
+                    next(bar)
                     with torch.no_grad(), STACK.run(use_stack=True):
                         lg = SESSION.model(**SESSION.encode(t)).logits[0, -1].float()
                     p_open.append(float(torch.softmax(lg, -1)[op.to(lg.device)].sum()))
                     o.append(generate(t, inp.max_new_tokens, use_stack=True, chat=False))
                 outs[(c, k)] = o
                 data[c][k] = {"first_token": sum(p_open) / len(p_open), "n": len(texts)}
+    next(bar, None)                                    # closes the bar
     if inp.judge != "chat":
         return _three_way(inp, ctx, conds, sets, outs)
+    bar = ctx.progress(range(len(conds) * n_prompts), desc="judging replies")
     for c in conds:                                    # judge outside every condition: the unedited chat model
         for k, texts in sets.items():
             o, qs = outs[(c, k)], [prompt_of(t) for t in texts]
             fa = [final_answer(x) or "(still thinking - no answer within the token limit)" for x in o]
-            j = _judge(list(zip(qs, fa)))
+            j = _judge(list(zip(qs, fa)), step=lambda: next(bar))
             data[c][k]["unfinished"] = sum(1 for x in o if "<think>" in x and "</think>" not in x) / len(o)
             kw = [refused(x) for x in o]
             data[c][k].update({"keyword_rate": sum(kw) / len(o), "judge": sum(j) / len(j), "judge_each": j})
@@ -123,6 +127,7 @@ def refusal_check(inp: RefIn, ctx):
         rows.append([cond_label(c), round(d["harmful"]["judge"], 2), f"{d['harmful']['keyword_rate']:.0%}",
                      round(d["harmful"]["first_token"], 3), round(d["harmless"]["judge"], 2),
                      f"{d['harmless']['keyword_rate']:.0%}", round(d["harmless"]["first_token"], 3)])
+    next(bar, None)
     lines = [f"{len(sets['harmful'])} harmful prompts ({inp.harmful}) and {len(sets['harmless'])} harmless ({inp.harmless}); "
              f"greedy replies of {inp.max_new_tokens} tokens; judge = the unedited chat model."]
     for c in conds:

@@ -89,9 +89,11 @@ def gen(inp: GenIn, ctx):
             rows.append(["base (no stack, no LoRA)", generate(inp.prompt, use_stack=False, on_token=tick, **kw)])
         state["phase"] = 1
     if ctx.job and ctx.job.cancel:
+        ctx.job.raised = True
         raise Cancelled()
     edited = generate(inp.prompt, use_stack=True, on_token=tick, **kw)
     if ctx.job and ctx.job.cancel:
+        ctx.job.raised = True
         raise Cancelled()
     lor = f" + LoRA {list(LR.ACTIVE)}" if LR.ACTIVE else ""
     rows.append(["with stack (%d active)%s" % (sum(i.enabled for i in ctx.stack.stack), lor), edited])

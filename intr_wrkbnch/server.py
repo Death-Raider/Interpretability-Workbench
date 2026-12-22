@@ -1095,8 +1095,10 @@ def jobs_clear():
 
 
 @app.post("/api/jobs/{jid}/cancel")
-def cancel(jid: str):
-    JOBS[jid].cancel = True
+async def cancel(jid: str):        # async: runs on the event loop at once, never queued behind requests that wait for the model
+    if jid not in JOBS:
+        raise HTTPException(404, f"no job {jid}")
+    JOBS[jid].stop()
     return {"ok": True}
 
 

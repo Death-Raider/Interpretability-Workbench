@@ -71,14 +71,52 @@ class Job:
     log: list[str] = field(default_factory=list)
     run_id: int | None = None
     cancel: bool = False
+    hooks: list = field(default_factory=list)
+    raised: bool = False        # Cancelled was raised once: the clean-up code that runs after it is left alone
+
+    def stop(self):
+        """Cancel like Ctrl+C: the job ends at the next module call of ANY model (one layer, so well under a second as a rule), optimizer
+        step or progress step of its thread, whatever the tool is doing. It is an ordinary exception from inside a forward
+        pass, so every `finally` that restores weights, hooks or the Stack still runs. Nothing is hooked until a cancel is asked for."""
+        if self.cancel or self.status != "running":
+            return
+        from torch.nn.modules.module import register_module_forward_pre_hook
+        from torch.optim.optimizer import register_optimizer_step_pre_hook
+        self.desc, self.eta = "cancelling...", None
+        self.hooks = [register_module_forward_pre_hook(lambda _m, _a: check_cancel()),
+                      register_optimizer_step_pre_hook(lambda *_a: check_cancel())]
+        self.cancel = True
+        if self.status != "running":            # it ended in between
+            self.unhook()
+
+    def unhook(self):
+        while self.hooks:
+            self.hooks.pop().remove()
 
     def view(self) -> dict:
         return {k: getattr(self, k) for k in ("id", "tool", "status", "progress", "desc", "eta", "run_id")} | {
             "log": self.log[-50:]}
 
 
-class Cancelled(Exception):
-    pass
+class Cancelled(BaseException):
+    """Like KeyboardInterrupt not an Exception, so no `except Exception` on the way out can swallow it."""
+
+
+_HERE = threading.local()       # .job = the job this thread runs
+
+
+def check_cancel():
+    """Raise Cancelled (once) if the job of this thread was cancelled."""
+    job = getattr(_HERE, "job", None)
+    if job is not None and job.cancel and not job.raised:
+        job.raised = True
+        raise Cancelled()
+
+
+def _lock_model():
+    """Wait for the model; a job that is cancelled while it waits its turn stops waiting."""
+    while not SESSION.lock.acquire(timeout=.2):
+        check_cancel()
 
 
 class Ctx:
@@ -96,13 +134,16 @@ class Ctx:
         for i, item in enumerate(bar, 1):
             if self.job:
                 if self.job.cancel:
+                    self.job.raised = True
                     raise Cancelled()
                 self.job.desc = desc
                 if total:
-                    self.job.progress = i / total
+                    self.job.progress = (i - 1) / total      # finished items: this one is only starting
                     rate = bar.format_dict.get("rate")
-                    self.job.eta = (total - i) / rate if rate else None
+                    self.job.eta = (total - i + 1) / rate if rate and i > 1 else None
             yield item
+            if self.job and total:
+                self.job.progress = i / total
 
     def log(self, msg: str):
         tqdm.write(msg)
@@ -130,12 +171,16 @@ def _summary(res: dict) -> str:
 
 def _execute(spec: ToolSpec, inputs: BaseModel, ctx: Ctx, run_id: int) -> dict:
     t0 = time.time()
+    _HERE.job = ctx.job
     try:
         if spec.needs_model:
-            with SESSION.lock:
+            _lock_model()
+            try:
                 # the stack may have changed while this run waited for the lock: log the one it really uses
                 db.q("UPDATE runs SET stack=?, model=? WHERE id=?", (json.dumps(STACK.describe()), SESSION.source, run_id))
                 res = spec.fn(inputs, ctx) or {}
+            finally:
+                SESSION.lock.release()
         else:
             res = spec.fn(inputs, ctx) or {}
         res = _jsonable(res)
@@ -151,6 +196,7 @@ def _execute(spec: ToolSpec, inputs: BaseModel, ctx: Ctx, run_id: int) -> dict:
                 done()
             except Exception:
                 tqdm.write(traceback.format_exc())
+        _HERE.job = None
     path = db.DATA / "runs" / f"{run_id}.json"
     db.write_text_atomic(path, json.dumps(res))
     db.q("UPDATE runs SET status=?, summary=?, result_path=?, seconds=? WHERE id=?",
@@ -176,6 +222,9 @@ def run_tool(name: str, raw_inputs: dict) -> dict:
     def work():
         res = _execute(spec, inputs, Ctx(job), run_id)
         job.status = res["status"]
+        job.unhook()
+        if job.status == "cancelled":
+            job.desc = ""
         if res.get("error"):
             job.log.append(res["error"])
         job.progress = 1.0 if job.status == "done" else job.progress
