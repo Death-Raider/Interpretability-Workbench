@@ -21,6 +21,8 @@
   .insp-head { cursor: default; }
   .insp-btns button { min-width: 36px; min-height: 32px; }
   .insp-body { overscroll-behavior: contain; }
+  .insp.big .vk-cols { display: flex; }
+  .insp.big .vk-side { overflow: visible; }
 
   /* model name on the first row between the two drawer buttons, everything else below */
   #top::after { content: ''; flex-basis: 100%; order: 1; }

@@ -213,7 +213,7 @@ def test_gemma_vis_resid(gemma):
     from intr_wrkbnch.core import visacts
     S = gemma
     (hp, wp), lm = S._gemma4_grids()
-    server._VIS_RESID_CACHE.clear()
+    server._VIS_RESID_CACHE.clear(); server._VIS_RESID_ACTS.clear()
     r = server.model_vis_resid(patch="")
     assert r["grid"] == [hp, wp] and r["proj_grid"] == list(lm) and r["grid_note"] is None and r["d"] == 48
     assert len(r["blocks"]) == 2
@@ -279,6 +279,18 @@ def test_failed_load_leaves_a_clean_no_model_state(gemma, iwb, gemma_dir, monkey
 
 
 # ------------------------------------------------------------------ Qwen2.5-VL (merge-unit order + attention windows)
+def test_picking_another_patch_does_not_run_the_tower_again(gemma, monkeypatch):
+    from intr_wrkbnch import server
+    from intr_wrkbnch.core import visacts
+    server._VIS_RESID_CACHE.clear(); server._VIS_RESID_ACTS.clear()
+    calls, real = [], visacts.run_active
+    monkeypatch.setattr(visacts, "run_active", lambda *a, **k: calls.append(1) or real(*a, **k))
+    first, other = server.model_vis_resid(patch="0,0"), server.model_vis_resid(patch="1,2")
+    assert len(calls) == 1 and first["vectors"][1]["b64"] != other["vectors"][1]["b64"]
+    server.model_vis_resid(patch="0,0", use_stack=False)          # other conditions: a new run
+    assert len(calls) == 2
+
+
 def test_qwen_vis_resid_is_in_picture_order(qwen):
     from intr_wrkbnch import server
     from intr_wrkbnch.core import visacts
@@ -303,7 +315,7 @@ def test_qwen_vis_resid_is_in_picture_order(qwen):
     assert grid == (h, w)
     assert torch.allclose(A[(0, "vis_resid_pre")], want.reshape(h * w, -1), atol=1e-5)
     assert torch.allclose(A[(0, "proj_out")], merged, atol=1e-5)
-    server._VIS_RESID_CACHE.clear()
+    server._VIS_RESID_CACHE.clear(); server._VIS_RESID_ACTS.clear()
     r = server.model_vis_resid(patch="")
     assert r["grid"] == [h, w] and r["proj_grid"] == [h // 2, w // 2] == list(S.image_grid())
 

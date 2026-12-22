@@ -70,6 +70,7 @@ Hooks can read and edit the vision encoder and the projector, not just the decod
 | `vis_attn_out` | the block's attention output | encoder width |
 | `vis_mlp_out` | the block's MLP output | encoder width |
 | `vis_mlp_neurons` | MLP hidden units (input of the down projection) | MLP width |
+| `vis_attn_heads` | attention head outputs (input of the attention output projection) | heads x head width |
 | `proj_out` | the projector's output: what the language model is fed | decoder width |
 
 **Layer numbers.** For `vis_*` sites, `layer` counts **vision-encoder blocks** from 0, not decoder layers. Run `vision_layers` to see how many there are. `layers="all"` means every vision block. Negative numbers count from the end. For `proj_out` there is one projector, so `layer` is ignored (use `0`). Decoder sites (`resid_post`, `attn_out`, ...) keep their usual decoder numbering, so a Stack can mix both kinds.
@@ -86,6 +87,10 @@ Two things to know about the encoder: the projector may read an earlier hidden s
 With a vision-language model loaded, the scene draws the picture, the vision encoder's blocks, the projector and the language model's layers. Click the picture to zoom in on it. Click a vision block to open it into its parts, then click its attention or MLP to open that further. Stack edits light up the block they change, and results of the Vision tools are painted on the picture.
 
 Gemma 4's four per-layer-embedding modules in a language layer are shown as one "per-layer input" box. Click it to open it.
+
+**See through** (top bar) works on the vision blocks, their opened parts and the projector as it does on the language model: once for what each part produced for the current picture, twice for its weights. Norms have no neurons, so they stay plain in the first mode.
+
+**Weights | Output.** Click an MLP, an attention part or the projector and switch to **Output** to see its neurons, its head outputs or the projector's output for the current picture. Pick a unit and the card shows where in the picture it is active; click a patch there to see all units at that patch. Picked units can be scaled or switched off, for every patch or only that one. The first reading runs the vision encoder once (about 12 s for Gemma 4 E2B on a 4 GB GPU); after that it is instant until the picture or the Stack changes.
 
 ## The Vision residuals strip
 

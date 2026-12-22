@@ -490,7 +490,7 @@ class ModelSession:
         return cap * torch.tanh(out / cap) if cap else out
 
     # ---------- vision encoder + projector (vision-language models) ----------
-    VIS_SITES = ("vis_resid_pre", "vis_resid_post", "vis_attn_out", "vis_mlp_in", "vis_mlp_out", "vis_mlp_neurons")
+    VIS_SITES = ("vis_resid_pre", "vis_resid_post", "vis_attn_out", "vis_mlp_in", "vis_mlp_out", "vis_mlp_neurons", "vis_attn_heads")
     PROJ_SITES = ("proj_out",)
 
     @property
@@ -523,6 +523,16 @@ class ModelSession:
     def vision_cfg(self):
         return getattr(self.model.config, "vision_config", None)
 
+    def vision_heads(self) -> tuple[int | None, int | None]:
+        """(heads, width of one head) of a vision block's attention; None where it cannot be told."""
+        c = self.vision_cfg
+        nh = getattr(c, "num_attention_heads", None) or getattr(c, "num_heads", None)
+        try:
+            n = self.site_dim("vis_attn_heads")
+        except (ValueError, AttributeError):
+            n = None
+        return nh, (n // nh if nh and n and n % nh == 0 else None)
+
     def vision_info(self) -> dict | None:
         """Vision encoder summary for info() / the UI; None for text models."""
         if not self.is_vlm:
@@ -548,7 +558,8 @@ class ModelSession:
         vis_* -> the same sites on vision-encoder block `layer`; proj_out -> the projector (layer is ignored)."""
         if site in self.PROJ_SITES:
             return self.projector
-        if site in self.VIS_SITES:
+        obj_is_vision = site in self.VIS_SITES
+        if obj_is_vision:
             L = self.vision_layers[layer]
             site = site[4:]
         else:
@@ -566,10 +577,14 @@ class ModelSession:
             found = first(L, ("mlp", "feed_forward", "block_sparse_moe", "moe"))
         elif site == "attn_heads":     # input of the attention output projection: (.., n_heads*head_dim)
             att = first(L, ("self_attn", "attn", "attention"))
-            found = att is not None and first(att, ("o_proj", "c_proj", "dense", "out_proj"))
+            vis = obj_is_vision                                                        # vision: InternVL's projection_layer, Qwen-VL's attn.proj
+            found = att is not None and first(att, ("o_proj", "c_proj", "dense", "out_proj") + (("projection_layer", "proj") if vis else ()))
+            if vis and not found:
+                raise ValueError(f"this vision block ({type(L).__name__}) has no attention output projection (out_proj / projection_layer / proj / o_proj): "
+                                 "its attention head outputs cannot be read or edited")
         elif site == "mlp_neurons":    # input of the MLP down projection: (.., d_mlp)
             mlp = first(L, ("mlp", "feed_forward", "block_sparse_moe", "moe"))
-            found = mlp is not None and first(mlp, ("down_proj", "c_proj", "dense_4h_to_h", "fc2", "w2"))
+            found = mlp is not None and first(mlp, ("down_proj", "c_proj", "dense_4h_to_h", "fc2", "w2", "linear_fc2"))
         if not found:
             raise ValueError(f"Unknown site {site!r} for {type(L).__name__}")
         return found
@@ -588,8 +603,11 @@ class ModelSession:
         return hd or c.hidden_size // c.num_attention_heads
 
     def site_dim(self, site: str) -> int:
+        if site in ("vis_mlp_neurons", "vis_attn_heads"):
+            m = self.module_for(0, site)
+            return getattr(m, "in_features", None) or m.linear.in_features             # Gemma 4 wraps each linear layer
         if site in self.VIS_SITES:
-            return self.module_for(0, site).in_features if site == "vis_mlp_neurons" else \
+            return \
                 (getattr(self.vision_cfg, "embed_dim", None) or self.vision_cfg.hidden_size)   # Qwen2-VL: hidden_size = LM dim
         if site == "attn_heads":
             return self.n_heads * self.head_dim

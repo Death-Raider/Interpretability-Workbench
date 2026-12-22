@@ -294,6 +294,68 @@ def _block_stats(key, t2, fy, fx, thr):
     return out
 
 
+def _view2d(name: str, expert: int):
+    """(parameter, the tensor shown, its 2-D view): what the weight views draw for a parameter name."""
+    p = _param(name)
+    t = p.detach()
+    if t.dim() == 3:                                # fused expert weights (E, out, in): one expert's matrix
+        e = max(0, min(expert if expert >= 0 else 0, t.shape[0] - 1))
+        t = t[e]
+    if t.dim() == 2:
+        return p, t, t
+    n = t.numel()                                   # a vector (norm weight, bias) is shown as the squarest A x B grid
+    A = max(d for d in range(1, int(_math.isqrt(n)) + 1) if n % d == 0)
+    return p, t, t.reshape(A, n // A)
+
+
+_TOP_CACHE: dict = {}
+
+
+@app.get("/api/model/tensor_top")
+@_locked
+def model_tensor_top(name: str, expert: int = -1, k: int = 8):
+    """Where to look in one weight matrix (the same 2-D view as tensor_img): the k largest |w| as [row, col, value], the k rows and columns with the
+    largest L2 norm, the median row / column norm and the mean |w|. Computed on the tensor's device in row chunks. Read-only."""
+    import torch
+    p, _, t2 = _view2d(name, expert)
+    k = max(1, min(k, 64))
+    key = (name, expert if p.dim() == 3 else -1, id(p), getattr(p, "_version", 0), k)       # _version moves when the weights are changed in place
+    if key in _TOP_CACHE:
+        return _TOP_CACHE[key]
+    R, C = t2.shape
+    step = max(1, int(4e6) // C)
+    best = where = None
+    rows, col_sq, total = [], None, 0.0
+    for a in range(0, R, step):
+        x = t2[a:a + step].float()
+        ax = x.abs()
+        v, i = ax.reshape(-1).topk(min(k, ax.numel()))
+        i = i + a * C
+        best, where = (v, i) if best is None else (torch.cat([best, v]), torch.cat([where, i]))
+        if best.numel() > k:
+            best, j = best.topk(k)
+            where = where[j]
+        sq = x * x
+        rows.append(sq.sum(1).sqrt())
+        part = sq.sum(0, dtype=torch.float32 if x.device.type == "mps" else torch.float64)   # hundreds of thousands of rows add up here
+        col_sq = part if col_sq is None else col_sq + part
+        total += float(ax.sum())
+    rows, cols = torch.cat(rows), col_sq.sqrt()
+
+    def strongest(x):
+        v, i = x.topk(min(k, x.numel()))
+        return [[int(j), float(n)] for j, n in zip(i.tolist(), v.tolist())]
+
+    out = {"name": name, "view": [int(R), int(C)],
+           "weights": [[j // C, j % C, float(t2[j // C, j % C])] for j in where.tolist()],
+           "rows": strongest(rows), "cols": strongest(cols),
+           "row_median": float(rows.median()), "col_median": float(cols.median()), "mean_abs": total / (R * C)}
+    if len(_TOP_CACHE) > 128:
+        _TOP_CACHE.clear()
+    _TOP_CACHE[key] = out
+    return out
+
+
 @app.get("/api/model/tensor_img")
 @_locked
 def model_tensor_img(name: str, r0: int = 0, c0: int = 0, rows: int = 0, cols: int = 0, maxpx: int = 512, expert: int = -1, mode: str = "max", thr: float = 0.0):
@@ -307,17 +369,7 @@ def model_tensor_img(name: str, r0: int = 0, c0: int = 0, rows: int = 0, cols: i
     import base64
     import numpy as np
     import torch
-    p = _param(name)
-    t = p.detach()
-    if t.dim() == 3:                                # fused expert weights (E, out, in): one expert's matrix
-        e = max(0, min(expert if expert >= 0 else 0, t.shape[0] - 1))
-        t = t[e]
-    if t.dim() == 2:
-        t2 = t
-    else:                                           # a vector (norm weight, bias) is shown as the squarest A x B grid
-        n = t.numel()
-        A = max(d for d in range(1, int(_math.isqrt(n)) + 1) if n % d == 0)
-        t2 = t.reshape(A, n // A)
+    p, t, t2 = _view2d(name, expert)
     R, C = t2.shape
     r0, c0 = max(0, min(r0, R - 1)), max(0, min(c0, C - 1))
     rows = R - r0 if rows <= 0 else min(rows, R - r0)
@@ -362,6 +414,15 @@ def model_tensor_img(name: str, r0: int = 0, c0: int = 0, rows: int = 0, cols: i
 _ACT_CACHE: dict = {}
 
 
+def _pool_abs(v, k: int = 2048):
+    """A vector as at most k values: each block of neighbours keeps its largest-|value| entry. -> numpy."""
+    import torch
+    v = v.float()
+    f = max(1, -(-v.numel() // k))
+    v = torch.cat([v, torch.zeros((-v.numel()) % f)]).reshape(-1, f)
+    return v.gather(-1, v.abs().argmax(-1, keepdim=True)).squeeze(-1).numpy()
+
+
 @app.get("/api/model/act_img")
 @_locked
 def model_act_img(prompt: str = "The capital of France is", use_stack: bool = True):
@@ -385,12 +446,7 @@ def model_act_img(prompt: str = "The capital of France is", use_stack: bool = Tr
     caps = [(l, site) for l in range(n) for site in ("attn_heads", msite[l])]
     _, cap, toks = forward(prompt, use_stack=use_stack, capture=caps)
 
-    def pool(v, k=2048):
-        v = v[-1].float()
-        f = max(1, -(-v.numel() // k))
-        pad = (-v.numel()) % f
-        v = torch.cat([v, torch.zeros(pad)]).reshape(-1, f)
-        return v.gather(-1, v.abs().argmax(-1, keepdim=True)).squeeze(-1).numpy()
+    pool = lambda v: _pool_abs(v[-1])
     out = {"prompt": prompt, "tokens": toks, "layers": []}
     for l in range(n):
         row = {}
@@ -433,6 +489,60 @@ def model_site_out(layer: int, site: str = "mlp_neurons", prompt: str = "The cap
     out = {"layer": layer, "site": site, "tokens": toks, "T": int(v.shape[0]), "n": int(v.shape[1]), "first_token": keep,
            "absmax": float(np.abs(v).max()) or 1.0, "b64": base64.b64encode(v.astype(np.float16).tobytes()).decode()}
     _SITE_CACHE.clear(); _SITE_CACHE[key] = out
+    return out
+
+
+_UNIT_CACHE: dict = {}
+
+
+@app.get("/api/model/unit_tokens")
+@_locked
+def model_unit_tokens(layer: int, unit: int, site: str = "mlp_neurons", k: int = 8):
+    """The tokens one MLP neuron writes toward / against: its column of the MLP down projection (times the weight of the norm applied to the MLP
+    output before it is added, where the model has one), read through the unembedding the way direction_tokens does it. Stored weights only."""
+    import torch
+    from intr_wrkbnch.core.structure import moe_router
+    from intr_wrkbnch.tools.inspect_tools import _tok
+    if site != "mlp_neurons":
+        raise HTTPException(400, f"site must be mlp_neurons (got {site})")
+    if not 0 <= layer < SESSION.n_layers:
+        raise HTTPException(400, f"layer {layer} out of range (0-{SESSION.n_layers - 1})")
+    try:
+        if moe_router(layer)[1]:
+            raise ValueError("mixture of experts")
+        down = SESSION.module_for(layer, "mlp_neurons")
+    except Exception:
+        raise HTTPException(400, f"layer {layer} has no single MLP down projection (mixture of experts?): its neurons cannot be read one by one")
+    k = max(1, min(k, 64))
+    key = (layer, unit, k, _model_state())
+    if key in _UNIT_CACHE:
+        return _UNIT_CACHE[key]
+    weight = down.weight.detach()
+    if type(down).__name__ == "Conv1D":                 # GPT-2 stores (in, out)
+        weight = weight.t()
+    if not 0 <= unit < weight.shape[1]:
+        raise HTTPException(400, f"neuron {unit} out of range (0-{weight.shape[1] - 1})")
+    v = weight[:, unit].float()
+    length = float(v.norm())
+    note = "from the stored weights (Stack edits and the final norm are not applied)"
+    block = SESSION.layers[layer]
+    # only a norm AFTER the MLP (Gemma, OLMo 2, GLM-4); Llama / Qwen's post_attention_layernorm comes before it
+    post = next((n for n in ("post_feedforward_layernorm", "post_mlp_layernorm") if getattr(getattr(block, n, None), "weight", None) is not None), None)
+    if post:
+        v = v * getattr(block, post).weight.detach().float().to(v.device)
+        note += f"; includes the {post} scale"
+    W = SESSION.unembed.weight
+    with torch.no_grad():
+        scores = (W @ v.to(W.device, W.dtype)).float().cpu()
+    n = min(k, scores.numel())
+    hi, hi_i = scores.topk(n)
+    lo, lo_i = (-scores).topk(n)
+    out = {"layer": layer, "unit": unit, "norm": length,
+           "top": [{"t": _tok(i), "v": float(s)} for s, i in zip(hi.tolist(), hi_i.tolist())],
+           "bottom": [{"t": _tok(i), "v": float(-s)} for s, i in zip(lo.tolist(), lo_i.tolist())], "note": note}
+    if len(_UNIT_CACHE) > 512:
+        _UNIT_CACHE.clear()
+    _UNIT_CACHE[key] = out
     return out
 
 
@@ -493,6 +603,173 @@ def model_resid_seq(prompt: str = "The capital of France is", cont: str = "", ch
     return out
 
 
+def _vis_grid(pg, T: int):
+    """(patch grid, note) of the active image: the tower's own (rows, cols), else the square one, else a 1xT strip."""
+    from intr_wrkbnch.core import visacts
+    grid = pg or visacts.grid_of(T)
+    return (grid, None) if grid else ((1, T), f"the vision tower has {T} patches and no square grid: shown as a 1x{T} strip")
+
+
+def _need_image():
+    if SESSION.model is None or not SESSION.is_vlm:
+        raise HTTPException(400, "the loaded model is not a vision-language model: it has no vision encoder")
+    if SESSION.image is None:
+        raise HTTPException(400, "no image is set: upload or set an image first")
+
+
+_VIS_UNIT_SITES = ("vis_mlp_neurons", "vis_attn_heads")
+_VIS_UNIT_CAP = 400 << 20       # most bytes of per-patch unit activations kept for all blocks together
+_VIS_UNITS: dict = {}           # the last vision run's units (visacts.unit_run), shared by vis_site_out, vis_unit_map and vis_act_img
+
+
+def _vis_units(use_stack: bool, key_needed=None) -> dict:
+    """The cached tower run for the active image. key_needed = (block, site) whose per-patch values are wanted, None = only the
+    per-unit strongest values. All blocks' per-patch values are kept when they fit in _VIS_UNIT_CAP, else only the asked block's."""
+    from intr_wrkbnch.core import visacts
+    key = (getattr(SESSION, "image_version", 0), use_stack, _model_state())
+    if _VIS_UNITS.get("key") == key and (key_needed is None or key_needed in _VIS_UNITS["A"]):
+        return _VIS_UNITS
+    dims = {}
+    for s in _VIS_UNIT_SITES:
+        try:
+            dims[s] = SESSION.site_dim(s)
+        except (ValueError, AttributeError):
+            pass
+    n = len(SESSION.vision_layers)
+    sites = [(l, s) for l in range(n) for s in dims]
+    enc = SESSION._image_enc()
+    grids = visacts.patch_grids(enc[0]) if enc else None
+    ps, sz = visacts.patch_dims()
+    T = grids[0][0] * grids[0][1] if grids else (sz // ps) ** 2 if ps and sz else 4096
+    fits = n * T * sum(dims.values()) * 2 <= _VIS_UNIT_CAP
+    full = set(sites) if fits else {k for k in sites if key_needed and k[0] == key_needed[0]}
+    _VIS_UNITS.clear()
+    try:
+        got = visacts.unit_run(sites, full, use_stack=use_stack)
+    except ValueError as e:
+        raise HTTPException(400, f"the vision units are not available for this vision tower: {e}")
+    _VIS_UNITS.update(got, key=key)
+    return _VIS_UNITS
+
+
+def _unit_grid(U: dict, site: str, T: int):
+    """_vis_grid for a block site; the projector has its own (merged / pooled) grid of image tokens."""
+    if site != "proj_out":
+        return _vis_grid(U["grid"], T)
+    pg = SESSION.image_grid()
+    return _vis_grid(pg if pg and pg[0] * pg[1] == T else None, T)
+
+
+def _vis_unit_args(layer: int, site: str) -> None:
+    _need_image()
+    if site == "proj_out":
+        if layer != 0:
+            raise HTTPException(400, "the projector is not a block: use layer 0")
+        return
+    if site not in _VIS_UNIT_SITES:
+        raise HTTPException(400, f"site must be {' or '.join(_VIS_UNIT_SITES)} or proj_out (got {site})")
+    n = len(SESSION.vision_layers)
+    if not 0 <= layer < n:
+        raise HTTPException(400, f"vision block {layer} out of range (0-{n - 1})")
+    try:
+        SESSION.module_for(layer, site)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+def _b64(v, dtype) -> str:
+    import base64
+    import numpy as np
+    return base64.b64encode(np.ascontiguousarray(v, dtype=dtype).tobytes()).decode()
+
+
+@app.get("/api/model/vis_site_out")
+@_locked
+def model_vis_site_out(layer: int, site: str = "vis_mlp_neurons", patch: str = "max", use_stack: bool = True):
+    """The vision counterpart of site_out, for the ACTIVE image: one value per unit of one vision block (vis_mlp_neurons = input of the MLP
+    down projection, vis_attn_heads = input of the attention output projection, n_heads x head_dim), or with layer 0 per dim of the
+    projector's output (proj_out, whose "patches" are the image tokens the language model gets). patch = "max" (signed largest |value|
+    over the patches), "mean" (signed mean) or "r,c" (that patch; "position" is then its index for a Stack edit's positions)."""
+    import numpy as np
+    from intr_wrkbnch.core import visacts
+    _vis_unit_args(layer, site)
+    want = None
+    if patch.strip() not in ("max", "mean"):
+        try:
+            want = tuple(int(x) for x in patch.split(","))
+            assert len(want) == 2
+        except (ValueError, AssertionError):
+            raise HTTPException(400, f"patch must be 'max', 'mean' or 'row,col', got {patch!r}")
+    U = _vis_units(use_stack, (layer, site))
+    A = U["A"][(layer, site)].float()
+    grid, note = _unit_grid(U, site, len(A))
+    R, C = grid
+    if want:
+        r, c = want
+        if not (0 <= r < R and 0 <= c < C):
+            raise HTTPException(400, f"patch ({r},{c}) is outside the {R}x{C} patch grid")
+        v = A[r * C + c]
+    else:
+        v = A.mean(0) if patch.strip() == "mean" else visacts._strongest(A)
+    v = v.numpy()
+    nh, hd = SESSION.vision_heads()
+    return {"layer": layer, "site": site, "n": int(v.shape[0]), "b64": _b64(v, np.float16), "absmax": float(np.abs(v).max()) or 1.0,
+            "grid": [R, C], "grid_note": note, "patch": list(want) if want else patch.strip(),
+            **({"position": int(U["proj_pos" if site == "proj_out" else "pos"][want[0] * C + want[1]])} if want else {}),
+            "patch_px": visacts.patch_dims()[0], "image": SESSION.image_name, "image_version": getattr(SESSION, "image_version", 0),
+            "n_heads": nh, "head_dim": hd}
+
+
+@app.get("/api/model/vis_unit_map")
+@_locked
+def model_vis_unit_map(layer: int, unit: int, site: str = "vis_mlp_neurons", use_stack: bool = True):
+    """One unit's value at every patch of the active image (float32, rows x cols row-major), from the same cached run as vis_site_out.
+    max = the value with the largest |value| (sign kept), argmax its [row, col], p99 = 99th percentile of |value|, share = the
+    share of patches with |value| above half of |max|."""
+    import numpy as np
+    _vis_unit_args(layer, site)
+    n = SESSION.site_dim(site)
+    if not 0 <= unit < n:
+        raise HTTPException(400, f"unit {unit} out of range (0-{n - 1})")
+    U = _vis_units(use_stack, (layer, site))
+    v = U["A"][(layer, site)][:, unit].float().numpy()
+    grid, note = _unit_grid(U, site, len(v))
+    a = np.abs(v)
+    i = int(a.argmax())
+    return {"layer": layer, "site": site, "unit": unit, "grid": list(grid), "grid_note": note, "b64": _b64(v, np.float32),
+            "p99": float(np.percentile(a, 99)), "max": float(v[i]), "argmax": list(divmod(i, grid[1])),
+            "share": float((a > .5 * a[i]).mean()), "image_version": getattr(SESSION, "image_version", 0)}
+
+
+@app.get("/api/model/vis_act_img")
+@_locked
+def model_vis_act_img(use_stack: bool = True):
+    """act_img for the vision encoder, for the "see through" view: per block the attention head inputs and the MLP neurons, each the
+    signed largest over the image's patches, pooled to <= 2048 values (heads: pooled inside each head), plus the projector's output."""
+    import numpy as np
+    _need_image()
+    U = _vis_units(use_stack)
+    nh = SESSION.vision_heads()[0]
+
+    def pack(a, extra=None):
+        return {"n": int(a.shape[0]), "absmax": float(np.abs(a).max()) or 1.0, "b64": _b64(a, np.float16), **(extra or {})}
+    layers = []
+    for l in range(len(SESSION.vision_layers)):
+        row = {}
+        for site in _VIS_UNIT_SITES:
+            v = U["R"].get((l, site))
+            if v is None:
+                continue
+            if site == "vis_attn_heads" and nh and v.numel() % nh == 0:
+                a = np.concatenate([_pool_abs(h, max(1, 2048 // nh)) for h in v.reshape(nh, -1)])
+                row[site] = pack(a, {"n_heads": nh, "head_dim": len(a) // nh})
+            else:
+                row[site] = pack(_pool_abs(v))
+        layers.append(row)
+    return {"layers": layers, "proj": None if U["proj"] is None else pack(_pool_abs(U["proj"])), "image_version": getattr(SESSION, "image_version", 0)}
+
+
+_VIS_RESID_ACTS: dict = {}      # the last run's vision residuals of every patch (about 120 MB for Gemma 4 E2B)
 _VIS_RESID_CACHE: dict = {}
 
 
@@ -523,16 +800,17 @@ def model_vis_resid(patch: str = "", use_stack: bool = True):
         return _VIS_RESID_CACHE[key]
     n = len(SESSION.vision_layers)
     keys = [(0, "vis_resid_pre")] + [(l, "vis_resid_post") for l in range(n)] + [(0, "proj_out")]
-    try:
-        cap, pgrid_vis = visacts.run_active(keys, use_stack=use_stack)     # pgrid_vis: patchified towers' (rows, cols)
-    except ValueError as e:
-        raise HTTPException(400, f"vision residuals are not available for this vision tower: {e}")
-    A = {k: v.float().numpy() for k, v in cap.items()}                     # key -> (T, d), CLS / padding dropped
+    if _VIS_RESID_ACTS.get("key") != key[:3]:                              # one run holds every patch: picking another patch does not run the tower again
+        _VIS_RESID_ACTS.clear()
+        try:
+            cap, pg = visacts.run_active(keys, use_stack=use_stack)        # pg: patchified towers' (rows, cols)
+        except ValueError as e:
+            raise HTTPException(400, f"vision residuals are not available for this vision tower: {e}")
+        _VIS_RESID_ACTS.update(key=key[:3], pg=pg, A={k: v.float().numpy() for k, v in cap.items()})      # key -> (T, d), CLS / padding dropped
+    A, pgrid_vis = _VIS_RESID_ACTS["A"], _VIS_RESID_ACTS["pg"]
     emb, post, proj = A[(0, "vis_resid_pre")], [A[(l, "vis_resid_post")] for l in range(n)], A[(0, "proj_out")]
     T, Tp, d = post[-1].shape[0], proj.shape[0], int(post[-1].shape[1])
-    grid, note = pgrid_vis or visacts.grid_of(T), None
-    if grid is None:
-        grid, note = (1, T), f"the vision tower has {T} patches and no square grid: shown as a 1x{T} strip"
+    grid, note = _vis_grid(pgrid_vis, T)
     pg = SESSION.image_grid()
     pgrid = pg if pg and pg[0] * pg[1] == Tp else (visacts.grid_of(Tp) or (1, Tp))
     R, C = grid

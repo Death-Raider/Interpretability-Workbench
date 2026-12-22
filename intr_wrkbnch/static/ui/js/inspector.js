@@ -13,6 +13,7 @@ const MAX_WINDOWS = 3, WIDTH = 440, TENSOR_N = 16, TENSOR_BIG = 48;
 const CLASS_LABEL = {steer: 'steering', modified: 'values replaced', ablate: 'removal / suppression'};
 const wins = [];
 let root, focused = null, zTop = 1;
+let clickedIn = null;                                  // the window the current click happened in: a link there keeps it enlarged
 
 const st = () => store.state;
 const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html !== undefined) e.innerHTML = html; return e; };
@@ -35,6 +36,7 @@ function makeWin() {
   const w = {el: e, head: e.firstElementChild, body: e.lastElementChild, title: e.querySelector('.insp-title'), key: null, pinned: false, token: 0, run: null, spec: {}, tensorReload: []};
   e.addEventListener('pointerdown', () => focusWin(w), true);
   e.addEventListener('focusin', () => focusWin(w));
+  e.addEventListener('click', () => { clickedIn = w; setTimeout(() => { clickedIn = null; }); }, true);
   e.addEventListener('click', ev => {
     const a = ev.target.closest('[data-a]')?.dataset.a;
     if (a === 'close') closeWin(w);
@@ -114,6 +116,17 @@ function place(w) {
   w.el.style.maxHeight = `${Math.max(220, innerHeight - top - 12)}px`;
 }
 
+/** A weight / neuron picture needs height: a window placed low moves up, but not over the object it belongs to. */
+function makeRoom(w) {
+  if (w.el.classList.contains('big') || innerWidth <= 760 || !w.body.querySelector('.insp-tensor, .ov')) return;
+  const sc = document.getElementById('scene')?.getBoundingClientRect() ?? {top: 0, bottom: innerHeight}, l = w.el.offsetLeft, t = w.el.offsetTop, bottom = Math.min(sc.bottom, innerHeight) - 12;
+  const rect = store.anchorOf?.(w.key) ?? null, beside = !rect || l + WIDTH < rect.left || l > rect.right;
+  let top = Math.max(sc.top + 12, bottom - 720);
+  if (!beside && rect.bottom + 12 <= t) top = Math.max(top, rect.bottom + 12);
+  if (top >= t) return;
+  w.el.style.top = `${top}px`; w.el.style.maxHeight = `${bottom - top}px`;
+}
+
 /** Open (or reuse) the window for an object key. spec = {inputs, note} for tool forms. */
 function open(key, spec) {
   let w = wins.find(x => x.key === key);
@@ -121,9 +134,13 @@ function open(key, spec) {
   w = wins.find(x => !x.pinned);
   if (!w) { if (wins.length >= MAX_WINDOWS) closeWin(wins[0]); w = makeWin(); }
   w.key = key; w.spec = spec || {}; w.el.dataset.key = key;
-  w.el.classList.remove('min', 'big');
-  w.el.querySelectorAll('[data-a=min],[data-a=big]').forEach(b => b.setAttribute('aria-pressed', 'false'));
-  place(w); build(w); focusWin(w);
+  const keepBig = clickedIn === w && w.el.classList.contains('big');     // opened from inside this window (not from the scene or the library)
+  w.el.classList.remove('min');
+  w.el.classList.toggle('big', keepBig);
+  w.el.querySelector('[data-a=min]').setAttribute('aria-pressed', 'false');
+  w.el.querySelector('[data-a=big]').setAttribute('aria-pressed', keepBig);
+  w.el.querySelector('[data-a=big]').setAttribute('aria-label', keepBig ? 'Restore inspector size' : 'Expand inspector');
+  place(w); build(w); makeRoom(w); focusWin(w);
   return w;
 }
 
@@ -141,7 +158,7 @@ const section = (w, title, cls = '') => { const s = el('section', `insp-sec ${cl
 
 async function build(w) {
   const t = ++w.token, key = w.key, p = parseId(key) || {};
-  w.run = null; w.refresh = null; w.tensorReload = []; w.body.replaceChildren();
+  w.run = null; w.refresh = null; w.focusNeuron = null; w.tensorReload = []; w.body.replaceChildren();
   const live = () => w.token === t;
   try {
     if (['mod', 'resid', 'embed', 'unembed', 'final_norm'].includes(p.kind)) buildModel(w, p);
@@ -342,6 +359,25 @@ function routingSection(w, L, mi) {
 
 let viewPref = 'w';                                   // weights | output, kept when another component is opened
 
+/** The stored tensors of module m and, where outSite = [site, unit word, heading] is given, the "Weights | Output" switch with the output view of block L. */
+function weightsOrOutput(w, m, full, L, outSite) {
+  const vis = outSite?.[0].startsWith('vis_') || outSite?.[0] === 'proj_out';
+  const tog = outSite ? section(w, 'View', 'ov-toggle') : null;
+  const tensorSecs = Object.entries(m.params || {}).map(([k, shape]) => { const sec = section(w, `Tensor · ${k}`); sec.append(weightView(`${full}.${k}`, shape, w)); return sec; });
+  if (!outSite) return;
+  const osec = section(w, `Output · ${outSite[2]}`); let ov = null;
+  tog.innerHTML = '<div class="ov-seg" role="group" aria-label="What to show"><button type="button" data-v="w">Weights</button><button type="button" data-v="o">Output</button></div>'
+    + `<span class="faint ov-note"> weights = the stored numbers · output = what it produced for ${vis ? 'the current picture' : 'a prompt'}; pick units there and scale or switch them off</span>`;
+  const show = v => {
+    viewPref = v; tog.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
+    tensorSecs.forEach(x => { x.hidden = v === 'o'; }); osec.hidden = v === 'w';
+    if (v === 'o' && !ov) { ov = outputView(L, outSite[0], outSite[1], w); osec.append(ov); }
+  };
+  tog.querySelectorAll('button').forEach(b => { b.onclick = () => show(b.dataset.v); });
+  if (outSite[0].endsWith('mlp_neurons')) w.focusNeuron = n => { show('o'); ov.focusUnit(n); w.body.scrollTop += osec.getBoundingClientRect().top - w.body.getBoundingClientRect().top - 8; };
+  show(!tensorSecs.length ? 'o' : viewPref);
+}
+
 function buildModel(w, p) {
   const s = st().structure, L = p.layer;
   let m = null, title = '';
@@ -379,20 +415,7 @@ function buildModel(w, p) {
   // what this component produced for a prompt can replace its weights here: MLP parts -> the neurons (input of down_proj), attention parts -> head outputs
   const outSite = p.kind !== 'mod' || moeOwner ? null : (m.kind === 'mlp' || /(^|\.)mlp\.(gate|up|down)_proj$/.test(p.path)) ? ['mlp_neurons', 'neuron', 'MLP neurons (the values that go into down_proj)']
     : (m.kind === 'attn' || /(^|\.)o_proj$/.test(p.path)) ? ['attn_heads', 'head dim', 'attention head outputs (the values that go into o_proj)'] : null;
-  const tog = outSite ? section(w, 'View', 'ov-toggle') : null;
-  const tensorSecs = Object.entries(m.params || {}).map(([k, shape]) => { const sec = section(w, `Tensor · ${k}`); sec.append(weightView(`${full}.${k}`, shape, w)); return sec; });
-  if (outSite) {
-    const osec = section(w, `Output · ${outSite[2]}`); let built = false;
-    tog.innerHTML = '<div class="ov-seg" role="group" aria-label="What to show"><button type="button" data-v="w">Weights</button><button type="button" data-v="o">Output</button></div>'
-      + '<span class="faint ov-note"> weights = the stored numbers · output = what it produced for a prompt; pick units there and scale or switch them off</span>';
-    const show = v => {
-      viewPref = v; tog.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
-      tensorSecs.forEach(x => { x.hidden = v === 'o'; }); osec.hidden = v === 'w';
-      if (v === 'o' && !built) { built = true; osec.append(outputView(L, outSite[0], outSite[1], w)); }
-    };
-    tog.querySelectorAll('button').forEach(b => { b.onclick = () => show(b.dataset.v); });
-    show(!tensorSecs.length ? 'o' : viewPref);
-  }
+  weightsOrOutput(w, m, full, L, outSite);
   if (p.kind !== 'mod' || m.kind === 'group') return;
   if (moeOwner) {                                    // training buttons for the router / the picked expert / the whole MoE block
     const sub = p.path.slice(moeOwner.name.length + 1), e = st().expertHint;
@@ -407,7 +430,8 @@ function buildModel(w, p) {
     ? [{tool: 'weight_direction', inputs: {}}, {tool: 'weight_compare', inputs: {layers: String(L)}}] : []));
 }
 
-/** Vision-language models: a vision-encoder block (or one of its modules) or the projector, by real parameter name. Facts + stored weights, read-only. */
+/** Vision-language models: a vision-encoder block (or one of its modules) or the projector, by real parameter name. Facts + stored weights; a block's MLP
+ *  and attention parts can also show what they produced for the current picture (output view). */
 function buildVision(w, key) {
   const v = st().structure?.vision, [kind, a, ...rest] = key.split(':'), proj = kind === 'vproj';
   const path = proj ? [a, ...rest].filter(x => x !== undefined && x !== '').join(':') : rest.join(':'), vl = proj ? null : +a;
@@ -436,7 +460,11 @@ function buildVision(w, key) {
     }
     section(w, 'Children').append(ch);
   }
-  for (const [k, shape] of Object.entries(m.params || {})) { const sec = section(w, `Tensor · ${k}`); sec.append(weightView(`${full}.${k}`, shape, w)); }
+  // MLP parts (CLIP / SigLIP / InternVL fc1 fc2, Qwen-VL fc1 fc2 / gate up down / linear_fc1 linear_fc2, Gemma 4 gate up down) -> its neurons; the attention
+  // module and its output projection (out_proj, projection_layer, proj, o_proj) -> its head outputs
+  const outSite = proj ? ['proj_out', 'dim', 'what the projector hands to the language model (one residual vector per image token)'] : /^mlp(\.((gate|up|down)_proj|(linear_)?fc[12]))?$/.test(path) ? ['vis_mlp_neurons', 'neuron', 'MLP neurons (the values that go into the down projection)']
+    : /^(self_attn|attention|attn)(\.(o_proj|out_proj|projection_layer|proj))?$/.test(path) ? ['vis_attn_heads', 'head dim', 'attention head outputs (the values that go into the output projection)'] : null;
+  weightsOrOutput(w, m, full, proj ? 0 : vl, outSite);
   visionTrainActions(w, proj, vl, path);
 }
 

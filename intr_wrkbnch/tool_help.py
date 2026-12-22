@@ -34,7 +34,7 @@ HELP["vision_layers"] = r"""
 **What it does.** One pass over the image through the vision encoder, measuring after each block the mean size of the patches' residual stream and how much that block rewrote it (1 − cosine to the state before).
 
 **When to use it**
-- Getting the shape of the encoder before reading or editing its sites (`vis_resid_post`, `vis_attn_out`, `vis_mlp_out`, `vis_mlp_neurons` in `iwb.read` and the Stack).
+- Getting the shape of the encoder before reading or editing its sites (`vis_resid_post`, `vis_attn_out`, `vis_mlp_out`, `vis_mlp_neurons`, `vis_attn_heads` in `iwb.read` and the Stack).
 - Seeing which hidden state the projector reads (dotted line): blocks after it run but are never used, so edits there do nothing.
 
 **How to read the output.** Bars = residual size per block, line = rewrite per block, and the image the encoder saw.
@@ -102,7 +102,7 @@ HELP["set_image"] = r"""
 
 **How to read the output.** The image as the model sees it (resized and cropped by the processor) with its patch grid. Image tokens appear in token lists as `<img r,c>`: the row and column of the patch they came from. Loading another model clears the image.
 
-The vision encoder's blocks and the projector are sites too (`vis_resid_post`, `vis_attn_out`, `vis_mlp_out`, `vis_mlp_neurons`, `proj_out`) in `iwb.read` and the Stack; see `image_lens`, `image_attention`, `patch_activations`, `occlusion_scan`.
+The vision encoder's blocks and the projector are sites too (`vis_resid_post`, `vis_attn_out`, `vis_mlp_out`, `vis_mlp_neurons`, `vis_attn_heads`, `proj_out`) in `iwb.read` and the Stack; see `image_lens`, `image_attention`, `patch_activations`, `occlusion_scan`.
 """
 
 HELP["load_model"] = r"""
@@ -569,7 +569,7 @@ HELP["stack_load"] = r"""
 HELP["collect_activations"] = r"""
 **What it does.** Runs a corpus through the model and stores the activation of every token at one (layer, site) as an **acts** artifact. This is the raw material for training an SAE.
 
-**Vision sites.** With a vision-language model, `site` can also be `vis_resid_pre`, `vis_resid_post`, `vis_attn_out`, `vis_mlp_in`, `vis_mlp_out`, `vis_mlp_neurons` (then `layer` is the **vision block** index, validated against the vision encoder's depth) or `proj_out` (the projector's output; `layer` ignored), and `dataset` must be an **image dataset** (`dataset_images`). The "tokens" are the image **patches**: only the vision tower (plus the projector for `proj_out`) runs, once per picture, so no language model pass is needed and it is fast. `patches_per_image` keeps a random subset of patches per picture; `drop_outlier_patches` drops the massive-norm patches. A text dataset with a vision site, or an image dataset with a text site, is an error.
+**Vision sites.** With a vision-language model, `site` can also be `vis_resid_pre`, `vis_resid_post`, `vis_attn_out`, `vis_mlp_in`, `vis_mlp_out`, `vis_mlp_neurons`, `vis_attn_heads` (then `layer` is the **vision block** index, validated against the vision encoder's depth) or `proj_out` (the projector's output; `layer` ignored), and `dataset` must be an **image dataset** (`dataset_images`). The "tokens" are the image **patches**: only the vision tower (plus the projector for `proj_out`) runs, once per picture, so no language model pass is needed and it is fast. `patches_per_image` keeps a random subset of patches per picture; `drop_outlier_patches` drops the massive-norm patches. A text dataset with a vision site, or an image dataset with a text site, is an error.
 
 **When to use it**
 - Before `train_sae`, and before `sae_overview` / `feature_browser` (those need an acts artifact matching the SAE's layer and site).

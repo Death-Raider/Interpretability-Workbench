@@ -2,8 +2,8 @@
 
 The "tokens" of a vision site are image PATCHES. They are collected by running only the vision tower (or, for proj_out, the
 tower + projector) on each picture's pixel_values: no language model forward pass, so it is fast. Site names are the
-Stack's: vis_resid_pre | vis_attn_out | vis_mlp_in | vis_mlp_out | vis_resid_post | vis_mlp_neurons (layer = vision block
-index, 0..len(SESSION.vision_layers)-1) and proj_out (the projector's output, layer ignored).
+Stack's: vis_resid_pre | vis_attn_out | vis_mlp_in | vis_mlp_out | vis_resid_post | vis_mlp_neurons |
+vis_attn_heads (layer = vision block index, 0..len(SESSION.vision_layers)-1) and proj_out (the projector's output, layer ignored).
 
   collect()        pictures -> (N patches, S sources, d) float16 plus (picture index, patch index) of every row
   panel_figure()   top examples of a feature as a row of pictures with the activating patch outlined and the feature's
@@ -179,6 +179,63 @@ def run_active(keys: list[tuple[int, str]], use_stack: bool = False) -> tuple[di
            "grids": grids} if grids else encode([SESSION.image])
     cap = capture(enc, keys, use_stack=use_stack)
     return {k: v[0] for k, v in cap.items()}, (grids[0] if grids else None)
+
+
+def _strongest(x: torch.Tensor) -> torch.Tensor:
+    """(T, d) -> (d,): each column's entry with the largest |value|, sign kept."""
+    return x.gather(0, x.abs().argmax(0, keepdim=True))[0]
+
+
+@torch.no_grad()
+def unit_run(sites: list[tuple[int, str]], full: set, use_stack: bool = True) -> dict:
+    """The ACTIVE image through the vision tower + projector ONCE, reading unit sites (vis_mlp_neurons / vis_attn_heads) as they pass.
+    -> {"R": {key: (d,) float, the signed largest over the real patches, for every key of `sites`}, "A": {key: (patches, d) float16,
+    patches in picture order r*C+c, only for keys in `full`, and always (0, "proj_out") over its own merged grid}, "proj": (d,) float,
+    "proj_pos": as "pos", for the projector's output, "grid": (R, C) or None, "pos": (patches,) =
+    the place of patch r*C+c in the blocks' own sequence (what a Stack edit's `positions` counts)}."""
+    active = SESSION._image_enc()
+    extra = active[0] if active else {}
+    grids = patch_grids(extra)
+    enc = {"kw": {k: extra[k] for k in ("pixel_values", "image_position_ids", "image_grid_thw") if k in extra},
+           "grids": grids} if grids else encode([SESSION.image])
+    kw = {k: v.to(SESSION.device, SESSION.dtype) if v.is_floating_point() else v.to(SESSION.device) for k, v in enc["kw"].items()}
+    A, R, st = {}, {}, {"pos": None}
+    if grids and "image_position_ids" in enc["kw"]:          # Gemma 4: padded, the real patches are the ones with a position
+        st["pos"] = (enc["kw"]["image_position_ids"][0] != -1).all(-1).nonzero()[:, 0]
+    elif grids:                                              # Qwen-VL: merge-unit (and window) order
+        n = grids[0][0] * grids[0][1]
+        order = _qwen_raster({(0, "seq"): torch.arange(n, dtype=torch.float32)[:, None]}, enc["kw"]["image_grid_thw"][:1], grids[:1])
+        st["pos"] = order[(0, "seq")][0][:, 0].long()
+
+    def tap(key):
+        def fn(h):
+            x = h if h.dim() == 2 else h[0]                  # Qwen-VL's blocks are unbatched
+            if st["pos"] is None:                            # fixed-size tower: drop a leading CLS vector
+                cls = int(_patches(x[None]).shape[1] != len(x))
+                st["pos"] = torch.arange(cls, len(x))
+            x = x[st["pos"].to(x.device)].float().clamp(-65000, 65000)
+            if key in full:
+                A[key] = x.half().cpu()
+            R[key] = _strongest(x).cpu()
+        return fn
+
+    def proj(h):
+        x = h.float()
+        x = x.reshape(-1, x.shape[-1]).clamp(-65000, 65000)
+        if grids and "image_grid_thw" in enc["kw"]:          # Qwen2.5 shuffles the merged patches into windows: put them back
+            o = _qwen_raster({(0, "proj_out"): torch.arange(len(x), dtype=torch.float32)[:, None]}, enc["kw"]["image_grid_thw"][:1], grids[:1])
+            st["proj_pos"] = o[(0, "proj_out")][0][:, 0].long()
+        else:
+            st["proj_pos"] = torch.arange(len(x))
+        A[(0, "proj_out")] = x[st["proj_pos"].to(x.device)].half().cpu()
+        st["proj"] = _strongest(x).cpu()
+
+    with STACK.run(use_stack=use_stack, capture=[(*k, tap(k)) for k in sites] + [(0, "proj_out", proj)]):
+        if grids:
+            SESSION.model.get_image_features(**kw)
+        else:
+            SESSION.model.get_image_features(pixel_values=kw["pixel_values"])
+    return {"A": A, "R": R, "proj": st.get("proj"), "proj_pos": st.get("proj_pos"), "grid": grids[0] if grids else None, "pos": st["pos"]}
 
 
 def _qwen_raster(A: dict, thw, grids: list[tuple[int, int]]) -> dict:

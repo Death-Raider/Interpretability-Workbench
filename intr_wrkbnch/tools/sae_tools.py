@@ -34,7 +34,7 @@ from ..core.session import SESSION, parse_hf_ref
 
 Site = Literal["resid_post", "resid_pre", "attn_out", "mlp_out",
                # vision-language models: the same sites on the vision encoder's blocks (per image patch), and the projector's output
-               "vis_resid_post", "vis_resid_pre", "vis_attn_out", "vis_mlp_in", "vis_mlp_out", "vis_mlp_neurons", "proj_out"]
+               "vis_resid_post", "vis_resid_pre", "vis_attn_out", "vis_mlp_in", "vis_mlp_out", "vis_mlp_neurons", "vis_attn_heads", "proj_out"]
 SITES = ("resid_post", "resid_pre", "attn_out", "mlp_out")
 SAE_GROUP = "SAE"
 

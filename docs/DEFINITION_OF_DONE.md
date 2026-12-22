@@ -7,6 +7,11 @@ change, a Python-API call, a panel or a 3D element. Nothing counts as done until
 Rule zero: **adding something must not change how anything that already exists looks, behaves or computes.** A change
 that breaks an existing view, tool, number or API call is a bug in the change, not in the old code.
 
+Rule one: **every part of the model gets every view.** Text layers, MoE experts, vision-encoder blocks, the projector
+and anything added later (audio, diffusion) get the same views and controls. The parity table in section 3 is filled in
+for each kind of part; an empty cell is a fail. "Not possible" needs a reason written in the cell, and the UI must say
+so where the user would look for it, not just show nothing.
+
 How to use it: copy the headings into the task, mark each line pass / fail / n/a with a note, attach numbers for
 "correct" items and screenshots for "look" items. Web UI checks are in `/ui`; `/v2` and `/classic` are under "Later".
 
@@ -37,9 +42,10 @@ How to use it: copy the headings into the task, mark each line pass / fail / n/a
 ## 2. Regression: everything that already existed still works
 
 Check on **three models**: a dense text model (Qwen3-0.6B), an MoE model (a saved qwen3_moe), and the VLM
-(llava-interleave-qwen-0.5b). The change must not alter A1–A18 on any of them, nor the backend checks R1–R4.
+(llava-interleave-qwen-0.5b). The change must not alter A1–A20 on any of them, nor the backend checks R1–R4.
 
 - [ ] R1 `pytest` suite green (text tests + `tests/test_vlm.py`); the expected-failure list unchanged.
+- [ ] R1b Edits on one site apply in Stack order and a capture at that site sees them, on every site (`tests/test_hook_order.py`).
 - [ ] R2 `tests/verify/*` scripts still PASS (identical to HF) for the families they cover.
 - [ ] R3 Every existing tool still runs with its defaults on the three models (smoke run).
 - [ ] R4 Python API: `import interpretability_workbench as iwb`, `iwb.run(...)`, `iwb.stack`, `iwb.set_image`,
@@ -58,15 +64,27 @@ Check on **three models**: a dense text model (Qwen3-0.6B), an MoE model (a save
       on the path, e.g. vision → projector → LM); pause/stop work; the glow reflects the *current* run.
 - [ ] A7 **Residuals toggle**: LM tiles and the vision residual panel; expanding a layer with residuals on does not push
       blocks into other layers.
-- [ ] A8 **See-through toggle**: blocks / parts transparency modes still apply to every block, new ones included.
+- [ ] A8 **See-through toggle**: all three modes (blocks → neurons → weights) change **every** block and opened part: text
+      attention / MLP / norms, MoE experts, vision blocks (closed and opened), the projector. Step through the modes once
+      while looking at each kind of block; a block that stays plain in a mode is a fail (only exception: norms in neuron
+      mode, they have no neurons). The blocks nearest the camera are painted first. With no image set, neuron mode
+      says that the vision blocks need one.
 - [ ] A9 **Inspector**: clicking any part opens a panel with facts, children, and the weight view; panels can be
       pinned, minimised, maximised, closed, and several can be open without overlapping the scene controls. Esc closes
       only the topmost thing (popup → full-view plot → window).
 - [ ] A10 **Weights view** (wview.js) on every tensor kind (q/k/v/o, MLP up/gate/down, norms, biases, embeddings,
-      experts, vision fc1/fc2, projector): sensible contrast zoomed out *and* zoomed in, scale fixed while panning,
+      experts, vision fc1/fc2, projector): rows and columns named (neuron, residual dim, head × dim; never plain
+      "row / column" for a known part), strength strips, "where to look" list, fixed picture size while zooming, sensible contrast zoomed out *and* zoomed in, scale fixed while panning,
       threshold slider readout = true weight count, per-head split where heads exist, "whole matrix", click a weight
-      to select it, neuron filter, invert + "Confirm weight limit", edits go to the Stack. Works on cuda and cpu,
+      to select it, neuron box, "see this neuron's output", "Zero weights by size" both ways, edits go to the Stack. Works on cuda and cpu,
       bf16 and fp32, and on tensors > 16 M elements (embeddings).
+- [ ] A19 **Neuron view** ("Output", outview.js) on every MLP and attention part, text **and** vision: brightness fits the
+      typical values (one huge value does not turn the rest dark), colour key, whole grid visible in the small and the
+      enlarged window, one labelled row per head, strongest list, unit card (text: value per token + words it writes
+      toward / against; vision: map over the picture's patches), pick by click / drag / slider, edit goes to the Stack and
+      shows up on re-reading, "with the Stack" switch. An edited head's box lights up in the scene.
+- [ ] A20 **Weights | Output switch** is offered on the same kinds of parts everywhere, remembers the choice, and an enlarged
+      window stays enlarged when a link inside it opens another part.
 - [ ] A11 **Left panels**: Stack (items, toggle, remove, count), Model facts, Jobs (progress, cancel), collapsible.
 - [ ] A12 **Right library**: saved models, MoE training, transcoders, SAEs, CLTs, LoRAs, datasets, runs, filter box
       (matches names, descriptions and group); rows open their tools; connecting a coder draws its wires.
@@ -81,6 +99,22 @@ Check on **three models**: a dense text model (Qwen3-0.6B), an MoE model (a save
       leak when switching models or opening/closing layers 20×.
 
 ## 3. Integration: the new thing is wired in everywhere it belongs
+
+Parity table (fill in per kind of part; pass / fail / not possible + reason):
+
+| Must have | Text layer | MoE expert | Vision block | Projector |
+|---|---|---|---|---|
+| Opens in stages (A4) | | | | |
+| Weight view (A10) | pass (Gemma) | not re-checked 2026-12-22 | pass (Gemma) | not re-checked 2026-12-22 |
+| Neuron view (A19) | pass (Gemma) | **open**: experts have weights and router scores only | pass (Gemma) | pass: one value per residual dim of its output |
+| Attention heads view (A19) | pass | not possible: an expert has no heads | pass (Gemma, 12 heads) | not possible: no heads |
+| See through: neurons (A8) | pass (Gemma, Layer view) | not re-checked 2026-12-22 | pass, closed and opened; norms plain (no neurons) | pass |
+| See through: weights (A8) | pass (Gemma, Layer view) | not re-checked 2026-12-22 | pass, closed and opened, norms too | pass |
+| Residuals (A7) | | | | |
+| Trace glow (A6) | | | | |
+| Stack edit: weights, neurons, heads (B6) | | | | |
+| Lights up when edited (B5) | | | | |
+| SAE / transcoder training (B10) | | | | |
 
 Backend / API:
 - [ ] I1 Registered like its siblings (tool registry, site list, model-family table); appears in `iwb` and in the
@@ -104,7 +138,7 @@ Web UI (skip with a reason for backend-only changes):
 - [ ] B6 **Edits from the UI**: weight edits, neuron filters, "Confirm changes" create correct Stack items for it;
       the edit actually changes the model output (checked with a generate before/after).
 - [ ] B7 **Trace / animation**: it takes part in the forward-pass glow at the right moment in the order of computation.
-- [ ] B8 **Residuals / see-through / arcs**: it respects both toggles; if it has a stream, it is shown like the LM stream.
+- [ ] B8 **Residuals / see-through / arcs**: it respects both toggles, in every mode of each (A8); if it has a stream, it is shown like the LM stream.
 - [ ] B9 **Tool forms**: site dropdowns, layer pickers and autofill list it when (and only when) the loaded model has it;
       layer numbering is explained in the field help when it differs from LM layers.
 - [ ] B10 **Inspector actions**: every action offered for LM layers that makes sense for it is offered for it,
@@ -167,7 +201,8 @@ Code audit 2026-12-21 (browser checks pending). Batches: 1 scene.js + activity h
 |------|--------|---------|-------------|
 | A6/B7 Trace | fixed (glow through vision not yet caught on screen) | forward glow + /api/activity are LM-only; vision blocks and projector never glow | activity hooks on vision + projector, glow in scene.js (batch 1) |
 | A7/B8 Residuals | built (vision residuals: patch-norm map + patch vector per block via /api/model/vis_resid; not yet checked in the browser) | residual tiles/arcs were only for LM layers | vis_resid_post captures + tiles (batch 1) |
-| A8 See-through | fixed, browser check pending | applySee ignores vis: parts and projector | vis branch with real names (batch 1) |
+| A8 See-through | done 2026-12-22 for text, vision blocks and projector (checked in the browser on Gemma 4 E2B) | neuron mode skipped the vision blocks ("weights only"); the old wording of A8 did not catch it | neuron images for vision blocks from one encoder run |
+| A19 Neuron view | done 2026-12-22 for text, vision blocks and projector (Gemma 4 E2B); open for MoE experts | vision blocks had only the weight view | Output view with a patch map; new site vis_attn_heads |
 | A10 Weights | fixed; per-head split on vision k_proj checked in browser | no per-head split on vision q/k/v/o; pending edits not drawn on LLaVA LM weights (name mismatch); full-tensor .float() copy before subsampling | wview.js + server _qs (batches 3, 5) |
 | A12/B12 Library | fixed, browser check pending | vision-site coders drawn on the LM layer with the same index | vision anchor in sourcesOf/sitePoint (batch 1) |
 | A14/B9/D1 Tool forms | fixed; Vision tools hidden on Qwen3-0.6B (checked) | Vision tools and vis_* site options shown for text models; no vision layer-numbering help | model-gated options + vlm_only flag (batch 4) |

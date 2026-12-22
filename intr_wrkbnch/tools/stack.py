@@ -18,7 +18,7 @@ from ..core.vectors import parse_numbers, resolve_direction
 
 Site = Literal["resid_post", "resid_pre", "attn_out", "mlp_out", "attn_heads", "mlp_neurons",
                # vision-language models: the same sites on vision-encoder blocks, and the projector's output
-               "vis_resid_post", "vis_resid_pre", "vis_attn_out", "vis_mlp_in", "vis_mlp_out", "vis_mlp_neurons", "proj_out"]
+               "vis_resid_post", "vis_resid_pre", "vis_attn_out", "vis_mlp_in", "vis_mlp_out", "vis_mlp_neurons", "vis_attn_heads", "proj_out"]
 
 
 def _weight_shape(mod_path: str) -> tuple[int, int]:

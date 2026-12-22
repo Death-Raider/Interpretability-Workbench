@@ -176,10 +176,10 @@ def _vision() -> dict | None:
         emb = getattr(vt, "embeddings", None)
         modules = _tree(vl[0], _vision_order(vl[0]))
         return {"n_layers": len(vl), "d": vinfo.get("d"), "type": type(vt).__name__, "layers_path": lp,
-                "feature_layers": vinfo.get("feature_layers"), "n_heads": getattr(SESSION.vision_cfg, "num_attention_heads", None) or getattr(SESSION.vision_cfg, "num_heads", None), "grid": vinfo.get("grid"), "image_version": SESSION.image_version, "image": SESSION.image_name,
+                "feature_layers": vinfo.get("feature_layers"), "n_heads": getattr(SESSION.vision_cfg, "num_attention_heads", None) or getattr(SESSION.vision_cfg, "num_heads", None), "head_dim": SESSION.vision_heads()[1], "grid": vinfo.get("grid"), "image_version": SESSION.image_version, "image": SESSION.image_name,
                 "modules": modules, "adds_after": _adds_after(modules),
                 "embed": _node(names.get(id(emb), "embeddings"), emb) if emb is not None else None,
-                "projector": pnode}
+                "projector": pnode, "projector_weight": next((f"{pp}.{n}" for n, q in proj.named_parameters() if q.dim() == 2), None)}
     except ValueError:
         return None
 
