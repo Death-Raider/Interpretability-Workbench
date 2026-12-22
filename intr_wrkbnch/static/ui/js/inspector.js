@@ -492,6 +492,7 @@ function visionTrainActions(w, proj, vl, path) {
         note: 'Applies to every image patch (positions all). The edit is added to the Stack and changes later image runs.'},
       {tool: 'patch_activations', label: proj ? 'Patch activations (projector)' : `Patch activations (block ${vl})`, inputs: proj ? {site: 'proj_out'} : {site: vsite, layer: vl}},
       ...(proj ? [{tool: 'image_lens', label: 'Image lens (projector output)', inputs: {site: 'proj_out'}}] : []),
+      {tool: 'patch_trajectory', label: 'Patch trajectories', inputs: {}},
       {tool: 'image_attention', label: 'Image attention (language-model side)', inputs: {}});
     list.push({tool: 'train_sae', label: 'Train SAE (on the collected patches)', inputs: {}, note: 'Pick the acts artifact collected above (vision acts are listed with the others).'},
       {tool: 'dataset_images', label: 'Add image dataset', inputs: {}},
@@ -522,7 +523,7 @@ function draftFields(iv) {
     add: okDir && [['direction', dir], ['coef', TXT(p.coef)]],
     set_proj: okDir && [['direction', dir], ['value', TXT(p.value)]],
     ablate_dir: okDir && [['direction', dir]],
-    scale: [['factor', TXT(p.factor)], ['dims', TXT(p.dims)]],
+    scale: [p.factors ? ['factors', TXT(p.factors)] : ['factor', TXT(p.factor)], ['dims', TXT(p.dims)]],
     zero: [['dims', TXT(p.dims)]],
     set_dims: [['dims', TXT(p.dims)], ['dim_values', TXT(p.values)]],
     ablate_heads: iv.site === 'attn_heads' && [['heads', TXT(p.heads)]],
@@ -530,7 +531,7 @@ function draftFields(iv) {
   return by ? [...common, ...by] : null;
 }
 
-const summary = iv => ['direction', 'coef', 'value', 'factor', 'dims', 'heads', 'values', 'weight', 'feature']
+const summary = iv => ['direction', 'coef', 'value', 'factor', 'factors', 'dims', 'heads', 'values', 'weight', 'feature']
   .filter(k => iv.params?.[k] !== undefined && iv.params[k] !== null).map(k => `${k} ${TXT(iv.params[k])}`).join(', ');
 
 function ivIdentity(iv) {
@@ -791,7 +792,7 @@ async function buildRun(w, id, live) {
   rep.type = opn.type = 'button';
   opn.onclick = () => store.emit('openTool', {name: r.tool, inputs: r.inputs, note: `Inputs copied from run #${id}.`});
   bar.append(rep, opn); f.append(bar);
-  const drawable = r.status === 'done' && ((r.tool === 'layer_trajectory_3d' && r.result?.data?.paths) || (r.tool === 'logit_lens' && r.result?.data?.last_top));
+  const drawable = r.status === 'done' && (((r.tool === 'layer_trajectory_3d' || r.tool === 'patch_trajectory') && r.result?.data?.paths) || (r.tool === 'logit_lens' && r.result?.data?.last_top));
   if (drawable) {      // draw / hide its lines above the layers in the 3D view (the scene's overlay list is the other control for this)
     const tr = el('button', '', ''), sv = el('button', '', 'Save as trajectory set'); tr.type = sv.type = 'button';
     const lab = () => { if (!tr.isConnected) return off(); tr.textContent = store.overlayOf('run', +id) ? 'Hide from 3D view' : 'Show in 3D view (above the layers)'; };

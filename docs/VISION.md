@@ -128,6 +128,11 @@ Most attention often goes to the first token (a sink), so small percentages on p
 iwb.run("patch_activations", prompt="<image>\nDescribe it.", site="vis_mlp_out", layer=10)
 ```
 
+**`patch_trajectory`**: one patch's way through the vision blocks and then, at its image token, the language model. `patches` takes `row,col; row,col` or a box `r0-r1,c0-c1` (blank = 4 far-apart patches, at most 6). At every level the mean of all patches is removed and divided by their spread (outlier patches left out), and each half has its own PCA. `compare_stack` draws every path without and with the Stack. In the 3D scene the vision half floats above the vision blocks and the language half above the layers, and the patches are outlined on the picture; the `path` button in a result's patch pop-up opens the tool for that patch.
+```python
+iwb.run("patch_trajectory", patches="3,4; 0-2,0-2", prompt="<image>\nWhat color is the circle?")
+```
+
 **`occlusion_scan`**: ablates the patches block by block at the projector output and measures how much a target token's log-probability drops. Red = the block mattered. `block` is the side of each square block in patches (default 3), `mode` is `zero` or `mean`, `metric` is `logprob` (default) or `logit` (the raw logit; it does not saturate when the model is already near-certain), and `target` is a token string (mind the leading space, e.g. `" Red"`); blank uses the model's own top-1 next token. It needs one plain patch grid.
 ```python
 iwb.run("occlusion_scan", prompt="<image>\nWhat color is the circle?", chat=True, block=3)

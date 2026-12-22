@@ -45,6 +45,24 @@ def check_layer(site: str, layer: int) -> int:
     return int(layer)
 
 
+def norm_outliers(norms):
+    """numpy (T,) per-patch norms -> bool mask of the massive-norm outlier patches (norm > 4x the median)."""
+    import numpy as np
+    med = float(np.median(norms)) or 1.0
+    return norms > 4 * med
+
+
+def token_of_patch(idx: int, grid: tuple[int, int], pgrid: tuple[int, int], T: int, Tp: int) -> int:
+    """Image token (0..Tp-1, row-major over pgrid) that vision patch idx (row-major over grid, T patches) falls in."""
+    R, C = grid
+    r, c = divmod(idx, C)
+    if (R, C) == tuple(pgrid) or T == Tp:
+        return min(idx, Tp - 1)
+    if pgrid[0] == 1 or R == 1:
+        return min(Tp - 1, idx * Tp // T)
+    return min(pgrid[0] - 1, r * pgrid[0] // R) * pgrid[1] + min(pgrid[1] - 1, c * pgrid[1] // C)
+
+
 def site_order(layer: int, site: str) -> tuple[int, int]:
     return (int(layer), VIS_ORDER.get(site, 5))
 

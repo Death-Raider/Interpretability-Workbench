@@ -142,6 +142,7 @@ export function renderResult(r, el, labelAt) {
 let formSeq = 0;
 
 function field(name, p, dlId) {
+  if (p.hidden) return '';                                     // filled by code, not by a person
   const help = p.description ? `<span class="tf-help">${esc(p.description)}</span>` : '';
   const def = p.default ?? '';
   const enumVals = p.enum || p.anyOf?.find(a => a.enum)?.enum;
@@ -166,6 +167,19 @@ function setValue(el, v) {
   else el.value = v !== null && typeof v === 'object' ? JSON.stringify(v) : v;
 }
 
+/** A hidden input that was passed back in (History, replay): one read-only line, so it is seen and sent again. */
+function carried(name, value, cls) {
+  let what = String(value);
+  try {
+    const p = JSON.parse(value), n = String(p.dims).split(/[,\s]+/).filter(Boolean).length;
+    what = `${p.site === 'proj_out' ? 'projector' : `${p.site.startsWith('vis_') ? 'V' : 'L'}${p.layers}`} ${p.site}, ${n} unit${n === 1 ? '' : 's'}`;
+  } catch (e) { /* not the usual form: show it as it is, the server says what is wrong */ }
+  const row = document.createElement('div'), inp = document.createElement('input');
+  row.className = cls; row.textContent = `${name}: ${what}`;
+  inp.type = 'hidden'; inp.name = name; inp.value = value; row.append(inp);
+  return row;
+}
+
 /** Build a form element for a tool schema ({name, schema.properties}). prefill = {field: value}; unknown keys are skipped.
  *  form.ready resolves once the datalist choices are loaded (and the first choice pre-filled where the field has no value). */
 export function toolForm(tool, prefill = {}) {
@@ -174,6 +188,7 @@ export function toolForm(tool, prefill = {}) {
   f.className = 'tf'; f.noValidate = true;
   f.innerHTML = Object.entries(props).map(([k, p]) => field(k, p, `dl${n}_${k}`)).join('') || '<p class="muted">This tool has no inputs.</p>';
   for (const [k, v] of Object.entries(prefill || {})) { const el = f.elements.namedItem(k); if (el && 'value' in el) setValue(el, v); }
+  for (const [k, v] of Object.entries(prefill || {})) if (props[k]?.hidden && v) f.append(carried(k, v, 'tf-row'));
   wireShowIf(f, props);
   wireVisLayerHelp(f, props);
   wireUpload(f);

@@ -15,6 +15,7 @@ Kinds and params:
   set_proj   vector, value              h += (value - h.d) d          (d = unit vector)
   ablate_dir vector                     h -= (h.d) d
   scale      factor, dims?              h[..., dims] *= factor
+             factors, dims              h[..., dims[i]] *= factors[i]   (instead of factor; dims unique)
   zero       dims?                      h[..., dims] = 0
   set_dims   dims, values               h[..., dims] = values
   patch      source (T_src, d)          h[pos] = source[pos]  (positions present in source)
@@ -210,7 +211,9 @@ class HookManager:
             x = x - (x @ u)[..., None] * u
         elif k == "scale":
             dims = p.get("dims")
-            if dims:
+            if "factors" in p:                            # one per dim
+                x[..., dims] *= torch.tensor(p["factors"], device=x.device, dtype=x.dtype)
+            elif dims:
                 x[..., dims] *= float(p["factor"])
             else:
                 x = x * float(p["factor"])

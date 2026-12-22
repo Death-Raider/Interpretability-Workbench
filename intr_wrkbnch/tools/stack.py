@@ -2,6 +2,7 @@
 with everything else. Viewing/removing/toggling is via /api/stack in the page."""
 from __future__ import annotations
 
+import math
 import re
 
 from typing import Literal
@@ -89,7 +90,7 @@ class AddIn(BaseModel):
         "add": "adds coef x a direction to the activations. Fill: direction (+ coef).",
         "set_proj": "sets the activations' projection on a direction to a target. Fill: direction + value.",
         "ablate_dir": "removes the component along a direction. Fill: direction.",
-        "scale": "multiplies the activations (or chosen dims) by a factor. Fill: factor (+ dims).",
+        "scale": "multiplies the activations (or chosen dims) by a factor. Fill: factor (+ dims), or factors (one per dim).",
         "zero": "zeroes the activations (or chosen dims). Fill: dims (blank = all).",
         "set_dims": "sets chosen residual dims to fixed values. Fill: dims + dim_values.",
         "patch": "copies activations from another (clean) prompt. Fill: patch_prompt.",
@@ -112,6 +113,8 @@ class AddIn(BaseModel):
     value: str = Field("0", description="target value (or one per layer)", json_schema_extra={"show_if": {"kind": ["set_proj", "sae_clamp", "clt_clamp"]}})
     factor: float = Field(0.0, description="multiply by this", json_schema_extra={"show_if": {"kind": ["scale"]}})
     dims: str = Field("", description="residual dims, e.g. 5,99 (blank = all)", json_schema_extra={"show_if": {"kind": ["scale", "zero", "set_dims"]}})
+    factors: str = Field("", description="instead of factor: one multiplier per entry of dims, e.g. 0,0.5 (or one value for all of them)",
+                         json_schema_extra={"show_if": {"kind": ["scale"]}})
     dim_values: str = Field("", description="values for dims", json_schema_extra={"show_if": {"kind": ["set_dims"]}})
     patch_prompt: str = Field("", description="take activations from this prompt (clean run)", json_schema_extra={"show_if": {"kind": ["patch"]}})
     sae: int = Field(0, description="SAE artifact id (sae_edge: the source SAE)",
@@ -127,6 +130,30 @@ class AddIn(BaseModel):
                                     "(its writes to every later layer change by (value - z) * decoder)",
                      json_schema_extra={"choices": "artifacts:clt", "show_if": {"kind": ["clt_replace", "clt_clamp"]}})
     label: str = ""
+
+
+def scale_params(factor: float, factors: str, dims: list[int] | None) -> dict:
+    """Params of a 'scale' item: {factor, dims}, or {dims, factors} (one per dim) when `factors` is filled."""
+    if not factors.strip():
+        return {"factor": factor, "dims": dims}
+    try:
+        f = [float(x) for x in re.split(r"[,\s\[\]]+", factors.strip()) if x]
+    except ValueError:
+        raise ValueError(f"factors must be numbers, got {factors!r}") from None
+    if not dims:
+        raise ValueError("factors needs dims: one factor per listed dim (to scale everything, use factor)")
+    if len(f) == 1:
+        f *= len(dims)
+    if len(f) != len(dims):
+        raise ValueError(f"got {len(f)} factors for {len(dims)} dims: give one per dim, or one value")
+    if not all(math.isfinite(x) and abs(x) <= 3.4e38 for x in f):       # 3.4e38: the float32 limit the edit runs in
+        raise ValueError("factors must be finite numbers")
+    if min(dims) < 0:
+        raise ValueError("dims must be 0 or larger when factors is used")
+    if len(set(dims)) != len(dims):
+        twice = sorted({d for d in dims if dims.count(d) > 1})
+        raise ValueError(f"dim(s) {','.join(map(str, twice[:10]))} listed more than once: one factor per dim")
+    return {"dims": dims, "factors": f}
 
 
 @tool("stack_add", "Stack", "Add intervention", "Push an edit onto the stack; every later run uses it until removed.", AddIn)
@@ -169,7 +196,7 @@ def stack_add(inp: AddIn, ctx):
         elif inp.kind == "ablate_dir":
             p = {"vector": vec, "direction": inp.direction}
         elif inp.kind == "scale":
-            p = {"factor": inp.factor, "dims": dims}
+            p = scale_params(inp.factor, inp.factors, dims)
         elif inp.kind == "zero":
             p = {"dims": dims}
         elif inp.kind == "set_dims":

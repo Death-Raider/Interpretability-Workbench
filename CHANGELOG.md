@@ -4,6 +4,17 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.1.0] - Unreleased
+
+### Added
+
+- `scale` takes `factors`, one multiplier per entry of `dims`, as an alternative to `factor` (form field, `iwb.stack.push("scale", ..., factors=[0, 0.5])`). One Stack item, one switch.
+- Output view: **Add to pattern** collects picks with different multipliers; **Add to Stack** adds them as one item, and the pattern can be saved as a stack without touching the live Stack.
+
+### Compatibility
+
+- Saved Stacks and saved stack artifacts from 1.0.x load unchanged. **1.0.x cannot read Stacks saved with `factors`.**
+
 ## [1.0.1] - 2026-12-23
 
 ### Added

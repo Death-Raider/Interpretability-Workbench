@@ -6,7 +6,7 @@
 //    grids?: {picture: [R,C]} when every picture has its own grid}
 //    (feature_browser / transcoder_features on vision dictionaries: the picture is served by /api/dataset/image);
 //  - vision tools on the CURRENT image, recognised by their column names: "patch (row, col)" cells like "(3, 5)" (patch_activations,
-//    image_lens, image_attention) and "block row" / "block col" / "patches (rows, cols)" cells like "patches (0-2, 3-5)" (occlusion_scan).
+//    image_lens, image_attention, patch_trajectory) and "block row" / "block col" / "patches (rows, cols)" cells like "patches (0-2, 3-5)" (occlusion_scan).
 // For the current image the box also announces the patch to the 3D scene: window event 'wb:showpatch'.
 import {store} from './store.js';
 import {esc} from './ui.js';
@@ -33,8 +33,8 @@ export function patchSpec(t, r) {
   const src = `/api/model/image?maxpx=320&v=${mdl.image_version ?? 0}`, title = mdl.image ? String(mdl.image) : 'current image';
   const pi = cols.indexOf('patch (row, col)');
   if (pi >= 0) return {grid: g, patchPx, imagePx, at: row => {
-    const m = String(row[pi]).match(/\(\s*(\d+)\s*,\s*(\d+)\s*\)/);
-    return m ? {src, r0: +m[1], c0: +m[2], r1: +m[1], c1: +m[2], title, current: true} : null;
+    const m = String(row[pi]).match(/\(\s*(\d+)(?:-(\d+))?\s*,\s*(\d+)(?:-(\d+))?\s*\)/);      // "(3, 5)", or a box "(0-2, 3-5)"
+    return m ? {src, r0: +m[1], r1: +(m[2] ?? m[1]), c0: +m[3], c1: +(m[4] ?? m[3]), title, current: true} : null;
   }};
   const bi = cols.indexOf('patches (rows, cols)');
   if (bi >= 0) return {grid: g, patchPx, imagePx, at: row => {
@@ -47,6 +47,14 @@ export function patchSpec(t, r) {
 let pop = null;
 const close = () => { if (pop) { pop.remove(); pop = null; document.removeEventListener('keydown', onKey, true); } };
 const onKey = e => { if (e.key === 'Escape') { e.stopImmediatePropagation(); e.preventDefault(); close(); } };   // Esc closes only the popup, not the tool window under it
+
+// "path": the patch_trajectory tool, prefilled with this patch (or block), counted in the grid of this table
+const openPath = (hit, R, C) => {
+  const span = (a, b) => (a === b ? String(a) : `${a}-${b}`);
+  close();
+  store.emit('openTool', {name: 'patch_trajectory', inputs: {patches: `${span(hit.r0, hit.r1)},${span(hit.c0, hit.c1)}`, grid: `${R},${C}`},
+    note: 'Filled with the patch you picked. Check the prompt, then press Run.'});
+};
 
 /** Pop the picture up next to the clicked box, the patch / block outlined. */
 export function showPatch(spec, hit, anchor) {
@@ -62,7 +70,10 @@ export function showPatch(spec, hit, anchor) {
   pop.innerHTML = `<div class="pv-head"><span class="pv-title">${esc(hit.title)}</span><button type="button" class="pv-x" title="Close (Esc)">×</button></div>
     <div class="pv-img"><img alt="${esc(hit.title)}" draggable="false"><div class="pv-grid" style="background-size:${100 / C}% 100%, 100% ${100 / R}%"></div>
     <div class="pv-box" style="left:${pct(hit.c0, C)};top:${pct(hit.r0, R)};width:${pct(nc, C)};height:${pct(nr, R)}"></div></div>
-    <div class="pv-cap"><b>${esc(where)}</b><br>${esc(px)}${esc(box)}</div>`;
+    <div class="pv-cap"><b>${esc(where)}</b><br>${esc(px)}${esc(box)}${hit.current && store.state.tools?.patch_trajectory
+      ? '<br><button type="button" class="pv-path" title="Follow this patch through the vision blocks and the language model">path</button>' : ''}</div>`;
+  const path = pop.querySelector('.pv-path');
+  if (path) path.onclick = () => openPath(hit, R, C);
   const img = pop.querySelector('img');
   img.onerror = () => { pop.querySelector('.pv-cap').insertAdjacentHTML('afterbegin', '<span class="err">the picture could not be loaded</span><br>'); };
   img.src = hit.src;

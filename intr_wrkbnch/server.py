@@ -822,20 +822,15 @@ def model_vis_resid(patch: str = "", use_stack: bool = True):
             raise HTTPException(400, f"patch ({r},{c}) is outside the {R}x{C} patch grid")
         basis = "chosen by the client"
     else:
-        med = float(np.median(last)) or 1.0
-        ok = np.where(last <= 4 * med, last, -1.0)
+        out = visacts.norm_outliers(last)
+        ok = np.where(~out, last, -1.0)
         if ok.max() > 0:
-            i = int(ok.argmax()); basis = f"largest final-block norm among the non-outlier patches ({int((last > 4 * med).sum())} outliers > 4x the median skipped)"
+            i = int(ok.argmax()); basis = f"largest final-block norm among the non-outlier patches ({int(out.sum())} outliers > 4x the median skipped)"
         else:
             i = (R // 2) * C + C // 2; basis = "the centre patch (every patch is an outlier)"
         r, c = divmod(i, C)
     idx = r * C + c
-    if (R, C) == pgrid or T == Tp:
-        pidx = min(idx, Tp - 1)
-    elif pgrid[0] == 1 or R == 1:
-        pidx = min(Tp - 1, idx * Tp // T)
-    else:
-        pidx = min(pgrid[0] - 1, r * pgrid[0] // R) * pgrid[1] + min(pgrid[1] - 1, c * pgrid[1] // C)
+    pidx = visacts.token_of_patch(idx, (R, C), pgrid, T, Tp)
     b64 = lambda a: base64.b64encode(np.ascontiguousarray(a, dtype=np.float32).tobytes()).decode()
     p99 = lambda a: float(np.percentile(np.abs(a), 99)) or 1.0
 

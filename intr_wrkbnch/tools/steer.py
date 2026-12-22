@@ -23,7 +23,7 @@ from ..core.persist import pack_item, unpack_item
 from ..core.registry import tool
 from ..core.session import SESSION
 from ..core.vectors import load_vector, resolve_direction, save_vector
-from .stack import parse_curve, parse_layers, parse_positions
+from .stack import AddIn, parse_curve, parse_layers, parse_positions, scale_params
 
 SITE = "resid_post"
 Pos = Field("last", description="all | last | prompt | gen | 3,4,-1")
@@ -431,19 +431,33 @@ def edit_effect(inp: EffectIn, ctx):
 class SaveIn(BaseModel):
     name: str = "my_stack"
     safety_eval: bool = Field(True, description="run the refusal/side-effect check after saving (~15 s)")
+    pattern: str = Field("", json_schema_extra={"hidden": True},       # the Output view's "save" on a pattern; not a form field
+                         description='save this one scale edit instead of the Stack, which stays as it is: JSON {"layers","site","positions","dims","factors","label"}')
+
+
+def _pattern_item(text: str, name: str) -> Intervention:
+    a = AddIn(kind="scale", **json.loads(text))
+    if not a.factors.strip():
+        raise ValueError("pattern needs dims and factors")
+    dims = [int(x) for x in a.dims.replace(",", " ").split()]
+    return Intervention("scale", parse_layers(a.layers)[0], a.site, parse_positions(a.positions),
+                        scale_params(a.factor, a.factors, dims), a.label or name)
 
 
 @tool("stack_save", "Steer", "Save stack", "Save the current intervention stack (with tensors) as a replayable artifact.", SaveIn)
 def stack_save(inp: SaveIn, ctx):
-    items = [pack_item(iv) for iv in STACK.stack]
+    only = bool(inp.pattern.strip())
+    ivs = [_pattern_item(inp.pattern, inp.name)] if only else list(STACK.stack)
+    items = [pack_item(iv) for iv in ivs]
     if not items:
         return {"text": "stack is empty; nothing saved"}
-    aid = db.add_artifact(inp.name, "stack", SESSION.source, {"n": len(items), "ivs": STACK.describe()}, "")
+    described = [iv.describe() for iv in ivs]
+    aid = db.add_artifact(inp.name, "stack", SESSION.source, {"n": len(items), "ivs": described}, "")
     path = db.artifact_dir("stack") / f"{aid}.pt"
     torch.save(items, str(path))
     db.q("UPDATE artifacts SET path=? WHERE id=?", (str(path), aid))
     out = {"text": f"saved stack #{aid} ({len(items)} interventions)", "artifacts": [aid], "data": {"artifact": aid}}
-    if inp.safety_eval:
+    if inp.safety_eval and not only:                       # the check measures the live Stack, not a saved pattern
         from .train import run_safety
         saf = run_safety(use_stack=True)
         out["text"] += "\n" + saf["summary"]

@@ -5,6 +5,8 @@
 // for the whole head), or let the slider pick everything above a size; "Add to Stack" then scales the picked units
 // (x0 = switch them off, the same as neuron ablation) on that component's site, or, inverted, everything EXCEPT them. The edit is a removable Stack
 // item, and the picture is re-read with the Stack applied so the effect shows up right here.
+// "Add to pattern" instead keeps the picks here with their multiplier (filled cells); picks with other multipliers can follow, and "Add to Stack"
+// then makes ONE item with a factor per unit (params factors). The pattern lives in this view, i.e. it belongs to one layer and site.
 // Vision-encoder blocks (vis_mlp_neurons / vis_attn_heads, vision-language models) use the same view for the active IMAGE: a patch choice instead of the prompt
 // and token, and in the unit card where in the picture the unit is active (patchpic.js) instead of the per-token bars.
 import {api, runTool} from './api.js';
@@ -48,7 +50,11 @@ export function outputView(layer, site, unit, w) {
           <div class="vk-row"><button type="button" data-f="0">off (×0)</button><button type="button" data-f="0.5">half</button><button type="button" data-f="2">double</button></div>
           <div class="vk-row"><select class="ov-pos">${vis ? '<option value="all">all patches</option>' : '<option value="all">all positions</option><option value="last">last position only</option>'}</select>
             <label><input type="checkbox" class="ov-inv"> all <i>except</i> the picks</label></div>
-          <div class="vk-row"><button type="button" class="ov-add primary">Add to Stack</button><button type="button" class="ov-clear">clear picks</button></div>
+          <div class="vk-row"><button type="button" class="ov-add primary">Add to Stack</button><button type="button" class="ov-patadd" title="Keep these picks with this multiplier, then pick more with another one; Add to Stack makes one item of all of them">Add to pattern</button><button type="button" class="ov-clear">clear picks</button></div>
+          <div class="ov-pat" hidden>
+            <div class="vk-row"><span class="ov-pattext"></span> · <button type="button" class="link ov-patclear">clear</button></div>
+            <div class="vk-row"><input type="text" class="ov-patname" size="18" placeholder="name (optional)" aria-label="pattern name"><button type="button" class="ov-patsave" title="Save the pattern as a saved stack; the Stack is not changed">save</button></div>
+          </div>
         </div>
       </div>
     </div>
@@ -56,7 +62,9 @@ export function outputView(layer, site, unit, w) {
   const q = s => box.querySelector(s);
   const cv = q('.ov-cv'), ctx = cv.getContext('2d'), load = q('.wv-loading'), read = q('.ov-read'), main = q('.vk-main'), side = q('.vk-side'), stage = q('.wv-stage'),
     promptIn = q('.ov-prompt'), tokSel = q('.ov-tok'), patchSel = q('.ov-patch'), posSel = q('.ov-pos'), stackCk = q('.ov-stack'), thr = q('.ov-thr'), thrV = q('.ov-thrv'), countEls = box.querySelectorAll('.ov-count b'), unpick = q('.ov-unpick'),
-    meta = q('.ov-meta'), invCk = q('.ov-inv'), card = q('.ov-card'), topBox = q('.ov-top'), act = q('.ov-act'), keyBox = q('.vk-key');
+    meta = q('.ov-meta'), invCk = q('.ov-inv'), card = q('.ov-card'), topBox = q('.ov-top'), act = q('.ov-act'), keyBox = q('.vk-key'), patBox = q('.ov-pat'), patText = q('.ov-pattext'), patName = q('.ov-patname');
+  const pat = new Map();                                        // the pattern: unit -> multiplier
+  let saving = false;
   if (!vis) promptIn.value = store.state.moe?.prompt || 'The capital of France is';
   const maps = new Map();                                       // vision: unit -> its map over the patches, for what the grid shows now
   let mapTimer = 0, askedImage = null;
@@ -67,8 +75,8 @@ export function outputView(layer, site, unit, w) {
     const s = new Map();
     for (const iv of store.state.stack || []) {
       if (!iv.enabled || iv.layer !== layer || iv.site !== site || !['scale', 'zero'].includes(iv.kind)) continue;
-      const f = iv.kind === 'zero' ? 0 : iv.params?.factor;
-      for (const d of iv.params?.dims || []) s.set(d, (s.get(d) ?? 1) * f);   // several items on one unit multiply
+      const fs = iv.kind === 'scale' ? iv.params?.factors : null, one = iv.kind === 'zero' ? 0 : iv.params?.factor;
+      (iv.params?.dims || []).forEach((d, k) => s.set(d, (s.get(d) ?? 1) * (fs ? fs[k] : one)));   // several items on one unit multiply
     }
     return s;
   };
@@ -77,7 +85,7 @@ export function outputView(layer, site, unit, w) {
     const v = {low: '--ablate', up: '--modified'}[k];
     return v ? getComputedStyle(document.documentElement).getPropertyValue(v).trim() : '#e6e6e6';
   };
-  const stackText = (on, i) => (on.has(i) && on.get(i) !== 1 ? ` · Stack ×${fmt(on.get(i))}` : '');
+  const stackText = (on, i) => (on.has(i) && on.get(i) !== 1 ? ` · Stack ×${fmt(on.get(i))}` : '') + (pat.has(i) ? ` · pattern ×${fmt(pat.get(i))}` : '');
   function stackKey(on) {                                       // "on the Stack: 630 off (×0) · 697 reduced · 12 boosted"
     const parts = [['off', 'off (×0)'], ['low', 'reduced'], ['up', 'boosted']].map(([kind, name]) => {
       const k = [...on].filter(([i, f]) => i < D.n && stackKind(f) === kind).length;
@@ -142,6 +150,9 @@ export function outputView(layer, site, unit, w) {
       ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.strokeRect(x - (bw - cw) / 2 + .5, y - (bh - ch) / 2 + .5, Math.max(1, bw - 1), Math.max(1, bh - 1));
     };
     const col = {off: stackColor('off'), low: stackColor('low'), up: stackColor('up')};
+    ctx.globalAlpha = .6;                                       // the pattern: filled, see-through cells in the Stack's colours
+    for (const [i, f] of pat) if (i < n) { ctx.fillStyle = col[stackKind(f)]; ctx.fillRect(...cellRect(i)); }
+    ctx.globalAlpha = 1;
     for (const [i, f] of on) if (i < n && stackKind(f)) frame(i, col[stackKind(f)], 1);
     for (const i of pick) { const [x, y, cw, ch] = cellRect(i); ctx.fillStyle = '#ff5fa8'; ctx.fillRect(x, y, cw, ch); if (cw >= 8 && ch >= 8) frame(i, '#fff', 2); }   // small cells: a frame would turn them white
     if (headed()) {
@@ -206,11 +217,27 @@ export function outputView(layer, site, unit, w) {
     if (neurons) writesToward(card.querySelector('.ov-writes'), layer, focus);
   }
 
+  const patName1 = i => (headed() ? uname(i) : `${i}`);
+  function patSummary(m, max = 8) {                             // "630 off, 697 ×0.5, +3 more"
+    const all = [...m].sort((a, b) => a[0] - b[0]), s = all.slice(0, max).map(([i, f]) => `${patName1(i)} ${f === 0 ? 'off' : `×${fmt(f)}`}`);
+    if (all.length > max) s.push(`+${all.length - max} more`);
+    return s.join(', ');
+  }
+  function showPattern() {
+    patBox.hidden = !pat.size;
+    if (!pat.size || !D) return;
+    patText.textContent = `Pattern: ${patSummary(pat).replaceAll(', ', ' · ')}`;
+    patText.title = patSummary(pat, 200);
+  }
   function edits() {                                            // picks changed: counts, the edit box and the key under the picture
     const nPick = pick.size; countEls.forEach(c => { c.textContent = nPick; });
     unpick.disabled = !nPick;
-    act.classList.toggle('off', !nPick);
-    act.querySelectorAll('input,select,button').forEach(x => { x.disabled = !nPick || (adding && x.matches('.ov-add')); });
+    const any = nPick || pat.size;                              // a pattern alone can be added, placed and saved
+    act.classList.toggle('off', !any);
+    act.querySelectorAll('input,select,button').forEach(x => {
+      x.disabled = x.matches('.ov-pos, .ov-patclear, .ov-patname') ? !any : x.matches('.ov-add') ? !any || adding : x.matches('.ov-patsave') ? !any || saving : !nPick;
+    });
+    showPattern();
     thrV.textContent = view && +thr.value ? `${fmt(thrAbs())} (${nPick} picked)` : 'off';
   }
   function refresh() {
@@ -240,7 +267,8 @@ export function outputView(layer, site, unit, w) {
       const one = posSel.value === 'one';
       posSel.querySelector('[value=one]')?.remove();
       if (d.position != null) { const o = el('option'); o.value = 'one'; o.textContent = `patch (${d.patch.join(',')}) only`; posSel.append(o); if (one) posSel.value = 'one'; }
-      pick = new Set([...pick].filter(i => i < d.n)); pickView(); load.hidden = true; read.textContent = hint(); refresh();
+      pick = new Set([...pick].filter(i => i < d.n)); for (const i of pat.keys()) if (i >= d.n) pat.delete(i);
+      pickView(); load.hidden = true; read.textContent = hint(); refresh();
     } catch (e) {
       if (my !== req) return;
       D = view = null; pick = new Set(); ctx.clearRect(0, 0, cv.width, cv.height); card.hidden = true; topBox.innerHTML = meta.innerHTML = keyBox.innerHTML = ''; q('.ov-img').textContent = '';
@@ -355,21 +383,53 @@ export function outputView(layer, site, unit, w) {
     promptIn.addEventListener('change', fetchOut);
   }
 
+  const openIds = () => (!pick.size ? [] : invCk.checked ? [...Array(D.n).keys()].filter(i => !pick.has(i)) : [...pick].sort((a, b) => a - b));
+  const factorIn = () => { const f = parseFloat(q('.ov-factor').value); if (Number.isFinite(f)) return f; toast('the factor is not a number', 'err'); return null; };
+  const where = () => { const one = posSel.value === 'one'; return {positions: one ? String(D.position) : posSel.value, note: one ? ` patch (${D.patch.join(',')})` : ''}; };   // vision: "one" = only the patch the grid shows
+  const patInputs = (m, note) => {                             // a pattern as stack_add inputs
+    const ids = [...m.keys()].sort((a, b) => a - b);
+    return {dims: ids.join(','), factors: ids.map(i => m.get(i)).join(','), label: patName.value.trim() || `${at} ${unit}s: ${patSummary(m, 4)}${note}`};
+  };
+  q('.ov-patadd').onclick = () => {
+    if (!D || !pick.size) return;
+    const f = factorIn(), ids = openIds();
+    if (f == null) return;
+    if (!ids.length) return toast('nothing left to change', 'err');
+    for (const i of ids) if (f === 1) pat.delete(i); else pat.set(i, f);   // ×1 = unchanged: takes the unit out again
+    pick = new Set(); thr.value = 0; read.textContent = hint(); edits(); draw();
+  };
+  q('.ov-patclear').onclick = () => { pat.clear(); edits(); draw(); };
+  q('.ov-patsave').onclick = async () => {
+    if (!D || !pat.size || saving) return;
+    const w0 = where(), inp = patInputs(pat, w0.note);
+    saving = true; edits();
+    try {
+      const r = await runTool('stack_save', {name: patName.value.trim() || inp.label, safety_eval: false,
+        pattern: JSON.stringify({layers: String(layer), site, positions: w0.positions, ...inp})});
+      toast(r.text || 'pattern saved');
+    } catch (e) { toast(e.message, 'err'); }
+    finally { saving = false; edits(); }
+  };
+
   const addBtn = q('.ov-add');
   addBtn.onclick = async () => {
     if (!D || adding) return;
-    const inv = invCk.checked, ids = inv ? [...Array(D.n).keys()].filter(i => !pick.has(i)) : [...pick].sort((a, b) => a - b);
-    if (!pick.size) return toast(`pick at least one ${unit} first`, 'err');
-    if (!ids.length) return toast('nothing left to change', 'err');
-    const f = parseFloat(q('.ov-factor').value);
-    if (!Number.isFinite(f)) return toast('the factor is not a number', 'err');
+    const inv = invCk.checked, ids = openIds();
+    if (!pick.size && !pat.size) return toast(`pick at least one ${unit} first`, 'err');
+    if (pick.size && !ids.length) return toast('nothing left to change', 'err');
+    const f = pick.size ? factorIn() : 1;
+    if (f == null) return;
+    const patSent = [...pat], merged = new Map(pat);
+    if (patSent.length) for (const i of ids) merged.set(i, f);   // open picks come last: they win
     const sent = [...pick], label0 = addBtn.textContent;        // the picks as they are now: they may change while the model is busy
     adding = true; addBtn.disabled = true; addBtn.textContent = 'adding…';
     try {
-      const one = posSel.value === 'one';                       // vision: only the patch the grid shows
-      const r = await runTool('stack_add', {kind: 'scale', layers: String(layer), site, positions: one ? String(D.position) : posSel.value, dims: ids.join(','), factor: f,
-        label: `${at} ${unit}s ×${f}${inv ? ` (all but ${pick.size})` : ` (${ids.length})`}${one ? ` patch (${D.patch.join(',')})` : ''}`});
-      toast(r.text || `added: ${ids.length} ${unit}s × ${f}`); for (const i of sent) pick.delete(i);
+      const w0 = where(), edit = patSent.length ? patInputs(merged, w0.note)
+        : {dims: ids.join(','), factor: f, label: `${at} ${unit}s ×${f}${inv ? ` (all but ${pick.size})` : ` (${ids.length})`}${w0.note}`};
+      const r = await runTool('stack_add', {kind: 'scale', layers: String(layer), site, positions: w0.positions, ...edit});
+      toast(r.text || `added: ${patSent.length ? merged.size : ids.length} ${unit}s`); for (const i of sent) pick.delete(i);
+      for (const [i, v] of patSent) if (pat.get(i) === v) pat.delete(i);
+      if (patSent.length && !pat.size) patName.value = '';
       if (!pick.size) thr.value = 0;
       edits(); draw(); poll(); setTimeout(fetchOut, 400);
     } catch (e) { toast(e.message, 'err'); }

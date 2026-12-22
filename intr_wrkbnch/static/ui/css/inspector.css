@@ -150,6 +150,8 @@ table.mm tr.sel th { color: var(--text); font-weight: 700; }
 .ov-note { font-size: var(--fs-xs); margin-left: var(--sp-2); }
 .ov-act.off { opacity: .55; }
 .ov-act .nf { width: 64px; }
+.ov-pat { border-top: 1px solid var(--border); margin-top: var(--sp-2); }
+.ov-pattext { overflow-wrap: anywhere; }
 .ov-cv { cursor: crosshair; user-select: none; }
 .ov-box { position: absolute; box-sizing: border-box; pointer-events: none; border: 1px solid #fff; box-shadow: 0 0 0 1px #000; background: rgba(255,95,168,.25); }
 .ov-box.rm { border-style: dashed; background: rgba(0,0,0,.4); }
@@ -172,6 +174,7 @@ table.mm tr.sel th { color: var(--text); font-weight: 700; }
 .pv-grid { position: absolute; inset: 0; pointer-events: none; background-image: linear-gradient(to right, rgba(255,255,255,.14) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,.14) 1px, transparent 1px); }
 .pv-box { position: absolute; box-sizing: border-box; border: 2px solid #00e5ff; box-shadow: 0 0 0 1px rgba(0,0,0,.6), inset 0 0 0 1px rgba(0,0,0,.4); pointer-events: none; }
 .pv-cap { margin-top: var(--sp-1); color: var(--text-2); line-height: 1.4; }
+.pv-path { margin-top: var(--sp-1); }
 .tf-imgbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-2); padding: var(--sp-1) var(--sp-2); border: 1px solid var(--border); border-radius: var(--r-s, 4px); }
 .tf-imgbar[hidden], .tf-imgbar [hidden] { display: none !important; }
 .tf-imgthumb { width: 36px; height: 36px; object-fit: cover; border-radius: 3px; border: 1px solid var(--border-strong); }

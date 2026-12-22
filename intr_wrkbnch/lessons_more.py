@@ -528,6 +528,7 @@ stop with an error that says so, and nothing else in the app is affected.
 set_image         → the picture every <image> in a prompt stands for
 image_attention   → which patches does the answering token look at?
 patch_activations → how big are the vision encoder's per-patch vectors?
+patch_trajectory  → where does one patch go, block by block and layer by layer?
 stack_add (zero)  → switch the vision attention outputs off
 generate          → ask again: is the answer still right?
 ```
@@ -562,6 +563,13 @@ use its name; the question assumes there is a circle).
                     "layer": "-1 = the last vision block.",
                     "unit": "-1 = the norm of the whole vector; a number draws that one coordinate.",
                     "use_stack": "Off: the plain model."}},
+        {"tool": "patch_trajectory", "title": "Follow single patches through the model",
+         "inputs": {"patches": "", "prompt": _VQ, "chat": True, "into_lm": True, "use_stack": False, "compare_stack": False},
+         "why": "One patch at a time: how it differs from the rest of the picture after every vision block, then at its image token in the language model.",
+         "look_for": "Paths above the vision blocks and above the layers, with the patches outlined on the picture. See at which block they drift apart.",
+         "fields": {"patches": "Blank = 4 far-apart patches. Or 'row,col; row,col', or a box 'r0-r1,c0-c1'.", "prompt": "The same prompt as before.",
+                    "chat": "On, as before.", "into_lm": "On: also follow them through the language model.",
+                    "use_stack": "Off: the plain model.", "compare_stack": "Off: nothing is in the stack yet."}},
         {"tool": "stack_add", "title": "Switch off the vision attention outputs",
          "inputs": {"kind": "zero", "layers": "0-5", "site": "vis_attn_out", "positions": "all", "dims": "", "label": "no vision attn 0-5"},
          "why": "Zeroing the attention output of the first vision blocks removes what patches learn from each other there.",

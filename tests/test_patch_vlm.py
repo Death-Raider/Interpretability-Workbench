@@ -519,3 +519,13 @@ def test_patch_activations_draws_vision_blocks_in_picture_order(tower, iwb):
     v = want["A"][(0, "vis_mlp_neurons")][:, 3].float()
     assert tuple(r.data["grid"]) == tuple(want["grid"]) and len(r.data["values"]) == len(v)
     assert torch.allclose(torch.tensor(r.data["values"]), v, atol=2e-3)
+
+
+def test_patch_trajectory_every_family(tower, iwb):
+    """Flattened-patch towers, merged grids: paths exist in both halves, over the vision grid."""
+    d = iwb.run("patch_trajectory", prompt="<image>\nHi", chat=False, patches="0,0; 0-1,0-1").data
+    R, C = d["grid"]
+    assert len(d["paths"]) == 2 and d["paths"][1]["patches"] == [[0, 0], [0, 1], [1, 0], [1, 1]]
+    for p in d["paths"]:
+        assert len(p["vis"]) == len(d["vis_levels"]) == 3 and len(p["lm"]) == len(p["lens"]) == len(d["lm_layers"]) == 3
+        assert np.isfinite(p["vis"]).all() and np.isfinite(p["lm"]).all()

@@ -558,7 +558,7 @@ export function initScene(el) {
   }
   // ---------- a vision tool's per-patch result (data.patch_grid) painted over the image plane
   // visHeat = {grid: the tool's patch_grid, tool, run_id, hidden, canvas}; cleared when the image changes. Text-only models never draw it.
-  let visHeat = null, heatBox = null, imgBox = null;
+  let visHeat = null, heatBox = null, imgBox = null, imgGeo = null;      // imgGeo: where the picture plane stands: left x, top y, width, height, z
   // per-block marks of the last result (cleared by the next result / a model change): visRew = {vals: {block: rewrite}, max} from vision_layers, visFocus = a block index | 'proj' the result is about,
   // visPatch = {r0, c0, r1, c1, until, mesh}: a patch block outlined on the picture (event wb:showpatch)
   let visRew = null, visFocus = null, visPatch = null, visPatchT = 0;
@@ -754,7 +754,7 @@ export function initScene(el) {
   }
 
   function buildVision() {
-    visBox = null; heatBox = null; imgBox = null; visOpenBox = null; visShift = []; visE = 0; visER = 0; visBay = null; visPts = null; visLink = null;
+    visBox = null; heatBox = null; imgBox = null; imgGeo = null; visOpenBox = null; visShift = []; visE = 0; visER = 0; visBay = null; visPts = null; visLink = null;
     const v = st.structure?.vision, n = v?.n_layers | 0; if (!n) { visOpenK = null; visSub = null; return; }
     if (visOpenK != null && visOpenK >= n) visOpenK = null;
     if (visOpenK == null || !visCanOpen(visSub)) visSub = null;
@@ -822,6 +822,7 @@ export function initScene(el) {
       Object.defineProperty(pick1, 'visible', {get: () => pl.visible, set: () => {}});
       pick1.userData = {imgPlane: true, aria: `image: ${imgName} · click to zoom in`}; pl.add(pick1); pick.push(pick1);
       imgBox = new THREE.Box3().setFromCenterAndSize(pl.position.clone(), new THREE.Vector3(iw, ih, .2));
+      imgGeo = {x: icx - iw / 2, y: icy + ih / 2, w: iw, h: ih, z};
       const fr = new THREE.LineSegments(new THREE.EdgesGeometry(pl.geometry), new THREE.LineBasicMaterial({color: lo.clone().multiplyScalar(1.4)})); fr.position.copy(pl.position); world.add(fr); early(fr);
       if (visHeat && !visHeat.hidden) {                                   // the tool's per-patch grid, stretched over the whole image like the plots' overlay
         const ht = new THREE.CanvasTexture(visHeat.canvas); ht.colorSpace = THREE.SRGBColorSpace; ht.magFilter = THREE.NearestFilter; ht.minFilter = THREE.LinearFilter; ht.generateMipmaps = false;
@@ -1555,12 +1556,13 @@ export function initScene(el) {
         if (otherModel(d)) { if (ov.offFor !== st.model.source) { ov.offFor = st.model.source; ov.hidden = true; } }      // runs of another model start hidden; the eye button shows them (to compare two models)
         else if (ov.offFor) { delete ov.offFor; ov.hidden = false; }                                                 // its own model is back
         if (ov.hidden) continue;
-        const kind = d.tool === 'layer_trajectory_3d' ? 'traj' : d.tool === 'logit_lens' ? 'lens' : null;
+        const kind = d.tool === 'layer_trajectory_3d' ? 'traj' : d.tool === 'patch_trajectory' ? 'patch' : d.tool === 'logit_lens' ? 'lens' : null;
         const n = d.result?.data?.last_top?.length ?? d.result?.data?.layers;
-        if (kind && !(otherModel(d) && n !== nL())) out.push({ov, kind, data: d.result?.data, other: otherModel(d), label: `run #${ov.id}`, key: `r${ov.id}`});      // a run of a model with another number of layers has no place above this one
+        const misfit = kind === 'patch' ? !d.result?.data?.paths || !patchFits(d.result.data) : n !== nL();
+        if (kind && !(otherModel(d) && misfit)) out.push({ov, kind, data: d.result?.data, other: otherModel(d), label: `run #${ov.id}`, key: `r${ov.id}`});      // a run of a model with another number of layers has no place above this one
       } else if (!ov.hidden && artById(ov.id)?.type === 'trajectory') {
         const j = fetchArt(ov.id, 'trajectory');
-        if (j && j !== 'loading' && !j.error) j.items.forEach((it, i) => out.push({ov, kind: it.kind, data: it.data, label: `set #${ov.id}`, key: `a${ov.id}.${i}`}));
+        if (j && j !== 'loading' && !j.error) j.items.forEach((it, i) => out.push({ov, kind: it.kind, data: it.data, saved: true, label: `set #${ov.id}`, key: `a${ov.id}.${i}`}));
       }
     }
     return out;
@@ -1601,6 +1603,82 @@ export function initScene(el) {
     legendShow.push(`trajectories (${src}): height = PC1 (${ev[0] ?? '?'}), depth = PC2 (${ev[1] ?? '?'}) of a joint PCA of the last token's residual, each layer centred on the mean of all prompts and scaled to its own spread (so: how the prompts are arranged; the spread itself grows ${(spread.at(-1) / spread[0]).toFixed(0)}x from L0 to L${L - 1}) · ` +
       `hover a point for what the model would predict at that layer · click a path to focus it (its top prediction shows at every layer) · thin = with the stack`);
   }
+  // ---------- patch trajectories (tool patch_trajectory): one image patch through the vision blocks, then its image token through the language
+  // model. The vision half floats above the vision blocks, the language half in the text trajectory band; no line joins them (two PCAs, a gap at
+  // the projector). Levels are already normalised per block, so each half has ONE scale and heights compare across layers.
+  let visTop = 0;                           // highest y of the vision half (framing)
+  const patchFits = d => visBlocks() > 0 && d.vis_levels?.length === visBlocks() + 1 && (!d.lm_layers?.length || d.lm_layers.length === nL());
+  const imageNow = () => st.model?.image_version ?? st.structure?.vision?.image_version ?? 0;
+  const samePicture = it => !!imgGeo && it.data.image === st.model?.image && (it.saved || it.data.image_version === imageNow());
+  function buildPatch(it) {
+    const {data, label: src} = it;
+    if (!visPts || !data?.paths?.length || !patchFits(data)) { notes.push(`patch trajectories (${src}) do not fit this model: not drawn`); return; }
+    const colorOf = p => data.colors?.[p.patch % data.colors.length] ?? C.accent;
+    const scaleOf = side => TRAJ_S / Math.max(1e-9, ...data.paths.flatMap(p => (p[side] || []).flatMap(c => [Math.abs(c[0]), Math.abs(c[1])])));
+    const sv = scaleOf('vis'), sl = scaleOf('lm');
+    const visY = Math.max(VIS.y + VIS.h / 2, visOpenBox?.max.y ?? 0) + TRAJ_S + .6;          // above the slab tops (and an opened block)
+    const visX = k => k ? visPts.blocks[k - 1] : visPts.blocks[0] - VIS.pitch * .75;          // level 0 = the embeddings, before V0
+    visTop = Math.max(visTop, visY + TRAJ_S);
+    it.color = colorOf(data.paths[0]);
+    it.lines = [];
+    data.paths.forEach((p, k) => {
+      const fk = `${it.key}#${k}`, col = colorOf(p), dim = focusSel != null && focusSel !== fk, lit = focusSel === fk, name = `patch ${p.name}${p.stack ? ' [stack]' : ''}`;
+      const half = (pts, tip, word) => {
+        if (pts.length > 1) {
+          const t = tube(pts, col, lit ? .16 : p.stack ? .05 : .09, {opacity: dim ? .12 : p.stack ? .55 : .95}); t.userData = {focus: fk};
+          const hitT = tube(pts, col, .45, {opacity: 0}); hitT.material.depthWrite = false; hitT.userData = {focus: fk, aria: `${name} — click to focus this path`}; pick.push(hitT);
+        }
+        pts.forEach((q, l) => {
+          const s = new THREE.Mesh(new THREE.SphereGeometry(lit ? .26 : .18, 10, 8), new THREE.MeshBasicMaterial({color: col, transparent: dim, opacity: dim ? .12 : 1}));
+          s.position.copy(q); world.add(s); pick.push(s);
+          s.userData = {focus: fk, aria: `${name} · ${tip(l)} — click to focus this path`};
+          if (lit && word?.(l)) label(q, short(word(l).trim() || '␣', 10), {cls: 'trajtok', dy: -6, when: lv => lv !== 'model'});
+        });
+      };
+      const vis = p.vis.map((c, i) => new THREE.Vector3(visX(i), visY + c[0] * sv, VIS.z + c[1] * sv));
+      half(vis, i => `${data.vis_levels[i]} · PC1 ${p.vis[i][0].toFixed(2)}, PC2 ${p.vis[i][1].toFixed(2)}, PC3 ${p.vis[i][2].toFixed(2)}`);
+      const lm = (p.lm || []).map((c, l) => new THREE.Vector3(sitePoint(l, 'resid_post').x, trajY + c[0] * sl, c[1] * sl));
+      half(lm, l => `L${l} at its image token · PC1 ${p.lm[l][0].toFixed(2)}, PC2 ${p.lm[l][1].toFixed(2)}, PC3 ${p.lm[l][2].toFixed(2)}${p.lens?.[l] ? ` · reads ${p.lens[l].map(x => JSON.stringify(x)).join(', ')}` : ''}`, l => p.lens?.[l]?.[0]);
+      it.lines.push({fk, name, col});
+      if (lit || (data.paths.length === 1 && lastItems.filter(i => i.kind !== 'rot').length === 1)) {
+        const n = label((lm.length ? lm : vis).at(-1), short(name, 28), {cls: 'trajlbl', dy: -8}); n.style.setProperty('--chip', col);
+      }
+    });
+    if (samePicture(it)) outlinePatches(it, colorOf);
+    const pct = e => (e || []).map(x => `${(x * 100).toFixed(0)}%`).join(', ');
+    legendShow.push(`patch trajectories (${src}): each path is one patch of the picture (outlined there in the same colour): above the vision blocks its vector after every block (PC ${pct(data.ev_vis)})` +
+      `${data.lm_layers.length ? `, above the layers its image token after every layer (PC ${pct(data.ev_lm)})` : ''}. Height = PC1, depth = PC2, measured from the average patch of each block in units of the patches' spread, so heights compare across blocks. ` +
+      `The two halves have their own axes, hence the gap at the projector · click a path to focus it (its top words show) · thin = with the stack`);
+  }
+  function outlinePatches(it, colorOf) {               // one square per path's patch (or box) on the picture plane, in the path's colour
+    const [R, Cc] = it.data.grid, grp = new THREE.Group(), seen = new Set();
+    it.data.paths.forEach((p, k) => {
+      if (seen.has(p.patch)) return; seen.add(p.patch);
+      const rs = p.patches.map(x => x[0]), cs = p.patches.map(x => x[1]);
+      const xa = imgGeo.x + Math.min(...cs) / Cc * imgGeo.w, xb = imgGeo.x + (Math.max(...cs) + 1) / Cc * imgGeo.w;
+      const ya = imgGeo.y - Math.min(...rs) / R * imgGeo.h, yb = imgGeo.y - (Math.max(...rs) + 1) / R * imgGeo.h;
+      const dim = focusSel != null && !it.data.paths.some((q, j) => q.patch === p.patch && focusSel === `${it.key}#${j}`);
+      for (const g of [0, .05, .1]) {                    // three nested outlines read as one thick line
+        const ln = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([[xa - g, ya + g], [xb + g, ya + g], [xb + g, yb - g], [xa - g, yb - g]].map(([a, b]) => new THREE.Vector3(a, b, 0))),
+          new THREE.LineBasicMaterial({color: new THREE.Color(colorOf(p)).multiplyScalar(1.5), transparent: true, opacity: dim ? .2 : 1, depthTest: false}));
+        ln.renderOrder = 4; grp.add(ln);
+      }
+    });
+    grp.position.z = imgGeo.z + .08; world.add(grp);
+    if (visE > 0) visShift.push({o: grp, x: grp.position.x});        // slides with the picture when a vision block is opened
+  }
+  function markPickedPatch(r, c) {                     // a patch picked in the vision residual strip: the same patch on the picture, and its path (if drawn)
+    let hit = null;
+    for (const it of lastItems) if (it.kind === 'patch' && visResid.data?.grid?.join() === it.data.grid?.join()) {
+      const k = it.data.paths.findIndex(p => p.patches.some(x => x[0] === r && x[1] === c));
+      if (k >= 0) { hit = `${it.key}#${k}`; break; }
+    }
+    if (!lastItems.some(i => i.kind === 'patch')) return;
+    clearVisPatch();
+    visPatch = {r0: r, c0: c, r1: r, c1: c, rows: visResid.data?.grid?.[0] || 0, cols: visResid.data?.grid?.[1] || 0};
+    const mine = visPatch; visPatchT = setTimeout(() => { if (visPatch === mine) { clearVisPatch(); requestRender(); } }, 7000);
+    focusSel = hit; build();
+  }
   function buildLens(it, li, n, base) {
     const {data, label: src} = it, col = it.color = OVER_COLORS[li % OVER_COLORS.length];
     if (!data?.last_top) { notes.push(`logit lens ${src} was recorded before per-layer top tokens were saved: open it and press Replay to draw it here`); return; }
@@ -1632,18 +1710,22 @@ export function initScene(el) {
   }
   function buildOverlays() {
     lastItems = overlayItems();
-    const trajs = lastItems.filter(i => i.kind === 'traj'), lenses = lastItems.filter(i => i.kind === 'lens');
-    overTop = 0;
+    const trajs = lastItems.filter(i => i.kind === 'traj'), lenses = lastItems.filter(i => i.kind === 'lens'), patches = lastItems.filter(i => i.kind === 'patch');
+    overTop = 0; visTop = 0;
     const floor = Math.max(SLAB.h, bay ? STREAM.y + bay.hi : 0) + BAND_GAP;      // the plates and an opened block (the residual tiles stay round the stream, well below)
     trajY = Math.max(TRAJ_Y, floor + TRAJ_S);
-    if (trajs.length) { trajs.forEach(buildTraj); overTop = trajY + TRAJ_S; }
-    if (lenses.length) { const base = trajs.length ? trajY + TRAJ_S + 3 : Math.max(7.5, floor); lenses.forEach((it, li) => buildLens(it, li, lenses.length, base)); overTop = base + LENS_H; }
+    const banded = trajs.length > 0 || patches.some(i => i.data?.lm_layers?.length);      // something stands in the trajectory band above the layers
+    if (banded) overTop = trajY + TRAJ_S;
+    trajs.forEach(buildTraj); patches.forEach(buildPatch);
+    if (lenses.length) { const base = banded ? trajY + TRAJ_S + 3 : Math.max(7.5, floor); lenses.forEach((it, li) => buildLens(it, li, lenses.length, base)); overTop = base + LENS_H; }
+    overTop = Math.max(overTop, visTop);
   }
   // the overlay list: one row per thing drawn above the model
   const overName = ov => {
     const o = ov.kind === 'run' && otherModel(runCache[ov.id]);
     if (o) return `run #${ov.id} · ${o.split(/[\\/]/).pop()}${lastItems.some(i => i.ov === ov) ? '' : ' · not drawn'}`;
     if (ov.kind === 'run') { const d = runCache[ov.id], p = d?.inputs?.prompts ? `${d.inputs.prompts.split('\n').filter(Boolean).length} prompts` : '';
+      if (d?.tool === 'patch_trajectory') { const n = new Set((d.result?.data?.paths || []).map(x => x.patch)).size; return `patch trajectories · run #${ov.id} · ${n} patch${n === 1 ? '' : 'es'}`; }
       return d?.tool === 'layer_trajectory_3d' ? `trajectories · run #${ov.id}${p ? ' · ' + p : ''}` : d?.tool === 'logit_lens' ? `logit lens · run #${ov.id} · ${short(String(d.inputs?.prompt ?? '').replace(/\s+/g, ' '), 26)}` : `run #${ov.id}`; }
     const a = artById(ov.id); return a ? `${a.type === 'trajectory' ? 'saved set' : a.type} #${a.id} · ${short(a.name, 26)}` : `artifact #${ov.id}`;
   };
@@ -1680,18 +1762,19 @@ export function initScene(el) {
   });
   store.on('rotSel', () => build());
   store.on('overlays', () => { const before = overTop; focusSel = null; build(); if (overTop !== before) { const t0 = camTouch; setTimeout(() => { if (overTop !== before && camTouch === t0) frameView(); }, 500); } });   // data may still be loading: re-check once, then fit the bands in view
-  // a trajectory / logit-lens run that just finished is drawn straight away (a new trajectory run replaces the earlier run's lines,
+  // a trajectory / logit-lens run that just finished is drawn straight away (a new trajectory run, of text or of patches, replaces the earlier one's lines,
   // lens runs accumulate); runs that already existed at page load are not drawn by themselves
   const seenRun = {};
   store.on('runs', () => {
-    for (const tool of ['layer_trajectory_3d', 'logit_lens']) {
-      const done = (st.runs || []).filter(x => x.tool === tool && x.status === 'done').sort((a, b) => a.id - b.id), top = done.at(-1)?.id ?? 0;
-      if (seenRun[tool] !== undefined) for (const r of done.filter(x => x.id > seenRun[tool])) {
-        if (tool === 'layer_trajectory_3d') st.overlays = st.overlays.filter(o => !(o.kind === 'run' && runCache[o.id]?.tool === tool));
+    const TRAJ = ['layer_trajectory_3d', 'patch_trajectory'];          // one family: at most one of their runs is drawn
+    for (const [family, tools] of [['traj', TRAJ], ['lens', ['logit_lens']]]) {
+      const done = (st.runs || []).filter(x => tools.includes(x.tool) && x.status === 'done').sort((a, b) => a.id - b.id), top = done.at(-1)?.id ?? 0;
+      if (seenRun[family] !== undefined) for (const r of done.filter(x => x.id > seenRun[family])) {
+        if (family === 'traj') st.overlays = st.overlays.filter(o => !(o.kind === 'run' && TRAJ.includes(runCache[o.id]?.tool)));
         store.overlayAdd('run', r.id);
-        toast(`${tool === 'logit_lens' ? 'Logit-lens line' : 'Trajectories'} of run #${r.id} ${tool === 'logit_lens' ? 'is' : 'are'} drawn above the layers (list at the top left of the scene)`);
+        toast(`${family === 'lens' ? 'Logit-lens line' : r.tool === 'patch_trajectory' ? 'Patch trajectories' : 'Trajectories'} of run #${r.id} ${family === 'lens' ? 'is' : 'are'} drawn above the ${r.tool === 'patch_trajectory' ? 'model' : 'layers'} (list at the top left of the scene)`);
       }
-      seenRun[tool] = Math.max(seenRun[tool] ?? 0, top);
+      seenRun[family] = Math.max(seenRun[family] ?? 0, top);
     }
   });
 
@@ -2108,7 +2191,7 @@ export function initScene(el) {
     const lm = B(-7, -1, -SLAB.d / 2, xEnd() + 7, Math.max(SLAB.h, overTop) + 1, SLAB.d / 2);       // overTop: the bands above the model
     if (!visBlocks()) return [lm];
     const x0 = VIS.endX - (visBlocks() - 1) * VIS.pitch - 1;
-    return [lm, B(x0, -1, VIS.z - VIS.d / 2, VIS.projX + 2, VIS.y + VIS.h / 2 + 4, VIS.z + VIS.d / 2 + 2), imgBox ?? B(visX0() + 7 - IMG, 0, VIS.z, visX0() + 7, IMG, VIS.z)];
+    return [lm, B(x0, -1, VIS.z - VIS.d / 2, VIS.projX + 2, Math.max(VIS.y + VIS.h / 2 + 4, visTop + 1), VIS.z + VIS.d / 2 + 2), imgBox ?? B(visX0() + 7 - IMG, 0, VIS.z, visX0() + 7, IMG, VIS.z)];
   }
   // default view direction: the three-quarter view; a long model is seen from further round and lower, so it recedes in perspective instead of lying as a thin far diagonal
   const DIR_LONG = new THREE.Vector3(-0.71, 0.35, 0.61).normalize();
@@ -2583,6 +2666,7 @@ export function initScene(el) {
       P.focus = visResid.vecIdx = it.q.idx; for (const i of P.items) i.fig.classList.toggle('on', i === it); visVecDraw();      // the clicked map stays outlined and its vector stays on the right
       const [r, c] = cellOf(e, it), g = visResid.data?.grid, [R, Cc] = it.q.grid;
       if (g && (R !== g[0] || Cc !== g[1])) setVisPatch(Math.floor((r + .5) * g[0] / R), Math.floor((c + .5) * g[1] / Cc)); else setVisPatch(r, c);
+      markPickedPatch(...visResid.patch);
     });
     try { new ResizeObserver(() => { visPanPlace(); keepHome(); }).observe(root); } catch (e) { /* no ResizeObserver: framed on the next Home */ }
     return P;

@@ -70,6 +70,23 @@ HELP["patch_activations"] = r"""
 **How to read the output.** One cell per patch; hover for the value. The norm's colour scale is clipped at the 99th percentile so a few outlier patches do not hide the rest; the table lists the strongest patches. If the vision encoder has an extra CLS vector it is dropped.
 """
 
+HELP["patch_trajectory"] = r"""
+**What it does.** Follows chosen patches of the picture through every vision block and then, at the patch's image token, through every layer of the language model, and draws each as a path (in the 3D scene above the model, and as two 3D plots here).
+
+**When to use it**
+- Seeing where a patch of an object starts to differ from the background, and whether that survives into the language model.
+- Checking what a Stack edit does to one patch (`compare_stack`).
+
+**Inputs that matter**
+- `patches`: `row,col; row,col` or a box `r0-r1,c0-c1` (the average of its patches, for an object). At most 6. Blank = 4 patches that are far apart in the last vision block. Rows and columns count the vision encoder's patches unless `grid` says otherwise.
+- `into_lm`: also run the language model (needs `<image>` in `prompt`). Where several vision patches share one image token (Qwen-VL, InternVL, Gemma 4), a patch maps to the token of the cell it falls in.
+- `compare_stack`: every path twice, stack off (solid) and on (dashed), on the plain run's mean, scale and one shared PCA.
+
+**How to read the output.** At every level the mean of all patches is removed and the result divided by their spread, so a path shows how the patch differs from the rest of the picture, not how norms grow. The vision encoder and the language model have their own PCA: compare shapes within a half, not across the two. Patches with a very large norm (over 4x the median) are left out of the mean, spread and fit. The table gives each path's length, the level where it turns most and the logit-lens words of the last layers. Pictures cut into several tiles are refused.
+
+**Cost.** One vision pass and one full forward pass (two of each with `compare_stack`); on a 7B model on CPU about 10 s per full pass.
+"""
+
 HELP["occlusion_scan"] = r"""
 **What it does.** Hides the picture block by block and measures how much the answer suffers. Each block of patches (`block` x `block`, stride = `block`) is ablated at the projector output, i.e. in the image-token vectors the language model is fed, and the log-probability of a target token at the last position is compared with the clean run. The result is drawn over the image.
 
@@ -102,7 +119,7 @@ HELP["set_image"] = r"""
 
 **How to read the output.** The image as the model sees it (resized and cropped by the processor) with its patch grid. Image tokens appear in token lists as `<img r,c>`: the row and column of the patch they came from. Loading another model clears the image.
 
-The vision encoder's blocks and the projector are sites too (`vis_resid_post`, `vis_attn_out`, `vis_mlp_out`, `vis_mlp_neurons`, `vis_attn_heads`, `proj_out`) in `iwb.read` and the Stack; see `image_lens`, `image_attention`, `patch_activations`, `occlusion_scan`.
+The vision encoder's blocks and the projector are sites too (`vis_resid_post`, `vis_attn_out`, `vis_mlp_out`, `vis_mlp_neurons`, `vis_attn_heads`, `proj_out`) in `iwb.read` and the Stack; see `image_lens`, `image_attention`, `patch_activations`, `patch_trajectory`, `occlusion_scan`.
 """
 
 HELP["load_model"] = r"""
@@ -461,6 +478,7 @@ HELP["stack_add"] = r"""
 - `add`: `direction` + `coef`. A coefficient of 20 on the unit sentiment vector at L14 gave KL about 0.3 vs the base model on this model; coefficients are in residual units, so check the residual size at your layer with `layer_stats`. One coefficient per layer gives a curve.
 - `set_proj` sets the projection onto the vector to `value`; `ablate_dir` removes it.
 - `scale`/`zero`/`set_dims`: specific residual `dims`.
+- `scale` multiplies by `factor`, or by `factors`: one number per entry of `dims` (`dims` `630,697`, `factors` `0,0.5`), all in one item with one switch. One value in `factors` covers every dim. `factors` needs `dims`, and a dim may be listed only once. In the Output view, **Add to pattern** builds such an item from picks with different multipliers.
 - `ablate_heads`: needs site `attn_heads` and `heads`.
 - `sae_clamp`: `sae`, `feature`, `value`.
 - `sae_edge`: source `sae`/`feature` -> target `sae2`/`feature2` with `weight`: target feature += weight x source activation (negative cuts). Prefer `graph_edit`, which also shows before/after.
@@ -541,6 +559,7 @@ HELP["stack_save"] = r"""
 **Inputs that matter**
 - `name`.
 - `safety_eval`: leave on (about 1 minute) unless you save many times in a row.
+- The **save** button of a pattern in the Output view uses this tool to save only that one edit: the live Stack is not changed and no safety check runs.
 
 **How to read the output.** "saved stack #N" plus, when the check ran, the `safety_eval` summary and a table of the six prompts. For the sentiment+20 stack (#30): keyword refusals 33 percent -> 0 percent, judge P(refused) 0.63 -> 0.34, KL on benign prompts 0.31, flagged. Read the "now says" column rather than trusting the numbers (both detectors are crude, six prompts only).
 

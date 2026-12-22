@@ -44,7 +44,7 @@ function artMeta(a) {
     case 'graph': parts.push(m.src_layer != null && `${P(m.src_site)}${m.src_layer}→${P(m.dst_site)}${m.dst_layer}`, m.method); break;
     case 'stack': parts.push(m.n != null && `${m.n} edit${m.n === 1 ? '' : 's'}`); break;
     case 'wdir': parts.push(layersText(m.layers)); break;
-    case 'trajectory': parts.push(m.n_items && `${m.n_items} line set${m.n_items === 1 ? '' : 's'}`, (m.kinds || []).map(k => k === 'lens' ? 'logit lens' : 'trajectories').join(' + ')); break;
+    case 'trajectory': parts.push(m.n_items && `${m.n_items} line set${m.n_items === 1 ? '' : 's'}`, (m.kinds || []).map(k => k === 'lens' ? 'logit lens' : k === 'patch' ? 'patch paths' : 'trajectories').join(' + ')); break;
     case 'rotation': { const ms = Object.values(m.match || {}); parts.push(m.mode === 'adjacent_layers' ? 'adjacent' : 'A→B', layersText(m.layers), ms.length && `match ${Math.round(ms.reduce((x, y) => x + y, 0) / ms.length)}%`); break; }
     default: break;
   }

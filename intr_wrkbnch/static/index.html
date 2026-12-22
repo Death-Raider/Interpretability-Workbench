@@ -217,6 +217,7 @@ function drawTools() {
 
 // ---------------- forms (schema hints: choices, multiline, optional, show_if, option_help, upload, multi_upload) ----------------
 function field(name, p) {
+  if (p.hidden) return '';                                     // filled by code, not by a person
   const id = 'f_' + name, n = esc(name);
   const help = p.description ? `<span class="help"> — ${esc(p.description)}</span>` : '';
   const def = p.default ?? '';
@@ -439,6 +440,19 @@ function wireCoefScale(f, prefill, vectors) {
   update();
 }
 
+/** A hidden input that was passed back in (History, replay): one read-only line, so it is seen and sent again. */
+function carried(name, value, cls) {
+  let what = String(value);
+  try {
+    const p = JSON.parse(value), n = String(p.dims).split(/[,\s]+/).filter(Boolean).length;
+    what = `${p.site === 'proj_out' ? 'projector' : `${p.site.startsWith('vis_') ? 'V' : 'L'}${p.layers}`} ${p.site}, ${n} unit${n === 1 ? '' : 's'}`;
+  } catch (e) { /* not the usual form: show it as it is, the server says what is wrong */ }
+  const row = document.createElement('div'), inp = document.createElement('input');
+  row.className = cls; row.textContent = `${name}: ${what}`;
+  inp.type = 'hidden'; inp.name = name; inp.value = value; row.append(inp);
+  return row;
+}
+
 function show(name, prefill = null, note = '') {
   const t = TOOLS[name];
   if (!t) { notify(`Tool ${name} is not loaded.`, true); return; }
@@ -451,6 +465,7 @@ function show(name, prefill = null, note = '') {
   const f = $('f');
   f.onsubmit = e => { e.preventDefault(); go(); };
   for (const [k, v] of Object.entries(prefill)) { const el = elOf(f, k); if (el) setValue(el, v); }
+  for (const [k, v] of Object.entries(prefill)) if (props[k]?.hidden && v) f.querySelector('button[type=submit]').before(carried(k, v, 'small'));
   getHelp().then(h => { const txt = h.tools[name]; if (txt && f.isConnected)
     $('helpslot').innerHTML = `<details class="helpbox"><summary>What is this and how do I read the result?</summary>${md(txt)}</details>`; });
   wireShowIf(f, props);
@@ -735,7 +750,7 @@ async function refresh() {
     drawPicture(m);
     setHtml($('stack'), s.stack.length ? s.stack.map(i =>
       `<div class="card ${i.enabled ? '' : 'off'}"><b>${esc(i.label)}</b> ${esc(i.kind)} ${esc(where(i))} ${esc(i.site)} pos=${esc(JSON.stringify(i.positions))}<br>
-       <span class="small">${esc(JSON.stringify(i.params))}</span><br>
+       <span class="small">${esc(i.params?.factors ? i.params.dims.map((d, k) => `${d} ×${+i.params.factors[k].toPrecision(3)}`).join(', ') : JSON.stringify(i.params))}</span><br>
        <button type="button" class="link" data-toggle="${esc(i.id)}">${i.enabled ? 'disable' : 'enable'}</button> ·
        <button type="button" class="link" data-remove="${esc(i.id)}">remove</button></div>`).join('') : '<div class="small">empty — runs use the plain model</div>');
     const loras = s.active_loras || [];

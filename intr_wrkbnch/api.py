@@ -470,7 +470,8 @@ class Stack:
         """Add an edit; returns the item(s) added (one per layer).
         kind: add, set_proj, ablate_dir, scale, zero, set_dims, patch, sae_clamp, ablate_heads, sae_edge, clt_replace,
         clt_clamp (inputs as in iwb.help("stack_add")), or bypass, weight_edit, weight_mask, head_curve (inputs as in
-        iwb.help("stack_<kind>")). Python values are fine: layers=4, dims=[11, 802] or a tensor, direction=<a vector>."""
+        iwb.help("stack_<kind>")). Python values are fine: layers=4, dims=[11, 802] or a tensor, direction=<a vector>.
+        scale takes factor=, or factors=[0, 0.5] with one multiplier per entry of dims."""
         if kind in _ADD_KINDS:
             tool, inputs = "stack_add", {"kind": kind, **inputs}
             d = inputs.get("direction")
