@@ -4,6 +4,10 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
+### Fixed
+
+- Overlapping pruning masks now remove each weight once. On BF16 and FP16 linear layers, pruning runs before rounding and preserves separate weight edits in either Stack order.
+
 ## [1.0.0] - 2026-12-22
 
 Vision-language models (LLaVA, InternVL, Qwen-VL and Gemma 4) now load, show and can be edited alongside text models. **Breaking:** `attn_out` / `mlp_out` on Gemma 2/3/4 and OLMo 2 changed meaning, so SAEs, transcoders and vectors trained at those sites must be trained again (see Fixed).

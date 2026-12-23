@@ -101,22 +101,26 @@ class WeightMaskTests(unittest.TestCase):
                 with self.stack.run(extra=[mask(large + 1, rows=(0, 1), cols=(0, 2))]):
                     self.assertEqual(proj(x).item(), 0.)
 
-    def test_bfloat16_masks_preserve_other_hooks_and_stored_weights(self):
-        proj = self.model.proj.bfloat16()
-        original = proj.weight
-        self.stack.add(mask(4, rows=(0, 2)))
-        self.stack.add(Intervention("weight_edit", 0, "weights", params={
+    def test_low_precision_masks_preserve_other_hooks_and_stored_weights(self):
+        first = mask(4, rows=(0, 2))
+        edit = Intervention("weight_edit", 0, "weights", params={
             "module": "proj", "edits": [(0, 0, 7.)],
-        }))
+        })
         extra = mask(3, cols=(1, 4), invert=True)
-        expected = torch.tensor([[7., 0., 0., 0.], [0., 0., 0., 0.], [3., 0., -1., 2.]], dtype=torch.bfloat16)
-        x = torch.eye(4, dtype=torch.bfloat16)
-        # An adapter can already be attached before the stack runs.
-        with proj.register_forward_hook(lambda module, args, out: out + 2):
-            with self.stack.run(extra=[extra]):
-                torch.testing.assert_close(proj(x), x @ expected.T + proj.bias + 2, rtol=0, atol=0)
-                self.assertIs(proj.weight, original)
-                self.assertTrue(torch.equal(proj.weight.float(), self.weight))
+        for dtype in (torch.bfloat16, torch.float16):
+            proj = self.model.proj.to(dtype)
+            original = proj.weight
+            expected = torch.tensor([[7., 0., 0., 0.], [0., 0., 0., 0.], [3., 0., -1., 2.]], dtype=dtype)
+            x = torch.eye(4, dtype=dtype)
+            # A pre-existing hook must see the edited projection in either Stack order.
+            for order in ([first, edit, extra], [edit, first, extra]):
+                with self.subTest(dtype=dtype, first=order[0].kind):
+                    with proj.register_forward_hook(lambda module, args, out: out * 2), self.stack.run(extra=order):
+                        torch.testing.assert_close(proj(x), (x @ expected.T + proj.bias) * 2, rtol=0, atol=0)
+                        self.assertIs(proj.weight, original)
+                        self.assertTrue(torch.equal(proj.weight.float(), self.weight))
+                    self.assertFalse(self.stack._own_hooks)
+                    self.assertFalse(proj._forward_hooks)
 
     def test_bfloat16_gradients_after_inference(self):
         proj = self.model.proj.bfloat16()

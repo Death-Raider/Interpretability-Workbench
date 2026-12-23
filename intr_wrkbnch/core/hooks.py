@@ -460,8 +460,7 @@ class HookManager:
             return out
         return self._output_hook(mod, hook)
 
-    @staticmethod
-    def _masked_linear_hook(mod, masks):
+    def _masked_linear_hook(self, mod, masks):
         """Recompute the base projection before other hooks add adapters or weight edits."""
         cache = None
 
@@ -482,7 +481,11 @@ class HookManager:
             x = args[0] if args else kwargs["input"]
             return torch.nn.functional.linear(x, masked, module.bias)
 
-        return mod.register_forward_hook(hook, prepend=True, with_kwargs=True)
+        # This hook replaces the output. Put it before existing edits and let
+        # _output_hook keep it ahead of later edits and captures as well.
+        handle = mod.register_forward_hook(hook, prepend=True, with_kwargs=True)
+        self._own_hooks.add(handle.id)
+        return handle
 
     def _mask_hook(self, iv: Intervention, masks_by_module):
         """Prune a block by magnitude without modifying stored weights."""
