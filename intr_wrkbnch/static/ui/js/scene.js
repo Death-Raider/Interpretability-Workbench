@@ -1553,6 +1553,10 @@ export function initScene(el) {
   let focusSel = null, overTop = 0;         // focusSel: key of the focused line/path; overTop: highest y drawn (framing)
   const TRAJ_Y = 9, TRAJ_S = 3, LENS_H = 6, BAND_GAP = 1;
   let trajY = TRAJ_Y;                       // centre of the trajectory band in this build: clear of the layer plates and of an opened block
+  // text trajectory scale: 'one' = one scale for all layers of a run (true sizes), 'layer' = each layer blown up to its own spread
+  const TRAJ_SCALE_KEY = 'wb.ui.trajscale';
+  let trajScale = 'one';
+  try { if (localStorage.getItem(TRAJ_SCALE_KEY) === 'layer') trajScale = 'layer'; } catch { /* storage blocked */ }
   const artCache = {};                      // saved trajectory set / rotation id -> json | 'loading' | {error}
   let lastItems = [];                       // what the last build drew: [{ov, kind, color, ...}] (overlay list chips)
   function fetchArt(id, path) {
@@ -1589,9 +1593,11 @@ export function initScene(el) {
     // the x axis, so what is left is how the prompts differ at that layer
     const L = Math.min(data.layers, nL()), mean = Array.from({length: L}, (_, l) => [0, 1].map(i => data.paths.reduce((a, p) => a + p.pcs[l][i], 0) / data.paths.length));
     const rel = data.paths.map(p => p.pcs.slice(0, L).map((c, l) => [c[0] - mean[l][0], c[1] - mean[l][1]]));
-    // the spread between prompts grows ~100x from early to late layers, so each layer is scaled to its own spread
+    // the spread between prompts grows ~100x from early to late layers. 'one' divides every layer by the largest spread, so early
+    // layers where the prompts are nearly the same lie together; 'layer' divides each layer by its own spread (arrangement, not size)
     const spread = Array.from({length: L}, (_, l) => Math.max(1e-9, ...rel.map(r => Math.max(Math.abs(r[l][0]), Math.abs(r[l][1])))));
-    const at = (l, c) => new THREE.Vector3(sitePoint(l, 'resid_post').x, trajY + c[0] / spread[l] * TRAJ_S, c[1] / spread[l] * TRAJ_S);
+    const perLayer = trajScale === 'layer', widest = Math.max(...spread), unit = l => perLayer ? spread[l] : widest;
+    const at = (l, c) => new THREE.Vector3(sitePoint(l, 'resid_post').x, trajY + c[0] / unit(l) * TRAJ_S, c[1] / unit(l) * TRAJ_S);
     it.color = data.colors?.[0] ?? C.accent;
     const ev = (data.explained_variance || []).map(x => `${(x * 100).toFixed(0)}%`);
     it.lines = [];
@@ -1606,7 +1612,7 @@ export function initScene(el) {
         const s = new THREE.Mesh(new THREE.SphereGeometry(lit ? .26 : .18, 10, 8), new THREE.MeshBasicMaterial({color: col, transparent: dim, opacity: dim ? .12 : 1}));
         s.position.copy(q); world.add(s); pick.push(s); overThick.push(s);
         const lens = p.lens?.[l]?.map(x => JSON.stringify(x)).join(', ');
-        s.userData = {focus: fk, aria: `"${short(name, 40)}" · L${l} (prompt spread here ${spread[l].toFixed(1)}) · PC1 ${p.pcs[l][0].toFixed(1)}, PC2 ${p.pcs[l][1].toFixed(1)}, PC3 ${p.pcs[l][2].toFixed(1)}${lens ? ` · would predict ${lens}` : ''} — click to focus this path`};
+        s.userData = {focus: fk, aria: `"${short(name, 40)}" · L${l} (prompt spread here ${spread[l].toFixed(1)}, ${perLayer ? 'drawn blown up to this layer\'s own spread' : 'drawn on one scale for all layers'}) · PC1 ${p.pcs[l][0].toFixed(1)}, PC2 ${p.pcs[l][1].toFixed(1)}, PC3 ${p.pcs[l][2].toFixed(1)}${lens ? ` · would predict ${lens}` : ''} — click to focus this path`};
         if (lit && p.lens?.[l]) label(q, short(p.lens[l][0].trim() || '␣', 10), {cls: 'trajtok', dy: -6, when: lv => lv !== 'model'});
       });
       // direct label at the end (identity is never colour alone); text in text ink, a colour chip carries the series
@@ -1615,7 +1621,7 @@ export function initScene(el) {
         const n = label(pts.at(-1), short(name, 28), {cls: 'trajlbl', dy: -8}); n.style.setProperty('--chip', col);
       }
     });
-    legendShow.push(`trajectories (${src}): height = PC1 (${ev[0] ?? '?'}), depth = PC2 (${ev[1] ?? '?'}) of a joint PCA of the last token's residual, each layer centred on the mean of all prompts and scaled to its own spread (so: how the prompts are arranged; the spread itself grows ${(spread.at(-1) / spread[0]).toFixed(0)}x from L0 to L${L - 1}) · ` +
+    legendShow.push(`trajectories (${src}): height = PC1 (${ev[0] ?? '?'}), depth = PC2 (${ev[1] ?? '?'}) of a joint PCA of the last token's residual, each layer centred on the mean of all prompts and ${perLayer ? 'blown up to its own spread (so: how the prompts are arranged, not the size of the gap' : 'drawn on one scale for all layers (so: true sizes; early layers where the prompts are nearly the same lie together'}; the spread is ${(spread.at(-1) / spread[0]).toFixed(0)}x as large at L${L - 1} as at L0) · ` +
       `hover a point for what the model would predict at that layer · click a path to focus it (its top prediction shows at every layer) · thin = with the stack`);
   }
   // ---------- patch trajectories (tool patch_trajectory): one image patch through the vision blocks, then its image token through the language
@@ -1749,6 +1755,10 @@ export function initScene(el) {
     overEl.hidden = !list.length;
     if (!list.length) { overEl.textContent = ''; return; }
     overEl.innerHTML = `<div class="so-h"><b>Above the model</b>${runs.length > 1 ? '<button data-act="saveall" title="Copy all run lines into one saved trajectory set">save all as set</button>' : ''}</div>` +
+      (lastItems.some(i => i.kind === 'traj' && i.data?.paths) ? '<div class="so-scale"><span>trajectory scale</span><span class="sc-seg" role="group" aria-label="Trajectory scale">' +
+        [['one', 'one for all layers', 'true scale: early layers where the prompts are nearly the same lie together'],
+         ['layer', 'each layer', 'each layer blown up to its own spread: shows the arrangement early on, not the size of the gap']]
+          .map(([v, text, tip]) => `<button type="button" data-act="scale" data-scale="${v}" aria-pressed="${trajScale === v}" title="${tip}">${text}</button>`).join('') + '</span></div>' : '') +
       list.map(ov => {
         const k = `${ov.kind}:${ov.id}`, it = lastItems.find(i => i.ov === ov), rot = ov.kind === 'art' && artById(ov.id)?.type === 'rotation';
         const chip = rot ? css('--accent') : (it?.color ?? css('--border-strong')), nm = overName(ov), isRun = ov.kind === 'run' && runCache[ov.id]?.tool;
@@ -1765,6 +1775,11 @@ export function initScene(el) {
   overEl.addEventListener('click', async e => {
     const b = e.target.closest('button'), row = b?.closest('[data-k]');
     if (b?.dataset.act === 'saveall') { try { await store.saveTrajectorySet(st.overlays.filter(o => o.kind === 'run' && runCache[o.id]?.tool).map(o => o.id)); } catch (err) { toast(err.message, 'error'); } return; }
+    if (b?.dataset.act === 'scale') {
+      trajScale = b.dataset.scale;
+      try { localStorage.setItem(TRAJ_SCALE_KEY, trajScale); } catch { /* storage blocked */ }
+      build(); overEl.querySelector(`[data-scale="${trajScale}"]`)?.focus(); return;
+    }
     if (b?.dataset.act === 'focus') { const fk = b.dataset.fk; focusSel = focusSel === fk ? null : fk; build(); return; }
     if (!b || !row) return;
     const [kind, id] = row.dataset.k.split(':'), ov = store.overlayOf(kind, +id), act = b.dataset.act;

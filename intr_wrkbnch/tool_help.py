@@ -433,7 +433,7 @@ HELP["layer_trajectory_3d"] = r"""
 - `compare_stack`: draws each prompt twice, solid with no stack and dashed with the stack. Also adds a plot of the distance between the two paths per layer.
 - `unit_norm`: normalise each point first; removes the growth in norm with depth so the picture shows direction only.
 
-**How to read the output.** A path that is far from the others early has an input-specific representation; paths that merge show the model treating prompts alike. For `compare_stack`, the distance plot is zero before the edit's layer and then grows; the last-layer distances are printed. If the stack is empty the two paths coincide and a log line says so.
+**How to read the output.** A path that is far from the others early has an input-specific representation; paths that merge show the model treating prompts alike. For `compare_stack`, the distance plot is zero before the edit's layer and then grows; the last-layer distances are printed. If the stack is empty the two paths coincide and a log line says so. In the 3D scene, all layers of a run share one scale, so prompts that are nearly the same at early layers lie together there. The **each layer** switch in the "Above the model" list blows every layer up to its own spread: it shows the arrangement, not the size of the gap.
 
 **Pitfall.** PCA is fitted jointly over all points of all prompts and only about 3 dimensions are shown; distance in the plot is not distance in the model.
 
