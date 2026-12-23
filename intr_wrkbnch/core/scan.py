@@ -162,7 +162,7 @@ def parse_candidates(text: str) -> list[Candidate]:
 
 def lora_candidates(aid: int) -> list[Candidate]:
     """For each layer of a saved LoRA: that layer switched off, and only that layer kept."""
-    a = db.get_artifact(aid)
+    a = db.get_artifact(aid, "lora")
     pre = SESSION._paths[0] + "."
     layers = sorted({int(m[len(pre):].split(".")[0]) for m in a["meta"]["modules"]})
     out = [Candidate("whole LoRA", "lora", layers, lora=aid)]

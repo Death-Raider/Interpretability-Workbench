@@ -1,0 +1,67 @@
+name: Model support
+description: A model fails to load, or loads but a tool does not work on it
+labels: ["model-support"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The workbench loads Hugging Face causal language models with a tokenizer (and LLaVA-style vision-language models). The load error says which requirement failed; please paste it below. See "Supported models" in the README.
+  - type: input
+    id: model
+    attributes:
+      label: Model id
+      description: The Hugging Face id, or say if it is a local folder.
+      placeholder: meta-llama/Llama-3.2-1B
+    validations:
+      required: true
+  - type: input
+    id: architecture
+    attributes:
+      label: Architecture
+      description: '`architectures` and `model_type` from the model''s config.json.'
+      placeholder: LlamaForCausalLM / llama
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where it fails
+      options:
+        - Loading the model
+        - A specific tool
+        - The Stack (an edit does nothing or errors)
+        - The 3D view or weight viewer
+        - Generation
+    validations:
+      required: true
+  - type: textarea
+    id: error
+    attributes:
+      label: Error text
+      description: The full message or traceback. If a tool fails, name the tool and its inputs.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Workbench version
+      description: "`pip show interpretability-workbench`, or the commit if you run a clone."
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: torch and transformers versions
+      placeholder: torch 2.6.0, transformers 5.0.0
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device
+      description: CPU or GPU (name and memory), dtype, and OS.
+      placeholder: CUDA, RTX A6000 48 GB, bfloat16, Ubuntu 22.04
+    validations:
+      required: true

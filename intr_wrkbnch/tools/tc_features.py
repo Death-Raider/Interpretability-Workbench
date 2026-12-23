@@ -28,6 +28,7 @@ from ..core import coders as C
 from ..core import features as F
 from ..core import scorers as R
 from ..core import datasets as D
+from ..core import visacts as VA
 from ..core import plots as P
 from ..core.hooks import STACK
 from ..core.registry import tool
@@ -39,7 +40,8 @@ GROUP = "Coders"
 
 
 class FeatureIn(BaseModel):
-    dataset: str = Field("corpus_mix", description="text to measure on (a corpus; use the kind of text the dictionary was trained on)",
+    dataset: str = Field("corpus_mix", description="text to measure on (a corpus; use the kind of text the dictionary was trained on); "
+                                                   "for a vision-encoder dictionary an image dataset (the top pictures are drawn with the patch outlined)",
                          json_schema_extra={"choices": "datasets"})
     features: str = Field("top", description="'top' = the n most active features; 'separating' = the n that differ most between "
                                             "harmful and harmless prompts; or ids like '12, 407, 1999'")
@@ -124,6 +126,96 @@ def clt_feature_report(inp: CFIn, ctx):
     return _report(inp.clt, "clt", inp.layer, inp, ctx)
 
 
+def _vision_report(aid: int, coder, inp: FeatureIn, ctx):
+    """The report for a dictionary on vision-encoder sites: per feature how often / how strongly it fires on image patches, the
+    explained variance lost without it, and the top pictures with the strongest patch outlined (plus a patch table)."""
+    if coder.kind == "clt":
+        raise ValueError("cross-layer transcoders are not available on vision sites")
+    if not VA.is_vision_site(coder.in_key[1]):
+        raise ValueError(f"this {coder.kind} reads {coder.in_key[1]} (a language-model site) but dataset {inp.dataset!r} holds images: "
+                         "pick a text dataset")
+    files = D.image_files(inp.dataset, inp.max_texts)
+    keys = coder.keys()
+    ctx.log(f"collecting {', '.join(f'{s_}@{l}' for l, s_ in keys)} on {len(files)} pictures")
+    X, refs, info = VA.collect(files, keys, max_patches=10 ** 9, ctx=ctx)
+    grid, grids = info["grid"], info["grids"]
+    N = len(X)
+    if N < 50 or not (grid or grids):
+        raise ValueError(f"only {N} patches collected / no plain patch grid; use more pictures")
+    notes = [f"{N} patches from {info['n_images']} pictures ({f'patch grid {grid[0]}x{grid[1]}' if grid else VA.grid_text(info)})"]
+    dev = SESSION.device
+    d_sae = coder.n_features
+    chunk = lambda i: {k: X[i:i + 2048, j].to(dev).float() for j, k in enumerate(keys)}
+    cnt = torch.zeros(d_sae); tot = torch.zeros(d_sae); mx = torch.zeros(d_sae)
+    ysum = [0.0] * len(coder.out_keys)
+    with torch.no_grad():
+        for i in range(0, N, 2048):
+            cap = chunk(i)
+            z = coder.encode(cap[coder.in_key]).float()
+            cnt += (z > 0).sum(0).cpu(); tot += z.sum(0).cpu(); mx = torch.maximum(mx, z.max(0).values.cpu())
+            for o, k in enumerate(coder.out_keys):
+                ysum[o] = ysum[o] + cap[k].sum(0)
+    freq, mean_active = cnt / N, tot / cnt.clamp(min=1)
+    var_tot, err_full = 0.0, 0.0
+    with torch.no_grad():
+        for i in range(0, N, 2048):
+            for o, (y, yh) in enumerate(coder.reconstruct(chunk(i))):
+                var_tot += float(((y - ysum[o] / N) ** 2).sum()); err_full += float(((y - yh) ** 2).sum())
+    ev_full = 1 - err_full / var_tot
+    ft = inp.features.strip().lower()
+    if ft == "top":
+        feats, picked = tot.topk(min(inp.n, d_sae)).indices.tolist(), "the most active"
+    elif ft == "separating":
+        raise ValueError("'separating' compares harmful and harmless text prompts: for vision features use 'top' or feature ids")
+    else:
+        feats = [int(x) for x in inp.features.replace(",", " ").split()]
+        bad = [f for f in feats if not 0 <= f < d_sae]
+        if bad:
+            raise ValueError(f"features {bad} out of range 0..{d_sae - 1}")
+        picked = "chosen"
+    sel = torch.tensor(feats, device=dev)
+    dirs = [torch.stack([coder.write_dir(f, o) for f in feats]).to(dev).float() for o in range(len(coder.out_keys))]
+    extra_err = torch.zeros(len(feats))
+    zsel = torch.zeros(N, len(feats))
+    with torch.no_grad():
+        for i in range(0, N, 2048):
+            cap = chunk(i)
+            zf = coder.encode(cap[coder.in_key]).float()[:, sel]
+            zsel[i:i + 2048] = zf.cpu()
+            for o, (y, yh) in enumerate(coder.reconstruct(cap)):
+                resid = y - yh
+                extra_err += (2 * (zf * (resid @ dirs[o].T)) + zf ** 2 * (dirs[o] ** 2).sum(-1)).sum(0).cpu()
+    ev_drop = extra_err / var_tot
+    per, lines, plots, patch_rows, shown = {}, [], [], [], {}
+    for j, f in enumerate(feats):
+        items = VA.feature_items(zsel[:, j], refs, grid, files, inp.examples, grids=grids)
+        shown.update({it["name"]: it["grid"] for it in items if "grid" in it})
+        per[f] = {"freq": float(freq[f]), "mean_active": float(mean_active[f]), "max": float(mx[f]), "ev_drop": float(ev_drop[j]),
+                  "examples": [{k_: v for k_, v in it.items() if k_ not in ("img", "heat")} for it in items]}
+        lines.append(f"=== feature {f}: fires on {float(freq[f]):.3%} of patches, mean {float(mean_active[f]):.2f}, max {float(mx[f]):.2f}")
+        for n_, it in enumerate(items):
+            lines.append(f"  [{it['act']:7.2f}] {it['name']} patch ({it['r']}, {it['c']})")
+            patch_rows.append([f, n_ + 1, it["name"], it["r"], it["c"], round(it["act"], 3), f"{float(freq[f]):.3%}", float(f"{float(ev_drop[j]):.3g}")])
+        if items:
+            plots.append(VA.panel_figure(items, grid, f"feature {f}: top {len(items)} pictures (outlined = strongest patch, colour = activation over the picture)",
+                                         site=coder.in_key[1]))
+    wrote = ", ".join(f"{s_}@{l}" for l, s_ in coder.out_keys)
+    head = (f"{coder.kind} {aid} (reads {coder.in_key[1]} block {coder.in_key[0]}, writes {wrote}); explained variance of what it reconstructs, "
+            f"on this data: {ev_full:.3f}. Showing {len(feats)} {picked} features.")
+    plots.insert(0, P.bars([f"F{f}" for f in feats], [per[f]["ev_drop"] for f in feats],
+                           "Explained variance lost when one feature is removed", "feature", "EV lost"))
+    dead = [f for f in feats if cnt[f] == 0]
+    if dead:
+        notes.append(f"features {dead} never fire on this data: their rows are empty.")
+    table = P.table(["feature", "rank", "image", "patch row", "patch col", "activation", "feature fires on (patches)", "EV lost if removed"],
+                    patch_rows)
+    table["patch_show"] = VA.patch_show(inp.dataset, grid or grids[0], 2, 3, 4, grids=shown,     # the UI adds a "show" box to each row
+                                        site=coder.in_key[1])
+    return {"text": "\n".join([head, *notes, "", *lines]),
+            "table": table,
+            "plots": plots, "data": {"features": per, "explained_variance": ev_full, "patches": N, "top_patches": patch_rows}}
+
+
 def _report(aid: int, kind: str, layer: int, inp: FeatureIn, ctx):
     SESSION.require()
     coder = F.Coder(aid, layer)
@@ -131,6 +223,8 @@ def _report(aid: int, kind: str, layer: int, inp: FeatureIn, ctx):
         raise ValueError(f"artifact {aid} is a {coder.kind}, not a {kind}")
     li, si = coder.in_key
     dev = SESSION.device
+    if VA.is_vision_site(si) or D.is_images(inp.dataset):
+        return _vision_report(aid, coder, inp, ctx)
     texts = D.texts(inp.dataset, inp.max_texts)
     texts = [t for t in texts if t and t.strip()]
     if not texts:

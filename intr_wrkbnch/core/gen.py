@@ -7,15 +7,30 @@ from .hooks import STACK, Intervention
 from .session import SESSION
 
 
+def chat_text(tok, messages: list[dict], **kw) -> str:
+    """apply_chat_template as text. Some templates (LLaVA 1.5) only read content given as a list of parts and silently drop
+    a plain string, so when a message is missing from the result it is rendered again with parts."""
+    def render(msgs):
+        try:
+            return tok.apply_chat_template(msgs, tokenize=False, enable_thinking=False, **kw)
+        except TypeError:
+            return tok.apply_chat_template(msgs, tokenize=False, **kw)
+
+    text = render(messages)
+    if all(m["content"].strip() in text for m in messages):
+        return text
+    try:
+        parts = render([dict(m, content=[{"type": "text", "text": m["content"]}]) for m in messages])
+    except Exception:       # a template that only takes strings and rewrites them (e.g. escapes)
+        return text
+    return parts if all(m["content"].strip() in parts for m in messages) else text
+
+
 def format_prompt(prompt: str, chat: bool = False) -> str:
     """chat=True wraps the prompt in the model's chat template (thinking off for Qwen3)."""
     if not chat or not getattr(SESSION.tok, "chat_template", None):
         return prompt
-    kw = {"tokenize": False, "add_generation_prompt": True}
-    try:
-        return SESSION.tok.apply_chat_template([{"role": "user", "content": prompt}], enable_thinking=False, **kw)
-    except TypeError:
-        return SESSION.tok.apply_chat_template([{"role": "user", "content": prompt}], **kw)
+    return chat_text(SESSION.tok, [{"role": "user", "content": prompt}], add_generation_prompt=True)
 
 
 @torch.no_grad()
@@ -47,7 +62,7 @@ def forward(text: str, use_stack: bool = True, extra=None, capture=None, chat: b
     n = enc["input_ids"].shape[1]
     with STACK.run(use_stack=use_stack, extra=extra, capture=capture, prompt_len=n) as cap:
         logits = SESSION.model(**enc).logits[0].float().cpu()
-    toks = [SESSION.tok.decode([i]) for i in enc["input_ids"][0].tolist()]
+    toks = SESSION.token_labels(enc["input_ids"][0].tolist())
     return logits, {k: v[0][0] for k, v in cap.items()}, toks   # captures: (T, d)
 
 
@@ -55,7 +70,7 @@ def forward(text: str, use_stack: bool = True, extra=None, capture=None, chat: b
 def target_logprob(prompt: str, target: str, use_stack: bool = True, extra=None) -> dict:
     """log P(target | prompt): first-token prob and full-sequence prob (sum of token logprobs)."""
     tok = SESSION.tok
-    p_ids = tok(prompt)["input_ids"]
+    p_ids = SESSION.ids(prompt)
     t_ids = tok(target, add_special_tokens=False)["input_ids"]
     ids = torch.tensor([p_ids + t_ids], device=SESSION.device)
     with STACK.run(use_stack=use_stack, extra=extra, prompt_len=len(p_ids)):
@@ -73,7 +88,7 @@ def _left_batch(texts: list[str]):
     old = tok.padding_side
     tok.padding_side = "left"
     try:
-        return tok(texts, return_tensors="pt", padding=True).to(SESSION.device)
+        return SESSION.encode(list(texts))            # expands <image> on vision-language models
     finally:
         tok.padding_side = old
 
@@ -84,6 +99,8 @@ def batchable(ivs) -> bool:
         if i.kind == "patch":
             return False
         if isinstance(i.positions, (list, tuple)) and any(p >= 0 for p in i.positions):
+            return False
+        if i.positions in ("image", "text"):          # resolved from row 0's tokens; padding would shift the other rows
             return False
     return True
 

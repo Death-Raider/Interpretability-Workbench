@@ -5,18 +5,23 @@
 // in as a ghosted second architecture behind the first. Text + keyboard targets are DOM labels projected each frame.
 import * as THREE from '../vendor/three.module.js';
 import {OrbitControls} from '../vendor/OrbitControls.js';
-import {store, parseId, editClass, OVERLAY_TYPES} from './store.js';
+import {store, parseId, editClass, OVERLAY_TYPES, PLE, layerItems, addPoints, normName, weightKey} from './store.js';
 import {pendingItems} from './queue.js';
 import {api} from './api.js';
 import {toast} from './ui.js';
+import {legendPanel, SW} from './legend.js';
 import {latArc, toXYZ, COL as RCOL} from './rotview.js';
 
 const P = 12;                                                   // layer pitch along x
 const STREAM = {y: 9, z: 2.2};                                // stream top height, half depth
-const DIM = {norm: {w: 0.7, h: 1.5, d: 2.6}, attn: {w: 3.4, h: 3.8, d: 3.4}, mlp: {w: 3.9, h: 4.6, d: 3.4}};
+const DIM = {norm: {w: 0.7, h: 1.5, d: 2.6}, attn: {w: 3.4, h: 3.8, d: 3.4}, mlp: {w: 3.9, h: 4.6, d: 3.4}, group: {w: 3.2, h: 2.1, d: 4.4}};
 const LANE_Z = 8.5, SLOT_Z = 4, GHOST_Z = -30;
 const FOV = 35, MS = 450;
 const SLAB = {h: 18, d: 15, w: 1};                              // a layer seen from far away: a thin plate across the stream
+const IMG = 14;                                                 // side of the picture plane in the vision column (its right edge stays where the old 7-wide plane ended, so it grows leftwards, clear of V0)
+const IMG_DIR = new THREE.Vector3(0, .1, 1);                   // close-up of the picture: straight on, a touch from above
+const VIS = {z: -20, y: 5, pitch: 3, endX: -23, projX: -17, h: 10, d: 8};   // vision column of a vision-language model: behind the language model, running into the projector, which feeds the embedding
+const VIS_COLOR = '#7fc8e8';
 const CELL = .55;                                                 // world size of one perforation cell on a face
 const SPAN = matchMedia('(max-width: 760px)').matches ? 1 : 3;   // layers in view at the start: one fits a phone
 const DIR0 = new THREE.Vector3(-0.62, 0.5, 1).normalize();    // default view direction: three-quarter, from the front-left, a little above
@@ -113,7 +118,9 @@ function ivText(iv) {
 /** Where an external artifact reads/writes: [{layer, site, cond, dir}] */
 const cltLayers = m => { const l = m.layers; if (Array.isArray(l) && l.length === 2 && l[1] - l[0] > 1) return Array.from({length: l[1] - l[0] + 1}, (_, i) => +l[0] + i);
   return Array.isArray(l) ? l.map(Number) : typeof l === 'string' ? l.split(',').flatMap(part => (([a, b]) => Array.from({length: (b ?? a) - a + 1}, (_, i) => a + i))(part.trim().split('-').map(Number))).filter(Number.isFinite) : []; };   // '4-8', '21,22,23' or '4-6, 8'
-function sourcesOf(a) {
+const isVisSite = x => typeof x === 'string' && (x.startsWith('vis_') || x === 'proj_out');       // a site of the vision encoder / projector (VLMs): not a language-model layer
+const sourcesOf = a => sourcesRaw(a).map(s => isVisSite(s.site) ? {...s, vis: true} : s);          // vis: anchored to a vision block (layer = block index) or the projector
+function sourcesRaw(a) {
   const m = a.meta || {};
   if (a.type === 'crosscoder') return (m.sources || []).map(s => {
     if (Array.isArray(s)) return {layer: +s[0], site: s[1], cond: s.slice(2).join(' ')};
@@ -141,6 +148,7 @@ export function initScene(el) {
       </div>
       <button class="icon" data-act="flow" aria-pressed="${!reduced.matches}" aria-label="Animate the data flow" title="Moving light on the fibres and along the stream (off = still picture)">✦</button>
       <button data-act="trace" aria-pressed="false" title="Playhead: sweep through the layers, with the logit-lens predictions of each layer (shown on its own when a logit-lens run is drawn)">Trace</button>
+      <button data-act="legend" aria-pressed="false" title="What the colours, dots and lines mean, and the mouse and keys (?)">Legend</button>
       <button data-act="back" hidden aria-label="Back to layer view" title="Back (Escape)">← Back</button>
       <input type="range" min="0" max="0" value="0" aria-label="First layer in view" title="Slide along the layers">
       <span class="sc-read" aria-live="polite"></span>
@@ -157,17 +165,11 @@ export function initScene(el) {
       </div>
     </div>
     <div class="sc-over" hidden></div>
-    <div class="sc-legend" hidden></div>
-    <div class="sc-hint faint">wheel: slide layers · ctrl+wheel: zoom · drag: orbit · right/middle-drag or WASD/QE: pan · double-click: orbit around that point (on a block: components) · arrows: move focus</div>
+    <div class="sc-note" role="status" hidden></div>
     <div class="sc-stage"><canvas aria-hidden="true"></canvas><div class="sc-labels"></div><div class="sc-tip" hidden></div></div>`;
   const stage = el.querySelector('.sc-stage'), canvas = stage.querySelector('canvas'), labelsEl = stage.querySelector('.sc-labels');
-  const tip = stage.querySelector('.sc-tip'), legend = el.querySelector('.sc-legend'), overEl = el.querySelector('.sc-over');
-  // the legend is one line until clicked (it used to cover the lower third of the scene); the choice is remembered
-  let legendOpen = localStorage.getItem('wb.ui.legendOpen') === '1';
-  legend.addEventListener('click', () => {
-    legendOpen = !legendOpen; localStorage.setItem('wb.ui.legendOpen', legendOpen ? '1' : '0');
-    legend.classList.toggle('open', legendOpen); legend.title = legendOpen ? 'Click to collapse' : 'Click to read the whole legend';
-  });
+  const tip = stage.querySelector('.sc-tip'), note = el.querySelector('.sc-note'), overEl = el.querySelector('.sc-over');
+  const legend = legendPanel(el, el.querySelector('[data-act=legend]'));
   const playEl = el.querySelector('.sc-play'), spCard = playEl.querySelector('.sp-card'), spScrub = playEl.querySelector('.sp-scrub'), spRead = playEl.querySelector('.sp-read');
   const ctl = el.querySelector('.sc-ctl'), slider = ctl.querySelector('input'), read = ctl.querySelector('.sc-read');
   const fresh = st.view.span === 4;                           // the store's untouched default: open on the whole model instead
@@ -186,7 +188,8 @@ export function initScene(el) {
   scene.add(new THREE.HemisphereLight(0xf1ece2, 0x0a0a0a, 1.35));
   const sun = new THREE.DirectionalLight(0xffffff, 1.5); sun.position.set(-40, 80, 60); scene.add(sun);
   const controls = new OrbitControls(camera, canvas);
-  controls.enableZoom = false;                                   // the wheel slides layers; ctrl+wheel zooms (below)
+  controls.enableZoom = false;                                   // the wheel is handled below: smooth dolly towards the point under the cursor
+  controls.minDistance = 2; controls.maxDistance = 3000;
   // fingers have no wheel: let OrbitControls pinch-zoom for touch only (capture = before its own handler reads the flag)
   canvas.addEventListener('pointerdown', e => { controls.enableZoom = e.pointerType === 'touch'; }, {capture: true});
   canvas.addEventListener('wheel', () => { controls.enableZoom = false; }, {capture: true});
@@ -199,19 +202,19 @@ export function initScene(el) {
 
   const C = {};
   const readColours = () => Object.assign(C, {
-    stream: '#171716', norm: '#2d2b28', attn: '#43303a', mlp: '#2b3a2d', io: '#2f2d2a', ext: '#222220', edge: css('--block-edge'),
+    stream: '#171716', norm: '#2d2b28', attn: '#43303a', mlp: '#2b3a2d', group: '#4a3c22', io: '#2f2d2a', ext: '#222220', edge: css('--block-edge'),
     accent: css('--accent'), steer: css('--steer'), modified: css('--modified'), ablate: css('--ablate'), mixed: css('--text-2'), text: css('--text'),
   });
   readColours();
 
   // ---------- render on demand + camera tween
-  let need = false, tween = null, animOn = !reduced.matches, animReq = false, lastDraw = 0;
+  let need = false, tween = null, camTouch = -1e9, animOn = !reduced.matches, animReq = false, lastDraw = 0;
   const requestRender = () => { if (!need) { need = true; requestAnimationFrame(frame); } };
   const draw = () => { if (glow) { try { glow.render(scene, camera); return; } catch (e) { glow.dispose(); glow = null; renderer.setRenderTarget(null); } } renderer.render(scene, camera); };
   function frame(now) {
     need = false;
     if (tween) {
-      const k = tween.ms ? Math.min(1, (now - tween.t0) / tween.ms) : 1, e = ease(k);
+      const k = tween.ms ? Math.max(0, Math.min(1, (now - tween.t0) / tween.ms)) : 1, e = ease(k);
       controls.target.lerpVectors(tween.a.t, tween.b.t, e);
       camera.position.lerpVectors(tween.a.p, tween.b.p, e);
       camera.lookAt(controls.target);
@@ -242,6 +245,11 @@ export function initScene(el) {
     requestRender();
   }
   controls.addEventListener('change', () => { if (!tween) requestRender(); });
+  // the user taking the camera (wheel, drag, WASD) always wins: it cancels a running fly-to, and automatic re-framing that was scheduled
+  // earlier (a timer, a tool result arriving) is dropped if the user has touched the camera since
+  const userCam = () => { tween = null; camTouch = performance.now(); };
+  const autoFly = fn => { if (performance.now() - camTouch > 2500) fn(); };
+  canvas.addEventListener('pointerdown', userCam, {capture: true});
   el.sceneDebug = () => ({cam: camera.position.toArray(), target: controls.target.toArray(), frontZ, ghostZ, view: {...st.view}, bay: bay && {L: bay.L, mod: bay.mod, s: bay.s, W: bay.W, extra: bay.extra}, split: SPLIT.value.toArray(), open: OPEN.value,
     wide: world.children.map((o, i) => { const b = new THREE.Box3().setFromObject(o), z = b.getSize(new THREE.Vector3()); return {i, t: o.type, vis: o.visible, trough: o === trough, x0: +b.min.x.toFixed(1), x1: +b.max.x.toFixed(1), y: +((b.min.y + b.max.y) / 2).toFixed(1), z: +((b.min.z + b.max.z) / 2).toFixed(1), w: +z.x.toFixed(1), h: +z.y.toFixed(1), d: +z.z.toFixed(1), oid: o.userData?.oid}; }).filter(o => o.w > 30)});
 
@@ -249,6 +257,10 @@ export function initScene(el) {
   const layers = () => st.structure?.layers || [];
   const nL = () => layers().length;
   const spanOf = () => Math.max(1, Math.min(st.view.span || 3, nL()));
+  const itemsOf = L => layerItems(layers()[L]?.modules || []);                    // the layer's parts as drawn (Gemma's per-layer-embedding modules are one box)
+  const itemName = (L, name) => itemsOf(L).find(m => m.kind === 'group' && m.children.some(c => c.name === name))?.name ?? name;
+  const crowded = (s = st.structure) => layerItems(s?.layers?.[0]?.modules || []).length > 5;      // many parts per layer: fewer layers in view, so each has room
+  const defSpan = s => crowded(s) ? Math.min(2, SPAN) : SPAN;
   const clampFirst = f => Math.max(0, Math.min(f, nL() - spanOf()));
   const setView = patch => {
     const v = {...st.view, ...patch};
@@ -258,7 +270,7 @@ export function initScene(el) {
   };
   const allArts = () => Object.values(st.artifacts || {}).flat();
   const artById = id => allArts().find(a => a.id === id);
-  const modOfSel = () => { const p = parseId(st.selection); return p?.kind === 'mod' ? {layer: p.layer, mod: p.path.split('.')[0]} : null; };
+  const modOfSel = () => { const p = parseId(st.selection); return p?.kind === 'mod' ? {layer: p.layer, mod: itemName(p.layer, p.path.split('.')[0])} : null; };
   function setLevel(level) {               // leaving an opened block folds it back first (the unfold in reverse), then changes level
     if (st.view.level === 'component' && level !== 'component') return closeThen(() => setLevelNow(level));
     setLevelNow(level);
@@ -291,14 +303,25 @@ export function initScene(el) {
     const up = Math.ceil(n / 2), dn = n - up, zs = (k, i) => (i - (k - 1) / 2) * 2.2;
     return [...Array.from({length: up}, (_, i) => [BAY.lift, zs(up, i)]), ...Array.from({length: dn}, (_, i) => [-BAY.lift, zs(dn, i)])];
   }
-  const extent = nodes => ({hi: Math.max(1.5, ...nodes.map(n => n.y + n.h / 2)) + BAY.lab, lo: Math.max(1.5, ...nodes.map(n => n.h / 2 - n.y)) + BAY.lab,
+  const extent = nodes => ({hi: Math.max(1.5, ...nodes.map(n => n.y + n.h / 2 + (n.under ? 0 : n.lo || 0))) + BAY.lab, lo: Math.max(1.5, ...nodes.map(n => n.h / 2 - n.y + (n.under ? n.lo || 0 : 0))) + BAY.lab,
                             halfD: Math.max(1.5, ...nodes.map(n => Math.abs(n.z) + n.d / 2)) + .4});
-  function planBay(mm) {
+  function planChain(mm) {                       // a grouped side branch (Gemma's per-layer input): its real modules one after another above the stream
+    const nodes = [], edges = [], step = 3.6;
+    mm.children.forEach((c, i) => {
+      const big = c.kind === 'proj';
+      nodes.push({key: c.name, c, role: 'post', u: BAY.padL + 1 + i * step, y: BAY.lift, z: 0, w: big ? BAY.th : .4, h: big ? BAY.pw : BAY.nw, d: big ? BAY.pw : BAY.nw, col: i, lo: (i % 2) * 1.1, under: false});
+      edges.push({a: i ? mm.children[i - 1].name : 'tap', b: c.name, stage: i, str: .7});
+    });
+    edges.push({a: mm.children.at(-1).name, b: 'ring', stage: mm.children.length, str: .85});
+    return {nodes, edges, W: BAY.padL + 1 + (mm.children.length - 1) * step + BAY.padR + 1, cols: mm.children.length - 1, stages: mm.children.length, ...extent(nodes), lo: 4.2};
+  }
+  function planBay(mm, nHeads) {                 // nHeads: the head count of a module that is not in the language model (the vision encoder); else the language model's
     if (mm.moe) return planMoE(mm);
-    const kids = (mm.children || []).filter(c => c.kind !== 'rotary' && (Object.keys(c.params || {}).length || c.kind === 'act'));   // dropouts etc. carry nothing
+    if (mm.kind === 'group') return planChain(mm);
+    const kids = (mm.children || []).filter(c => c.kind !== 'rotary' && (Object.keys(c.params || {}).length || c.kind === 'act' || c.kind === 'proj'));   // dropouts etc. carry nothing (a projection whose weight is nested, e.g. a clippable linear, still is a part)
     if (!kids.length) return null;                                   // a norm / a leaf module: nothing to unfold, the plate stays
-    const outs = kids.filter(c => OUT_RE.test(leaf(c)) && c.params?.weight);
-    const projs = kids.filter(c => !outs.includes(c) && c.params?.weight && c.kind !== 'norm');
+    const outs = kids.filter(c => OUT_RE.test(leaf(c)) && (c.params?.weight || c.kind === 'proj'));
+    const projs = kids.filter(c => !outs.includes(c) && (c.params?.weight || c.kind === 'proj') && c.kind !== 'norm');
     const posts = kids.filter(c => !outs.includes(c) && !projs.includes(c));
     const nodes = [], edges = [], by = {}, add = n => { nodes.push(n); by[n.key] = n; return n; }, pre = c => leaf(c).split('_')[0];
     let u = BAY.padL + 1;
@@ -319,7 +342,7 @@ export function initScene(el) {
         if (ok) { edges.push({a: src.name, b: p.name, stage: 1, str: .6}); lastOf[src.name] = p.name; }
       }
     }
-    const nh = mm.kind === 'attn' ? (+st.structure?.model?.n_heads || 0) : 0; let heads = null;
+    const nh = mm.kind === 'attn' ? (nHeads ?? (+st.structure?.model?.n_heads || 0)) : 0; let heads = null;
     if (nh) {                                                          // the heads: a ring round the stream (y-z plane)
       u += BAY.gap;
       let hb = .9, R = nh * hb * 1.7 / (2 * Math.PI);
@@ -339,6 +362,9 @@ export function initScene(el) {
     if (heads) for (let h = 0; h < nh; h++) { for (const k of sinks) edges.push({a: k, b: `H${h}`, stage: 2, str: .09}); edges.push({a: `H${h}`, b: out0, stage: 3, str: .4, head: h}); }
     else for (const k of sinks) edges.push({a: k, b: out0, stage: 2, str: .6});
     for (const c of outs) edges.push({a: c.name, b: 'ring', stage: heads ? 4 : 3, str: .85});
+    const rows = {};                                                   // parts side by side (q / k / v ...): every other name sits a step further out, so the labels never collide
+    for (const n of nodes) if (n.c) (rows[`${n.u}|${n.y}`] ||= []).push(n);
+    for (const g of Object.values(rows)) if (g.length > 1) g.sort((a, b) => a.z - b.z).forEach((n, i) => { n.lo = (i % 2) * 1.1; });
     return {nodes, edges, heads, W: u + BAY.th / 2 + BAY.padR + (outs.length ? 0 : 1.6), cols: 3, stages: heads ? 4 : 3, ...extent(nodes)};
   }
   function planMoE(mm) {
@@ -377,7 +403,8 @@ export function initScene(el) {
     const f = st.view.level === 'component' ? st.view.focus : null;
     let shift = 0;                                                   // room made by the opened block: everything after it moves right by this
     for (const l of layers()) {
-      const mods = l.modules || [], x0 = l.index * P + shift, gaps = mods.map(m => (m.kind === 'attn' || m.kind === 'mlp') ? 1.3 : 0.5);
+      const mods = layerItems(l.modules || []), x0 = l.index * P + shift, adds = addPoints(mods, l.adds_after), gaps = mods.map((m, i) => adds.has(i) ? 1.3 : mods.length > 5 ? .8 : .5);
+      const rings = [];
       const nat = mods.reduce((s, m, i) => s + (DIM[m.kind]?.w ?? 1) + gaps[i], 0), k = (P - 1.4) / nat;
       let x = x0 + 0.9, extra = 0; const out = {};
       mods.forEach((m, i) => {
@@ -386,10 +413,12 @@ export function initScene(el) {
           const plan = planBay(m);
           if (plan) { extra = Math.max(0, plan.W - w0); bay = {...plan, L: l.index, mod: m.name, s: x, extra}; w = w0 + extra; }
         }
-        out[m.name] = {x0: x, x1: x + w, w0, kind: m.kind, m, dim: DIM[m.kind] ?? DIM.norm, ring: gaps[i] > 1 ? x + w + gaps[i] * k * 0.5 : null};
+        out[m.name] = {x0: x, x1: x + w, w0, kind: m.kind, m, dim: DIM[m.kind] ?? DIM.norm, ring: null};
+        if (adds.has(i)) rings.push({i, x: x + w + gaps[i] * k * 0.5});
         x += w + gaps[i] * k;
       });
-      layout[l.index] = {x0, x1: x0 + P + extra, mods: out};
+      mods.forEach((m, i) => { if (m.kind !== 'norm') out[m.name].ring = rings.find(r => r.i >= i)?.x ?? null; });   // where this part's output joins the stream (after its post norm, when there is one)
+      layout[l.index] = {x0, x1: x0 + P + extra, mods: out, rings: rings.map(r => r.x)};
       shift += extra;
     }
   }
@@ -397,6 +426,7 @@ export function initScene(el) {
   const modOf = (L, kind) => Object.values(layout[L]?.mods || {}).find(m => m.kind === kind);
   /** World point of a site on layer L (column z offset zc). */
   function sitePoint(L, site, zc = 0) {
+    if (isVisSite(site)) return new THREE.Vector3(site === 'proj_out' ? (visPts?.projX ?? VIS.projX) : visPts?.blocks[L] ?? VIS.endX, VIS.y, VIS.z);   // a vision block / the projector, never the language-model layer with that index
     const l = layout[L]; if (!l) return null;
     const ring = kind => { const m = modOf(L, kind); return m?.ring != null ? new THREE.Vector3(m.ring, STREAM.y, zc) : null; };
     const top = kind => { const m = modOf(L, kind); return m ? new THREE.Vector3((m.x0 + m.x1) / 2, STREAM.y + m.dim.h, zc) : null; };
@@ -429,15 +459,27 @@ export function initScene(el) {
     m.userData = {oid}; world.add(m); if (oid) pick.push(m);
     return m;
   }
+  // screen pixels between neighbouring language-model layers / vision blocks (the narrower end of the row, re-measured every frame): a row of
+  // labels thins out (every k-th) until they no longer overlap, and fills in again when zoomed in; `every` is the least thinning (the old fixed rule)
+  let pxLM = 99, pxVis = 99; const LAB_PX = 36;
+  const labStep = (every, px) => Math.max(every, Math.ceil(LAB_PX / Math.max(px, 1)));
+  function measurePitch(w, h) {
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), px = (x, z, dx) => { a.set(x, 0, z).project(camera); b.set(x + dx, 0, z).project(camera); return a.z < 1 && b.z < 1 ? Math.hypot((b.x - a.x) * w / 2, (b.y - a.y) * h / 2) : 99; };
+    const n = nL(), nv = visBlocks(), zl = STREAM.z + 1.4, zv = VIS.z + VIS.d / 2 + 1.2;
+    pxLM = n ? Math.min(px(0, zl, P), px(n * P, zl, P)) : 99;
+    pxVis = nv ? Math.min(px(VIS.endX - (nv - 1) * VIS.pitch, zv, VIS.pitch), px(VIS.endX, zv, VIS.pitch)) : 99;
+  }
   const arc = (a, b, lift) => { const mid = a.clone().lerp(b, .5); mid.y = Math.max(a.y, b.y) + lift; return [a, mid, b]; };
   /** DOM label at a world point. kind: 'btn' (focusable object), 'txt'; when(level) decides visibility. under: hangs below the point.
-   *  prio: takes part in the screen-space dodge (0 = always placed, then 1, 2 ...; a label that finds no free spot hides, its box keeps the tooltip) */
-  function label(p, text, {oid, cls = '', aria, when = () => true, dy = 0, x, under = false, prio} = {}) {
+   *  prio: takes part in the screen-space dodge (0 = always placed, then 1, 2 ...; a label that finds no free spot hides, its box keeps the tooltip)
+   *  over: world segments [a, b] (the top edges of a row) the whole width of the label stays above
+   *  clamp: the label is kept inside the stage (a wide title near the edge slides in instead of being cut off) */
+  function label(p, text, {oid, cls = '', aria, when = () => true, dy = 0, x, under = false, prio, clamp = false, ks, over} = {}) {
     const node = document.createElement(oid ? 'button' : 'span');
     node.className = `sl ${cls}`; node.textContent = text; node.hidden = true;
     if (oid) { node.dataset.oid = oid; node.tabIndex = -1; node.setAttribute('aria-label', aria || text); node.title = aria || text; }
     labelsEl.appendChild(node);
-    labels.push({node, p, when, dy, x: x ?? p.x, under, prio});
+    labels.push({node, p, when, dy, x: x ?? p.x, under, prio, clamp, ks, over});
     return node;
   }
   function ring(x, zc, ghost) {
@@ -462,8 +504,8 @@ export function initScene(el) {
         for (const m of Object.values(lay.mods)) {
           if (m.kind === 'attn' || m.kind === 'mlp') box((m.x0 + m.x1) / 2, STREAM.y - m.dim.h, zc, .5, m.dim.h * 2, m.dim.d * 2.2, new THREE.Color(C[m.kind]).multiplyScalar(.9), {ghost: true, tint: new THREE.Color(C[m.kind]).multiplyScalar(1.3)});
           else box((m.x0 + m.x1) / 2, STREAM.y - 1.3, zc, m.x1 - m.x0, 2.6, 3.4, C[m.kind] || C.norm, {ghost: true});
-          if (m.ring != null) ring(m.ring, zc, true);
         }
+        for (const x of lay.rings) ring(x, zc, true);
       }
       return;
     }
@@ -474,7 +516,7 @@ export function initScene(el) {
     for (const l of layers()) {
       const L = l.index, lay = layout[L];
       label(new THREE.Vector3((lay.x0 + lay.x1) / 2, 0, STREAM.z + 1.4), `L${L}`, {oid: `resid:${L}`, aria: `L${L} residual stream (${l.modules.map(m => m.name).join(', ')})${edits[L] ? (edits[L].cls === 'mixed' ? ', mixed edits' : ', edited') : ''}`, cls: `lay${edits[L] ? ` cl-${edits[L].cls}${edits[L].off ? ' off' : ''}` : ''}`,
-        when: lvl => lvl !== 'model' || L % every === 0 || edits[L]});
+        when: lvl => lvl !== 'model' || L % labStep(every, pxLM) === 0 || edits[L]});
       const moe = l.modules.some(m => m.moe), ed = edits[L];
       const base = ed && !ed.off ? C[ed.cls] : moe ? '#f2a6c8' : '#9fd27a';
       const slab = box((lay.x0 + lay.x1) / 2, 0, 0, SLAB.w, SLAB.h, SLAB.d, new THREE.Color(base).multiplyScalar(.22), {glass: true, tint: new THREE.Color(base).lerp(new THREE.Color('#ffffff'), .15),
@@ -483,24 +525,345 @@ export function initScene(el) {
       slabs.push(slab);
       const kids0 = world.children.length;
       for (const m of Object.values(lay.mods)) {
-        const oid = `mod:${L}:${m.m.name}`, aria = `L${L} ${m.m.name} ${m.m.type}`;
+        const oid = `mod:${L}:${m.m.name}`, aria = m.kind === 'group' ? `L${L} per-layer input (${m.m.children.map(c => c.name).join(' → ')}): click to open` : `L${L} ${m.m.name} ${m.m.type}`;
         const opened = bay?.L === L && bay.mod === m.m.name;          // its plate is replaced by its parts (buildChildren); a module with nothing to unfold keeps its plate
         if (opened) { /* the bay */ } else if (m.kind === 'attn' || m.kind === 'mlp') box((m.x0 + m.x1) / 2, STREAM.y - m.dim.h, 0, .5, m.dim.h * 2, m.dim.d * 2.2, new THREE.Color(C[m.kind]).multiplyScalar(.4), {oid, aria, glass: true, tint: new THREE.Color(C[m.kind]).multiplyScalar(1.3)});   // a plate the stream passes through
+        else if (m.kind === 'group') box((m.x0 + m.x1) / 2, STREAM.y - m.dim.h, 0, m.x1 - m.x0, m.dim.h * 2, m.dim.d, C.group, {oid, aria, glass: true, tint: new THREE.Color(C.group).multiplyScalar(2.2)});   // the abstract box of a side branch
         else box((m.x0 + m.x1) / 2, STREAM.y - 1.3, 0, m.x1 - m.x0, 2.6, 3.4, C[m.kind] || C.norm, {oid, aria});                                              // a norm: a collar round the stream
-        if (m.ring != null) { const rg = ring(m.ring, 0); rg.userData.ringL = L; ringMeshes.push(rg); }
-        if (!opened) label(new THREE.Vector3((m.x0 + m.x1) / 2, STREAM.y + m.dim.h, 0), m.kind === 'norm' ? m.m.name.replace('post_attention_layernorm', 'post-attn norm').replace('input_layernorm', 'input norm') : m.m.name,
-          {oid, aria, cls: m.kind === 'norm' ? 'mod norm' : 'mod', when: lvl => lvl === 'component' ? st.view.focus?.layer === L : lvl === 'layer' && spanOf() <= (m.kind === 'norm' ? 3 : 4)});
+        if (opened) continue;
+        const cx = (m.x0 + m.x1) / 2;
+        if (m.kind === 'norm') label(new THREE.Vector3(cx, STREAM.y - 3, 0), normName(m.m.name), {oid, aria, cls: 'norm', under: true, prio: 3, ks: [0, 1],          // norms are secondary: under the stream, shown only where there is room (hover names them too)
+          when: lvl => lvl === 'component' ? st.view.focus?.layer === L : lvl === 'layer' && spanOf() <= 3 && L >= st.view.first && L < st.view.first + spanOf()});
+        else label(new THREE.Vector3(cx, STREAM.y + m.dim.h, 0), m.m.name === PLE ? 'per-layer input' : m.m.name,
+          {oid, aria, cls: 'mod', prio: 1, when: lvl => lvl === 'component' ? st.view.focus?.layer === L : lvl === 'layer' && spanOf() <= 4});
       }
+      for (const x of lay.rings) { const rg = ring(x, 0); rg.userData.ringL = L; ringMeshes.push(rg); }
       for (let i = kids0; i < world.children.length; i++) detail.push(world.children[i]);
     }
+  }
+
+  // ---------- vision-language models: the vision encoder's blocks (a smaller stack behind the language model), the projector, the image
+  // image -> V0 ... Vn-1 -> projector -> a link into the embedding of the language model. Text-only models have no st.structure.vision: nothing is drawn.
+  let visBox = null, visImg = {name: null, el: null, loading: null}, visPts = null, visLink = null;   // visPts: {blocks: x of each block, y, z, projX} and visLink: the curve of the projector -> LM tube, for anchors and the image-pass glow
+  const visBlocks = () => st.structure?.vision?.n_layers || 0;
+  const visX0 = () => VIS.endX - (visBlocks() - 1) * VIS.pitch - 11;      // left edge of the column (the image stands there)
+  function loadVisImage(name) {                                            // the processed image as the encoder sees it: fetched once per image, then drawn as a plane
+    if (visImg.loading === name) return;
+    visImg.loading = name;
+    const im = new Image();
+    im.onload = () => { if (visImg.loading === name) { visImg = {name, el: im, loading: null}; build(); } };
+    im.onerror = () => { if (visImg.loading === name) { visImg = {name, el: null, loading: null}; } };
+    const [nm, ver] = [name.slice(0, name.lastIndexOf('#')), name.slice(name.lastIndexOf('#') + 1)];
+    im.src = '/api/model/image?_=' + encodeURIComponent(nm) + '&v=' + encodeURIComponent(ver);
+  }
+  // ---------- a vision tool's per-patch result (data.patch_grid) painted over the image plane
+  // visHeat = {grid: the tool's patch_grid, tool, run_id, hidden, canvas}; cleared when the image changes. Text-only models never draw it.
+  let visHeat = null, heatBox = null, imgBox = null;
+  // per-block marks of the last result (cleared by the next result / a model change): visRew = {vals: {block: rewrite}, max} from vision_layers, visFocus = a block index | 'proj' the result is about,
+  // visPatch = {r0, c0, r1, c1, until, mesh}: a patch block outlined on the picture (event wb:showpatch)
+  let visRew = null, visFocus = null, visPatch = null, visPatchT = 0;
+  const HEAT_SEQ = ['#16324a', VIS_COLOR, '#ffe08a'], HEAT_NEG = '#338ced', HEAT_POS = '#e76624';      // sequential: deep blue -> the vision colour -> pale gold; diverging: blue - clear - orange
+  const heatSpan = g => { const v = g.values.flat().filter(Number.isFinite); const lo = Number.isFinite(g.vmin) ? g.vmin : Math.min(...v), hi = Number.isFinite(g.vmax) ? g.vmax : Math.max(...v); return g.diverging ? {lo: -Math.max(Math.abs(lo), Math.abs(hi), 1e-9), hi: Math.max(Math.abs(lo), Math.abs(hi), 1e-9)} : {lo, hi: hi > lo ? hi : lo + 1e-9}; };
+  function heatColor(g, span, x) {        // -> [r, g, b, a] (0..255); alpha carries the "semi-transparent"
+    if (!Number.isFinite(x)) return [0, 0, 0, 0];
+    const c = new THREE.Color();
+    if (g.diverging) {
+      const t = Math.max(-1, Math.min(1, x / span.hi));
+      c.set(t < 0 ? HEAT_NEG : HEAT_POS); return [c.r * 255, c.g * 255, c.b * 255, 235 * Math.abs(t) ** .8];
+    }
+    const t = Math.max(0, Math.min(1, (x - span.lo) / (span.hi - span.lo))), k = t < .5 ? 0 : 1;
+    c.set(HEAT_SEQ[k]).lerp(new THREE.Color(HEAT_SEQ[k + 1]), t * 2 - k);
+    return [c.r * 255, c.g * 255, c.b * 255, 90 + 150 * t];
+  }
+  function paintHeat(g) {
+    const R = g.rows, C = g.cols, px = Math.max(6, Math.min(24, Math.floor(512 / Math.max(R, C)))), span = heatSpan(g);
+    const cv = document.createElement('canvas'); cv.width = C * px; cv.height = R * px; const cx = cv.getContext('2d');
+    for (let i = 0; i < R; i++) for (let j = 0; j < C; j++) { const [r, gg, b, a] = heatColor(g, span, g.values[i][j]); cx.fillStyle = `rgba(${r | 0},${gg | 0},${b | 0},${(a / 255).toFixed(3)})`; cx.fillRect(j * px, i * px, px, px); }
+    return cv;
+  }
+  const heatPanel = document.createElement('div');          // legend + label + hide toggle, shown only while a result is on the image
+  heatPanel.className = 'sc-vheat'; heatPanel.hidden = true;
+  heatPanel.style.cssText = 'position:absolute;right:var(--sp-3);bottom:26px;z-index:2;max-width:300px;padding:6px 8px;font-size:var(--fs-s);color:var(--text-2);background:rgba(14,14,13,.78);backdrop-filter:blur(12px);border-radius:var(--r-m);flex-direction:column;gap:4px';
+  el.appendChild(heatPanel);
+  function heatUI() {
+    const g = visHeat?.grid;
+    heatPanel.hidden = !g || !visBlocks();
+    heatPanel.style.display = heatPanel.hidden ? 'none' : 'flex';
+    if (heatPanel.hidden) return;
+    const span = heatSpan(g), fmt = x => Math.abs(x) >= 100 ? x.toFixed(0) : Math.abs(x) >= 1 ? x.toFixed(2) : x.toPrecision(2);
+    const bar = g.diverging ? `linear-gradient(90deg, ${HEAT_NEG}, rgba(255,255,255,.12), ${HEAT_POS})` : `linear-gradient(90deg, ${HEAT_SEQ.join(', ')})`;
+    heatPanel.innerHTML = `<div style="display:flex;gap:6px;align-items:center"><b style="flex:1">on the image · ${visHeat.tool}</b><button type="button" class="vheat-z" title="fly the camera to a close-up of the picture" style="cursor:pointer">zoom to image</button><button type="button" class="vheat-t" aria-pressed="${!visHeat.hidden}" title="show / hide the heatmap on the image plane" style="cursor:pointer">${visHeat.hidden ? 'show' : 'hide'}</button></div>` +
+      `<div style="max-height:4.6em;overflow:hidden" title="${esc2(g.label || '')}">${esc2(short(g.label || '', 120))}</div>` +
+      `<div style="height:8px;border-radius:4px;background:${bar}"></div><div style="display:flex;justify-content:space-between" class="num"><span>${fmt(span.lo)}</span><span>${fmt(span.hi)}</span></div>` +
+      `<div class="faint" data-vheat-hover>${HEAT_HINT}</div>`;
+    heatPanel.querySelector('.vheat-t').onclick = () => { visHeat.hidden = !visHeat.hidden; heatUI(); build(); };
+    heatPanel.querySelector('.vheat-z').onclick = () => { if (!flyToImage()) toast('the picture is not drawn yet', 'info'); };
+  }
+  const HEAT_HINT = 'hover the image: <i>img r,c</i> · value · click: copy token position';
+  const esc2 = s => String(s).replace(/[&<>"]/g, ch => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[ch]));
+  let heatHoverOn = false;                 // t = a readout, null = back to the hint (the pointer left the picture, or a new result came)
+  const heatHover = t => {
+    const n = heatPanel.querySelector('[data-vheat-hover]'); if (!n) return;
+    if (t) { n.textContent = t; heatHoverOn = true; } else if (heatHoverOn) { n.innerHTML = HEAT_HINT; heatHoverOn = false; }
+  };
+  const flyToImage = () => { if (!imgBox || !visBlocks()) return false; frameBox(imgBox, IMG_DIR.clone()); return true; };
+  // vision_layers: per block 1 - cos (the table's rows "block N", or data.blocks / data.rewrite when the tool sends them) -> {vals: {block: rewrite}, max}
+  function rewriteOf(res) {
+    const vals = {}, d = res?.data, put = (b, v) => { b = +b; v = +v; if (Number.isInteger(b) && b >= 0 && Number.isFinite(v) && v >= 0) vals[b] = v; };
+    if (Array.isArray(d?.blocks)) d.blocks.forEach((r, i) => put(r.block ?? r.index ?? r.layer ?? i, r.rewrite ?? r.rew));
+    else if (Array.isArray(d?.rewrite)) { const o = d.rewrite.length > visBlocks() && d.rewrite[0] == null ? 1 : 0; d.rewrite.forEach((v, i) => { if (v != null && i >= o) put(i - o, v); }); }
+    else for (const r of res?.table?.rows || []) { const m = /^block (\d+)$/.exec(String(r[0])); if (m && r[2] !== '' && r[2] != null) put(m[1], r[2]); }
+    const ks = Object.keys(vals); if (!ks.length) return null;
+    return {vals, max: Math.max(...ks.map(k => vals[k]), 1e-9)};
+  }
+  // which vision block ('proj' = the projector) a result is about: a vis_* site + layer (patch_activations, collect_activations ...) or a coder on one
+  function visTargetOf(res, inputs) {
+    const d = res?.data || {}, n = visBlocks(), site = d.site ?? inputs?.site, lay = d.layer ?? inputs?.layer;
+    if (isVisSite(site)) { if (site === 'proj_out') return 'proj'; let L = Number(lay); if (!Number.isFinite(L)) return null; if (L < 0) L += n; return L >= 0 && L < n ? L : null; }
+    const aid = Number(inputs?.sae ?? inputs?.transcoder ?? inputs?.coder ?? inputs?.crosscoder), a = Number.isFinite(aid) ? artById(aid) : null, src = a ? sourcesOf(a) : [];
+    if (src.length && src.every(x => x.vis)) return src[0].site === 'proj_out' ? 'proj' : src[0].layer;
+    return null;
+  }
+  function clearVisPatch() { clearTimeout(visPatchT); if (visPatch?.mesh) { world.remove(visPatch.mesh); dispose(visPatch.mesh); } visPatch = null; }
+  window.addEventListener('wb:toolresult', ev => {
+    const {tool, res, inputs} = ev.detail || {}, g = res?.data?.patch_grid;
+    tip.hidden = true; heatHover(null);                                  // a stale readout / tooltip of the previous result goes
+    const grid = g && Array.isArray(g.values) && g.rows && g.cols ? g : null;
+    const rew = tool === 'vision_layers' ? rewriteOf(res) : null, foc = visTargetOf(res, inputs);
+    const marks = !!(visRew || visFocus != null || rew || foc != null);
+    visRew = rew; visFocus = foc; clearVisPatch();
+    if (!grid && !marks) return;
+    if (grid) { visHeat = {grid, tool, run_id: res.run_id ?? null, hidden: false, canvas: paintHeat(grid)}; heatUI(); }
+    if (!visBlocks()) return;
+    build();
+    if (grid && imgBox) autoFly(flyToImage);                              // shown on the image: close-up of the picture
+    else if ((rew || foc != null) && visBox) autoFly(() => frameBox(visBox));
+  });
+  // a result table row asks for a patch block: outline it on the picture for a few seconds and fly there ({r0, c0, r1, c1} inclusive, in the image's patch grid)
+  window.addEventListener('wb:showpatch', ev => {
+    const q = ev.detail || {}, r0 = +q.r0, c0 = +q.c0; if (![r0, c0].every(Number.isFinite) || !visBlocks()) return;
+    clearVisPatch();
+    visPatch = {r0, c0, r1: Number.isFinite(+q.r1) ? +q.r1 : r0, c1: Number.isFinite(+q.c1) ? +q.c1 : c0, rows: +q.rows || 0, cols: +q.cols || 0};
+    build(); flyToImage();
+    const mine = visPatch; visPatchT = setTimeout(() => { if (visPatch === mine) { clearVisPatch(); requestRender(); } }, 7000);
+  });
+  /** what the pointer is over on the heat plane: {r, c, v, token} from the ray's uv hit, or null */
+  function heatAt(o) {
+    const g = visHeat?.grid, ip = g && o?.userData.heat ? ray.intersectObject(o, false)[0] : null;
+    if (!ip?.uv) return null;
+    const c = Math.min(g.cols - 1, Math.floor(ip.uv.x * g.cols)), r = Math.min(g.rows - 1, Math.floor((1 - ip.uv.y) * g.rows));
+    return {r, c, v: g.values[r][c], token: Number.isFinite(g.pos0) ? g.pos0 + r * g.cols + c : null};
+  }
+
+  // an opened vision block: the same unfold as a language-model layer. Its modules sit in a row along the stream (norm collars, the attention bay with
+  // its ring of heads, the MLP bay); what lies before it slides aside; the stream tube runs through all of it. visShift: {o|p, x} = final x of what moves.
+  let visOpenK = null, visShift = [], visE = 0, visER = 0, visOpenBox = null;     // visE: how far what lies before the opened block slides left; visER: how far what lies after it (and the projector) slides right
+  const visHeads = v => {                                              // heads of the vision config (the server's field when it sends one, else read off the width)
+    const n = +(v.n_heads ?? v.num_attention_heads ?? v.heads); if (n > 0) return n;
+    for (const hd of [72, 64, 80, 96, 128, 48, 32]) if (v.d % hd === 0 && v.d / hd >= 4) return v.d / hd;
+    return 12;
+  };
+  // the same two steps as the language model's layer -> component views: first the block opens into its abstract parts (norm, attention, norm, MLP: plates and
+  // collars along the stream); then clicking attention / MLP opens that one into its real parts (the bay of planBay). visSub = the name of the module opened, or null.
+  let visSub = null, visE0 = 0, visER0 = 0, visBay = null;
+  const visModule = name => (st.structure?.vision?.modules || []).find(m => m.name === name);
+  const visCanOpen = name => { const m = visModule(name); return !!m && (m.kind === 'attn' || m.kind === 'mlp') && !!planBay(m, visHeads(st.structure.vision)); };
+  let visOpenAt = -1e9;                 // when a vision block / part last opened: the second press of a double-click cancels the fly-to it started, so dblclick frames it again
+  function setVisOpen(k, sub = null) {
+    if (k != null && !(k >= 0 && k < visBlocks())) k = null;
+    if (k == null || !visCanOpen(sub)) sub = null;
+    if (k === visOpenK && sub === visSub && k != null) return;
+    const same = k != null && k === visOpenK, up = same && visSub != null && sub == null;     // up: the module folds back to the abstract view (as component -> layer)
+    const go = keep => { visE0 = keep ? visE : 0; visER0 = keep ? visER : 0; visOpenK = k; visSub = sub; visOpenAt = performance.now(); build(); const bx = k != null ? visOpenBox : visBox; if (bx) frameBox(bx, k != null ? DIRC.clone() : null); };
+    if (visOpenK != null && (!same || up)) closeThen(() => go(false)); else go(same);
+  }
+  function visClick(pp) {                                              // a click on vision part pp = parseId(oid): the block toggles; attention / MLP of the open block step in / out
+    if (!pp.path) return setVisOpen(visOpenK === pp.vl ? null : pp.vl);
+    if (pp.path.includes('.') || !visCanOpen(pp.path)) return;
+    setVisOpen(pp.vl, visOpenK === pp.vl && visSub === pp.path ? null : pp.path);
+  }
+  function planVis(v, sub) {                    // the modules in the order given (execution order), with a "+" ring after each one named by adds_after
+    const parts = [], nh = visHeads(v), mods = v.modules || [], adds = addPoints(mods, v.adds_after); let total = 1.2;
+    mods.forEach((m, i) => {
+      const block = m.kind === 'attn' || m.kind === 'mlp', pb = block && m.name === sub ? planBay(m, nh) : null;
+      const w = pb ? pb.W : block ? 1 : .8, gap = adds.has(i) ? 2 : pb ? 1.4 : 1.6;
+      parts.push({m, pb, plate: block && !pb, collar: !block, x: total, w, ring: adds.has(i) ? total + w + gap / 2 : null});
+      total += w + gap;
+    });
+    return {parts, nh, sub, total: total + .4};
+  }
+  function buildVisBlock(K, v, plan, slotL, z, vy) {
+    const V = (x, y, zz) => new THREE.Vector3(x, y, zz), first = world.children.length, flow = [], bits = [], sub = plan.sub;
+    const ve = visEdits[K]?.hl || {}, mark = (b, ...keys) => { markBox(b, pickCls(keys.map(k => ve[k]).find(Boolean))); return b; };
+    const mid = V(slotL + plan.total / 2, vy, z), grow = b => { if (!sub) openNodes.push({mesh: b, from: mid, to: b.position.clone(), col: 0}); return b; };   // the abstract parts grow out of the middle of the block
+    let bayFrom = -1, bayTo = -1;
+    for (const pt of plan.parts) {
+      const s0 = slotL + pt.x, m = pt.m, oid = `vis:${K}:${m.name}`, aria = `vision block ${K} ${m.name} ${m.type}`;
+      if (pt.collar) {                                                 // a norm: a collar round the stream
+        const cx = s0 + pt.w / 2;
+        grow(mark(box(cx, vy - 1.3, z, pt.w, 2.6, 3.4, C.norm, {oid, aria}), m.name));
+        label(V(cx, vy - 3, z), normName(m.name), {oid, aria, cls: 'norm', under: true, prio: 3, ks: [0, 1, 2], when: openAt});
+        continue;
+      }
+      const tint = new THREE.Color(C[m.kind] || C.attn);
+      if (pt.plate) {                                                  // not opened (or nothing to unfold): the plate the stream passes through; click it to open it
+        const cx = s0 + .5, dm = DIM[m.kind] ?? DIM.attn, can = visCanOpen(m.name), pa = can ? `${aria}: click to open` : aria;
+        grow(mark(box(cx, vy - dm.h, z, .5, dm.h * 2, dm.d * 2.2, tint.clone().multiplyScalar(.4), {oid, aria: pa, glass: true, tint: tint.clone().multiplyScalar(1.3)}), m.name));
+        label(V(cx, vy + dm.h, z), m.name, {oid, aria: pa, cls: 'mod', prio: 1, when: openAt});
+        continue;
+      }
+      bayFrom = world.children.length;
+      const pb = pt.pb, joins = plan.parts.slice(plan.parts.indexOf(pt)).find(p => p.ring != null)?.ring;
+      const at = {tap: V(s0 + BAY.tap, vy, z), ring: V(joins != null ? slotL + joins : s0 + pb.W + .6, vy, z)}, ft = tint.clone().multiplyScalar(1.6);
+      for (const nd of pb.nodes) at[nd.key] = V(s0 + nd.u, vy + nd.y, z + nd.z);
+      const qp = pb.nodes.find(n => n.role === 'proj' && /q_proj$|qkv|query/.test(n.key))?.key ?? pb.nodes.find(n => n.role === 'proj')?.key ?? `${m.name}.q_proj`;
+      const from = V(s0 + pb.W / 2, vy, z);
+      for (const nd of pb.nodes) {
+        const p = at[nd.key], head = nd.role === 'head', c = nd.c;
+        const poid = head ? `vis:${K}:${qp}` : `vis:${K}:${c.name}`, paria = head ? `vision block ${K} attention head ${nd.head}` : `vision block ${K} ${c.name} ${c.type} ${shape(c.params?.[weightKey(c)])}`;
+        const b = box(p.x, p.y - nd.h / 2, p.z, nd.w, nd.h, nd.d, head ? C.attn : (c.kind === 'proj' || nd.role === 'out' ? (C[m.kind] || C.attn) : C.norm), {oid: poid, aria: paria});
+        if (head) { b.userData.vhead = nd.head; mark(b, `head:${nd.head}`); } else mark(b, c.name);
+        openNodes.push({mesh: b, from, to: b.position.clone(), col: nd.col});
+        if (head && !nd.labelled) continue;
+        const lp = nd.ly != null ? V(s0 + nd.u, vy + nd.ly, z + nd.lz) : V(s0 + nd.u, vy + nd.y + (nd.under ? -(nd.h / 2 + .3 + (nd.lo || 0)) : nd.h / 2 + .3 + (nd.lo || 0)), z + nd.z);
+        const ln = label(lp, head ? `H${nd.head}` : leaf(c), {oid: poid, aria: paria, cls: nd.under ? 'child' : 'mod child', when: openAt, under: nd.under, prio: head || nd.role === 'expert' ? 2 : 1});
+        if (head) ln.dataset.head = nd.head;
+      }
+      for (const e of pb.edges) { const a = at[e.a], b2 = at[e.b]; if (a && b2) flow.push({a, b: b2, str: e.str ?? .5, col: ft, stage: e.stage}); }
+      label(V(s0 + pb.W / 2, vy - pb.lo - .3, z), `V${K} · ${m.name} opened${pb.heads ? ` · ${pb.heads.n} heads` : ''} · click a part for its weights`, {oid, aria: `vision block ${K} ${m.name} (the whole block)`, cls: 'wire', when: openAt, under: true, prio: 0});
+      bits.push(pb); visBay = pb; bayTo = world.children.length;
+    }
+    for (const pt of plan.parts) if (pt.ring != null) { const rg = ring(slotL + pt.ring, z); rg.position.y = vy + .05; }
+    const bb = new THREE.Box3(); for (let i = bayFrom >= 0 ? bayFrom : first; i < (bayFrom >= 0 ? bayTo : world.children.length); i++) bb.expandByObject(world.children[i]);   // framed: the whole block, or the one opened module
+    visOpenBox = bb.isEmpty() ? null : bb.expandByScalar(1);
+    if (flow.length) { const n0 = detail.length; flowMesh(flow, .16); detail.length = n0; }          // (flowMesh files its strands under "detail", which model view hides; these stay)
+    legendShow.push(sub ? `vision block ${K} · ${sub} opened: stream → ${bits[0]?.heads ? `q / k / v projections → the ${plan.nh} heads → out_proj` : 'fc1 → activation → fc2'} → back into the stream · click a part for its weights, click ${sub} again or press Esc to fold it back`
+      : `vision block ${K} opened: ${plan.parts.flatMap(p => [p.m.kind === 'attn' ? 'attention' : p.m.kind === 'mlp' ? 'MLP' : 'norm', ...(p.ring != null ? ['+'] : [])]).join(' → ')} along the stream ("+" ring = added back to the residual); click attention or MLP to open it into its parts · click the block again or press Esc to close`);
+  }
+
+  const rewCol = t => { t = Math.max(0, Math.min(1, t)); const k = t < .5 ? 0 : 1; return new THREE.Color(HEAT_SEQ[k]).lerp(new THREE.Color(HEAT_SEQ[k + 1]), t * 2 - k); };
+  function tintSlab(b, t) {                                           // t 0..1: how much the block rewrites; glass colour, glow and outline follow the same ramp as the heatmap
+    const c = rewCol(t);
+    b.material.color.copy(c).multiplyScalar(.25 + .45 * t); b.material.emissive.copy(c).multiplyScalar(.2 + .6 * t); b.material.opacity = Math.max(b.material.opacity, .62 + .3 * t);
+    b.userData.hl = c.clone().multiplyScalar(1.15); b.userData.edges.material.color.copy(b.userData.hl);
+  }
+  function lightBlock(b) {                                            // a vision block / the projector a result is about: accent glow + outline (as a language-model layer's edit marks)
+    const c = new THREE.Color(C.accent);
+    b.material.color.copy(c).multiplyScalar(.45); b.material.emissive.copy(c).multiplyScalar(.8); b.material.opacity = Math.max(b.material.opacity, .85);
+    b.userData.hl = c.clone().multiplyScalar(2); b.userData.edges.material.color.copy(b.userData.hl);
+  }
+
+  function buildVision() {
+    visBox = null; heatBox = null; imgBox = null; visOpenBox = null; visShift = []; visE = 0; visER = 0; visBay = null; visPts = null; visLink = null;
+    const v = st.structure?.vision, n = v?.n_layers | 0; if (!n) { visOpenK = null; visSub = null; return; }
+    if (visOpenK != null && visOpenK >= n) visOpenK = null;
+    if (visOpenK == null || !visCanOpen(visSub)) visSub = null;
+    const z = VIS.z, vy = VIS.y, x0 = visX0(), build0 = world.children.length, K = visOpenK;
+    const lo = new THREE.Color(VIS_COLOR), ctr = i => VIS.endX - (n - 1 - i) * VIS.pitch;
+    const plan = K != null ? planVis(v, visSub) : null;
+    // the opened block gets its whole width plus a margin on both sides: what lies before it slides left by E, what lies after it (and the projector) right by ER
+    const E = plan ? Math.max(0, plan.total + 2.5 - VIS.pitch * 1.5 + .3) : 0, ER = plan ? 3.4 : 0, PX = VIS.projX + ER; visE = E; visER = ER;
+    const slotR = K != null ? ctr(K) + VIS.pitch / 2 : 0, slotL = plan ? slotR - Math.max(plan.total, VIS.pitch) : 0;
+    visPts = {blocks: Array.from({length: n}, (_, i) => i === K ? slotL + plan.total / 2 : ctr(i) - (K != null && i < K ? E : 0) + (K != null && i > K ? ER : 0)), y: vy, z, projX: PX};
+    const early = (o, x = o.position.x) => { if (E > 0) visShift.push({o, x}); return o; };          // moves aside with the blocks before the opened one
+    const earlyLabel = () => { const l = labels[labels.length - 1]; if (E > 0) visShift.push({p: l.p, x: l.p.x}); };
+    const late = (o, x = o.position.x) => { if (ER > 0) visShift.push({o, x, r: true}); return o; };            // moves aside with the blocks after the opened one
+    const lateLabel = () => { const l = labels[labels.length - 1]; if (ER > 0) visShift.push({p: l.p, x: l.p.x, r: true}); };
+    // the vision stream: a thin blue tube through the blocks, like the language model's residual stream (it runs on through an opened block)
+    const tx0 = x0 + 7.6 - E, tx1 = PX - 1.2;
+    tube([new THREE.Vector3(tx0, vy, z), new THREE.Vector3(tx1, vy, z)], lo.clone().multiplyScalar(1.15), .3, {opacity: .8});
+    const every = Math.ceil(n / 9);
+    label(new THREE.Vector3(ctr(0) - E + (VIS.endX - ctr(0)) * .25, vy + VIS.h * .5 + 5, z), `vision encoder · ${v.type} · ${n} blocks`, {cls: 'mod', aria: `vision encoder ${v.type}, ${n} blocks (width ${v.d})`, prio: 1, clamp: true, ks: [0, 1, 2, 3, 4, 5, 6],
+      over: [-1, 1].map(q => [ctr(0) - E, VIS.endX + ER].map(X => new THREE.Vector3(X, vy + VIS.h * .5, z + q * VIS.d / 2)))});
+    for (let i = 0; i < n; i++) {
+      const before = K != null && i < K, after = K != null && i > K, x = ctr(i) - (before ? E : 0) + (after ? ER : 0), oid = `vis:${i}`, aria = `vision block ${i}${v.feature_layers?.includes(i + 1) ? ' (its output goes to the projector)' : ''}`;
+      const ve = visEdits[i], badges = (bx) => (ve?.badges || []).forEach((b, j) => { label(new THREE.Vector3(bx, vy + VIS.h / 2 + 1, z), b.text, {oid: b.oid, cls: `badge cl-${b.cls}${b.off ? ' off' : ''}`, dy: -j * 28, when: lv => lv !== 'model'}); if (before) earlyLabel(); else if (after) lateLabel(); });   // a stack item on this block: its badge, as above a language-model layer
+      if (i === K) {
+        buildVisBlock(K, v, plan, slotL, z, vy);
+        label(new THREE.Vector3(slotL + .8, 0, z + VIS.d / 2 + 1.2), `V${i}`, {oid, aria: `${aria}: click to close`, cls: 'lay', when: () => !visSub});   // an opened module's title names the block
+        badges(slotL + plan.total / 2);
+        continue;
+      }
+      const slab = box(x, 0, z, .6, VIS.h, VIS.d, lo.clone().multiplyScalar(.22), {glass: true, tint: lo.clone().lerp(new THREE.Color('#ffffff'), .15), oid, aria: `${aria}: click to open${ve ? ' · edited' : ''}${visRew?.vals[i] != null ? ` · rewrites ${visRew.vals[i].toFixed(3)} (1 − cos)` : ''}`});   // a closed layer: the same glass plate as the language model's
+      markBox(slab, pickCls(ve?.hl.blk)); badges(x);
+      if (visRew?.vals[i] != null) tintSlab(slab, visRew.vals[i] / visRew.max);                  // vision_layers: tinted by how much the block rewrites
+      if (visFocus === i) lightBlock(slab);                                                    // the block the last result is about
+      const hitBox = new THREE.Mesh(new THREE.BoxGeometry(VIS.pitch * .92, VIS.h + 1, VIS.d + 1.5), new THREE.MeshBasicMaterial({visible: false}));    // an invisible, thicker pick target over the slab's footprint (the closed column's spacing is unchanged)
+      Object.defineProperty(hitBox, 'visible', {get: () => slab.visible, set: () => {}});
+      hitBox.userData = {oid, aria: slab.userData.aria, proxy: true, edges: slab.userData.edges, get hl() { return slab.userData.hl; }}; slab.add(hitBox); pick.push(hitBox);
+      if (before) early(slab); else if (after) late(slab);
+      { label(new THREE.Vector3(x, 0, z + VIS.d / 2 + 1.2), `V${i}`, {oid, aria, cls: 'lay', when: () => { const st_ = labStep(every, pxVis); return i % st_ === 0 || (i === n - 1 && ((n - 1) % st_) * pxVis >= LAB_PX); }}); if (before) earlyLabel(); else if (after) lateLabel(); }
+    }
+    // projector
+    const pj = v.projector, pw = 2.2;
+    const pe = visEdits.proj, pbox = box(PX, vy - 1.8, z, pw, 3.6, 4.4, C.io, {oid: 'vproj', aria: `projector ${pj?.type || ''}: vision features -> language model embeddings${pe ? ' · edited' : ''}`}); late(pbox);
+    markBox(pbox, pickCls(pe?.hl.blk)); if (visFocus === 'proj') lightBlock(pbox);
+    (pe?.badges || []).forEach((b, j) => { label(new THREE.Vector3(PX, vy + 4.6, z), b.text, {oid: b.oid, cls: `badge cl-${b.cls}${b.off ? ' off' : ''}`, dy: -j * 28, when: lv => lv !== 'model'}); lateLabel(); });   // as on LM layers: in the model view the red tint marks it, the badge would cover the titles
+    label(new THREE.Vector3(PX, vy + 2.4, z), 'projector', {oid: 'vproj', aria: `projector ${pj?.type || ''}`, cls: 'mod', prio: 0}); lateLabel();
+    // the link from the projector into the language model's input: its output replaces the image tokens' embeddings
+    const a = new THREE.Vector3(PX + pw / 2, vy, z), b = new THREE.Vector3(-5.9, STREAM.y, -2.4), at = f => a.x + (b.x - a.x) * f;
+    const pts = [a, new THREE.Vector3(at(.39), vy + 2.5, z * .7), new THREE.Vector3(at(.69), STREAM.y - .5, z * .3), b];
+    tube(pts, lo.clone().multiplyScalar(1.5), .13); visLink = new THREE.CatmullRomCurve3(pts);
+    const dir = b.clone().sub(new THREE.Vector3(-8.2, STREAM.y - .4, z * .25)).normalize();
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(.5, 1.3, 10), new THREE.MeshBasicMaterial({color: lo.clone().multiplyScalar(1.5)}));
+    cone.position.copy(b).addScaledVector(dir, -.5); cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir); world.add(cone);
+    label(new THREE.Vector3(-10.5, STREAM.y + 1.6, z * .45), 'image tokens → embedding', {cls: 'ghost-lbl', prio: 2, clamp: true, ks: [0, 1, 2, 3, 4, -1, -2]});
+    // the image: a small textured plane at the start of the column
+    const imgName = st.model?.image || null, imgVer = st.model?.image_version ?? st.structure?.vision?.image_version ?? 0;
+    const name = imgName ? `${imgName}#${imgVer}` : null;      // cache key = file name + the server's image version, so a replaced picture reloads
+    if (name && visImg.name !== name) loadVisImage(name);
+    if (name && visImg.name === name && visImg.el) {
+      const t = new THREE.Texture(visImg.el); t.colorSpace = THREE.SRGBColorSpace; t.needsUpdate = true;
+      const nw = visImg.el.naturalWidth || 1, nh = visImg.el.naturalHeight || 1, iw = nw >= nh ? IMG : IMG * nw / nh, ih = nh >= nw ? IMG : IMG * nh / nw;   // the picture's own aspect, inside an IMG x IMG box
+      const icx = x0 + 7 - iw / 2 - E, icy = ih / 2;                    // the right edge is where the old 7-wide plane ended (clear of V0), the bottom stands on the floor
+      const pl = new THREE.Mesh(new THREE.PlaneGeometry(iw, ih), new THREE.MeshBasicMaterial({map: t, side: THREE.DoubleSide, toneMapped: false}));
+      pl.position.set(icx, icy, z); world.add(pl); early(pl);
+      const pick1 = new THREE.Mesh(new THREE.PlaneGeometry(iw, ih), new THREE.MeshBasicMaterial({visible: false, side: THREE.DoubleSide}));    // a pick target of its own: the plane itself stays out of the fade / glow passes
+      Object.defineProperty(pick1, 'visible', {get: () => pl.visible, set: () => {}});
+      pick1.userData = {imgPlane: true, aria: `image: ${imgName} · click to zoom in`}; pl.add(pick1); pick.push(pick1);
+      imgBox = new THREE.Box3().setFromCenterAndSize(pl.position.clone(), new THREE.Vector3(iw, ih, .2));
+      const fr = new THREE.LineSegments(new THREE.EdgesGeometry(pl.geometry), new THREE.LineBasicMaterial({color: lo.clone().multiplyScalar(1.4)})); fr.position.copy(pl.position); world.add(fr); early(fr);
+      if (visHeat && !visHeat.hidden) {                                   // the tool's per-patch grid, stretched over the whole image like the plots' overlay
+        const ht = new THREE.CanvasTexture(visHeat.canvas); ht.colorSpace = THREE.SRGBColorSpace; ht.magFilter = THREE.NearestFilter; ht.minFilter = THREE.LinearFilter; ht.generateMipmaps = false;
+        const hp = new THREE.Mesh(new THREE.PlaneGeometry(iw, ih), new THREE.MeshBasicMaterial({map: ht, transparent: true, side: THREE.DoubleSide, toneMapped: false, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2}));
+        hp.position.set(pl.position.x, pl.position.y, z + .03); hp.renderOrder = 2; hp.userData = {heat: true}; world.add(hp); pick.push(hp); early(hp);
+      }
+      if (visPatch) {                                                    // wb:showpatch: the patch block outlined on the picture
+        const g = visHeat?.grid, vg = st.model?.grid ?? st.structure?.vision?.grid, R = visPatch.rows || g?.rows || vg?.[0], Cc = visPatch.cols || g?.cols || vg?.[1];
+        if (R > 0 && Cc > 0) {
+          const r0 = Math.max(0, Math.min(visPatch.r0, visPatch.r1)), r1 = Math.min(R - 1, Math.max(visPatch.r0, visPatch.r1)), c0 = Math.max(0, Math.min(visPatch.c0, visPatch.c1)), c1 = Math.min(Cc - 1, Math.max(visPatch.c0, visPatch.c1));
+          const X = c => icx - iw / 2 + c / Cc * iw, Y = r => icy + ih / 2 - r / R * ih, xa = X(c0), xb = X(c1 + 1), ya = Y(r0), yb = Y(r1 + 1), grp = new THREE.Group();
+          const fillM = new THREE.Mesh(new THREE.PlaneGeometry(xb - xa, ya - yb), new THREE.MeshBasicMaterial({color: C.accent, transparent: true, opacity: .22, depthWrite: false, side: THREE.DoubleSide}));
+          fillM.position.set((xa + xb) / 2, (ya + yb) / 2, 0); grp.add(fillM);
+          for (const k of [0, .05]) {                                        // two nested outlines read as a thick line
+            const ln = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([[xa - k, ya + k], [xb + k, ya + k], [xb + k, yb - k], [xa - k, yb - k]].map(([a, b]) => new THREE.Vector3(a, b, 0))), new THREE.LineBasicMaterial({color: new THREE.Color(C.accent).multiplyScalar(2)}));
+            grp.add(ln);
+          }
+          grp.position.z = z + .07; grp.renderOrder = 4; grp.traverse(o => { o.renderOrder = 4; if (o.material) o.material.depthTest = false; });
+          world.add(grp); early(grp); visPatch.mesh = grp;
+        }
+      }
+      label(new THREE.Vector3(icx, -1.6, z + .3), short(imgName, 22), {cls: 'mod', aria: `image: ${imgName}`, under: true, prio: 3, ks: [0, 1, 2]}); earlyLabel();
+    }
+    const bb = new THREE.Box3(); for (let i = build0; i < world.children.length; i++) bb.expandByObject(world.children[i]);
+    visBox = bb;
+    if (visRew) { const ks = Object.keys(visRew.vals), top = ks.reduce((a, k) => visRew.vals[k] > visRew.vals[a] ? k : a, ks[0]); legendShow.push({title: 'Vision blocks', rows: [[SW.vis, 'Tint', `how much each block changes the residual stream: dark blue = little, gold = most (V${top}: ${visRew.vals[top].toFixed(3)}); the next result clears it`]]}) }
+    if (visFocus != null) notes.push(`${visFocus === 'proj' ? 'the projector' : 'vision block V' + visFocus} is lit: the last result reads it · cleared by the next result`);
   }
 
   // ---------- light: fibres through the plates (model view) and sparks along the stream (layer / component view)
   const lerpMix = (a, b, t) => new THREE.Color(a).lerp(new THREE.Color(b), t);
   // ---------- the model as measured: residual stream, activations of the prompt, strongest units, layer-to-layer agreement (one prompt, last token)
   let trace = {key: '', busy: false, data: null, err: ''};
+  const traceKey = () => `${st.structure?.model?.source}|${st.moe.prompt}|${(st.stack || []).map(i => i.id + ':' + i.enabled).join()}`;
+  function residInfo(L) {                               // what the trace says about layer L, read at the moment of asking; [] while it is missing or out of date
+    const T = trace.data;
+    if (trace.busy || trace.key !== traceKey() || T?.n !== nL()) return [];
+    return [L ? `turned the residual by ${(T.rew[L] * 100).toFixed(0)}% (1 − cosine, last token)` : 'layer 0: nothing before it to compare with',
+      `size ${T.norm[L].toFixed(1)}`, ...(T.outliers.length ? [`ignoring huge dims ${T.outliers.join(', ')}`] : [])];
+  }
   function ensureTrace() {
-    const key = `${st.structure?.model?.source}|${st.moe.prompt}|${(st.stack || []).map(i => i.id + ':' + i.enabled).join()}`;
+    const key = traceKey();
     if (trace.key === key || trace.busy) return;
     trace.busy = true; trace.key = key; trace.err = '';
     const q = encodeURIComponent(st.moe.prompt);
@@ -529,6 +892,7 @@ export function initScene(el) {
     return nr.map(x => x / mx);
   }
   const TRACE_POS = new THREE.Color('#9fd27a'), TRACE_NEG = new THREE.Color('#f2a6c8');
+  const TUBE_COL = new THREE.Color('#ece6d6'), TUBE_SW = 'linear-gradient(90deg,#4d4b46,#ece6d6)';      // the tube has one hue: brightness is its only signal
   function faceTexture(a, m, pa, pm) {            // 64 x 64 cells: bottom half = MLP, top half = attention; R = positive part, G = negative part (bytes: they mip-map for free)
     const data = new Uint8Array(64 * 64 * 4);
     const put = (vals, row0, p) => { for (let i = 0; i < Math.min(vals.length, 2048); i++) { const o = ((row0 + (i >> 6)) * 64 + (i & 63)) * 4, v = Math.sign(vals[i]) * Math.sqrt(Math.abs(vals[i]) / p); data[o] = Math.min(1, Math.max(0, v)) * 255; data[o + 1] = Math.min(1, Math.max(0, -v)) * 255; data[o + 3] = 255; } };
@@ -547,26 +911,31 @@ export function initScene(el) {
   function buildTrace(T, n) {
     const grp = new THREE.Group(), cy = SLAB.h / 2, px = L => slabs[L].position.x, xs0 = px(0), xs1 = px(n - 1), x0 = -4, x1 = xEnd() + 4.5;
     const lo = Math.log(Math.min(...T.norm)), hi = Math.log(Math.max(...T.norm)), rad = L => .28 + .9 * (hi > lo ? (Math.log(T.norm[L]) - lo) / (hi - lo) : .5);
-    // (1) the residual stream: a tube through the middle of every plate. thickness = size (log), colour = how much the layer rewrote it
+    // (1) the residual stream: a tube through the middle of every plate. thickness = size (log), brightness = how much the layer before that stretch turned it
+    const mxRew = Math.max(0, ...T.rew.slice(1, n)), level = L => L > 0 && mxRew > 0 ? Math.max(0, T.rew[L]) / mxRew : 0;   // layer 0 and before it: nothing to compare with
     const makeTube = (target, yMid, yEnd, rs) => {
       const ring = 18, steps = Math.ceil((x1 - x0) / 1.1), pos = [], nor = [], rew = [], u = [], idx = [];
       const tOf = x => { if (x <= xs0 || n < 2) return (x - xs0) / P; if (x >= xs1) return n - 1 + (x - xs1) / P; let i = 0; while (i < n - 2 && px(i + 1) < x) i++; return i + (x - px(i)) / (px(i + 1) - px(i)); };
       const at = (x, f) => { const t = Math.max(0, Math.min(n - 1, tOf(x))), i = Math.floor(t), j = Math.min(n - 1, i + 1), k = t - i; return f(i) * (1 - k) + f(j) * k; };
       const ease = t => { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); };
-      for (let s = 0; s <= steps; s++) {
-        const x = x0 + (x1 - x0) * s / steps, y = yEnd + (yMid - yEnd) * ease((x - x0) / (xs0 - 3 - x0)) * (1 - ease((x - (xs1 + 3)) / (x1 - xs1 - 3))), r = rs * at(x, rad) * (x < xs0 ? ease((x - x0) / (xs0 - x0)) * .6 + .4 : x > xs1 ? 1 - ease((x - xs1) / (x1 - xs1)) * .5 : 1), rw = at(x, L => T.rew[L]);
+      const cuts = [];                                   // [x, level]: evenly spaced rings, plus two at every plate so the brightness steps there
+      for (let L = 0; L < n; L++) cuts.push([px(L), level(L - 1)], [px(L), level(L)]);
+      for (let s = 0; s <= steps; s++) { const x = x0 + (x1 - x0) * s / steps; let L = n - 1; while (L >= 0 && px(L) > x) L--; if (L < 0 || Math.abs(px(L) - x) > 1e-6) cuts.push([x, level(L)]); }
+      cuts.sort((a, b) => a[0] - b[0]);                  // stable: at a plate the ring of the stretch before it stays first
+      for (const [x, rw] of cuts) {
+        const y = yEnd + (yMid - yEnd) * ease((x - x0) / (xs0 - 3 - x0)) * (1 - ease((x - (xs1 + 3)) / (x1 - xs1 - 3))), r = rs * at(x, rad) * (x < xs0 ? ease((x - x0) / (xs0 - x0)) * .6 + .4 : x > xs1 ? 1 - ease((x - xs1) / (x1 - xs1)) * .5 : 1);
         for (let q = 0; q < ring; q++) { const a = q / ring * Math.PI * 2, c = Math.cos(a), sn = Math.sin(a); pos.push(x, y + c * r, sn * r); nor.push(0, c, sn); rew.push(rw); u.push(tOf(x)); }
       }
-      for (let s = 0; s < steps; s++) for (let q = 0; q < ring; q++) { const a = s * ring + q, b = s * ring + (q + 1) % ring; idx.push(a, b, a + ring, b, b + ring, a + ring); }
+      for (let s = 0; s < cuts.length - 1; s++) for (let q = 0; q < ring; q++) { const a = s * ring + q, b = s * ring + (q + 1) % ring; idx.push(a, b, a + ring, b, b + ring, a + ring); }
       const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('aN', new THREE.Float32BufferAttribute(nor, 3));
       g.setAttribute('aRew', new THREE.Float32BufferAttribute(rew, 1)); g.setAttribute('aU', new THREE.Float32BufferAttribute(u, 1)); g.setIndex(idx);
-      const tube = new THREE.Mesh(g, new THREE.ShaderMaterial({uniforms: {uTime: FLOW.uTime, uMax: {value: n}, uG: {value: TRACE_POS}, uP: {value: TRACE_NEG}, uSplit: SPLIT}, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+      const tube = new THREE.Mesh(g, new THREE.ShaderMaterial({uniforms: {uTime: FLOW.uTime, uMax: {value: n}, uC: {value: TUBE_COL}, uSplit: SPLIT}, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
         vertexShader: `${WARP_GLSL}
           attribute vec3 aN; attribute float aRew; attribute float aU; varying vec3 vN; varying vec3 vV; varying float vR; varying float vU;
           void main(){ vec4 mv = modelViewMatrix * vec4(warpP(position), 1.); vN = normalMatrix * aN; vV = -mv.xyz; vR = aRew; vU = aU; gl_Position = projectionMatrix * mv; }`,
-        fragmentShader: `uniform float uTime, uMax; uniform vec3 uG, uP; varying vec3 vN; varying vec3 vV; varying float vR; varying float vU;
+        fragmentShader: `uniform float uTime, uMax; uniform vec3 uC; varying vec3 vN; varying vec3 vV; varying float vR; varying float vU;
           void main(){ float fr = pow(1. - abs(dot(normalize(vN), normalize(vV))), 2.5); float sweep = mod(uTime * 3.2, uMax + 8.) - 4.; float pulse = exp(-pow(vU - sweep, 2.) * .6);
-            vec3 c = mix(uG, uP, smoothstep(.0, .5, vR)); gl_FragColor = vec4(c * (.1 + fr * 1.0 + pulse * (.45 + .8 * fr)), 1.); }`}));
+            float i = mix(.02, .55, pow(max(vR, 0.), 1.6)) * (.5 + fr) * (1. + .5 * pulse); gl_FragColor = vec4(uC * min(i, .7), 1.); }`}));   // the pulse scales, so dim stays dim; the cap keeps both faces under the bloom threshold
       tube.frustumCulled = false; tube.renderOrder = 2; target.add(tube);
     };
     const tg = new THREE.Group(); tg.userData.warp = true; makeTube(tg, cy, cy, 1); world.add(tg);      // the stream stays in every view
@@ -637,11 +1006,14 @@ export function initScene(el) {
         dots.frustumCulled = false; dots.renderOrder = 4; gd.add(dots);
       }
       world.add(gd); detail.push(gd);
-      legendShow.push('layer view: each pink / green plate is a component the stream passes through; dots on its face = attention heads (disc size = the norm of the head output) or the strongest MLP neuron bins; strands = their strongest hand-off into the ring (the add node where the sub-layer joins the stream) · the tile is the residual vector at that boundary');
+      legendShow.push({title: 'In Layer view', rows: [[SW.dots, 'Dots on a plate', 'attention heads (bigger = stronger output) or the strongest MLP neurons'], [SW.stream, 'Strands', 'what they hand to the ring, where the result is added to the stream'],
+        [SW.resid, 'Tile', 'the residual vector between two layers']]});
     }
     troughOff = true;
     grp.renderOrder = 2; grp.userData.warp = true; world.add(grp); fibres = grp;
-    legendShow.push(`tube = the residual stream after every layer: thickness = its size (log), colour green→pink = how much that layer rewrote it (1 − cosine to the layer before; the ${T.outliers.length} massive dims ${T.outliers.join(', ')} are left out so they do not hide everything) · dots on the plates = this prompt's activations at the last token, ${JSON.stringify(T.tokens[T.tokens.length - 1])}: top = attention heads, bottom = MLP neurons (green +, pink −, largest value of each bin) · fibres = the 10 + 10 strongest bins of each layer · arcs above = layers whose updates point the same way (green) or cancel (pink)`);
+    legendShow.push({title: 'The stream', rows: [[TUBE_SW, 'Tube', 'the residual stream at the last token: thicker = larger, brighter = the layer just before that stretch turned its direction more (hover a layer for the number)'],
+      [SW.dots, 'Dots along it', `what fires at the last token ${JSON.stringify(T.tokens[T.tokens.length - 1])}: heads on top, MLP neurons below; green = positive, pink = negative`],
+      [SW.mlp, 'Fine lines', 'the 20 strongest of those in each layer'], [SW.arcs, 'Arcs above', 'two layers whose changes agree (green) or cancel out (pink)']]});
   }
   function ribbonMesh(grp, o, width, n, order, base = .3, open = {value: 9}) {
     if (!o.pos.length) return;
@@ -680,7 +1052,7 @@ export function initScene(el) {
       })});
     }
     ensureTrace();
-    if (trace.data && trace.data.n === n) buildTrace(trace.data, n); else legendShow.push(trace.err || 'reading the residual stream and the activations of the prompt…');
+    if (trace.data && trace.data.n === n) buildTrace(trace.data, n); else notes.push(trace.err || 'reading the residual stream and the activations of the prompt…');
     // expert nodes: one glowing dot per expert on its plate; size = router probability for the chosen token, bright = picked
     if (data) {
       const np = [], ns = [], nc2 = [];
@@ -692,7 +1064,7 @@ export function initScene(el) {
         fragmentShader: 'varying vec3 vC; void main(){ float a = smoothstep(.5, .12, length(gl_PointCoord - .5)); gl_FragColor = vec4(vC * a, 1.); }'}));
       expertDots.frustumCulled = false; expertDots.renderOrder = 4; expertDots.userData.warp = true; world.add(expertDots);
       legendShow.push(`dots above each plate = the router's real choices for the token ${JSON.stringify(data.tokens[tok])} of "${short(String(mv.prompt), 40)}": a dot per expert on each plate (bigger = higher router probability, dim = not picked), coloured per expert · pick another token under Trace`);
-    } else if (anyMoe) legendShow.push('router dots: reading the router decisions for the prompt…');
+    } else if (anyMoe) notes.push('router dots: reading the router decisions for the prompt…');
     // sparks sliding along the stream: x comes from the clock in the shader
     const M = 520, sp = [], dummy = [];
     for (let i = 0; i < M; i++) { sp.push(r(), (r() - .5) * .5, (r() - .5) * STREAM.z * 1.7); dummy.push(0, 0, 0); }
@@ -711,27 +1083,38 @@ export function initScene(el) {
     playFrame.visible = false; world.add(playFrame);
   }
   let playFrame = null;
+  function showLegend() {                // what is drawn at this level of detail, then what the overlays added while building
+    const model = st.view.level === 'model';
+    legend.set([{title: 'The blocks', rows: [...(model ? [[SW.mlp, 'Green sheets', 'the layers of the language model (L0, L1, …)']]
+      : [[SW.attn, 'Pink plate', 'the attention of a layer'], [SW.mlp, 'Green plate', 'the MLP of a layer'], [SW.norm, 'Small beige box', 'a norm'], [SW.ring, 'White ring', 'the result is added to the stream here']]),
+      ...(visBlocks() ? [[SW.resid, 'Blue sheets', 'the blocks of the vision encoder (V0, V1, …)']] : []), [C.modified, 'Glowing block', 'something on the Stack changes it']]},
+      ...[...new Set(legendShow)].filter(e => !model || e.title !== 'In Layer view')], notes);
+  }
   function applyLevel() {                // model view = plates + fibres; layer / component view = the detailed blocks + sparks
     const model = st.view.level === 'model';
     detail.forEach(o => { o.visible = !model; }); slabs.forEach(o => { o.visible = model; }); if (trough) trough.visible = !model && !troughOff; modelOnly.forEach(o => { o.visible = model; });
     if (fibres) fibres.visible = model; if (expertDots) expertDots.visible = model; if (streamFlow) streamFlow.visible = !model;
     if (playFrame) playFrame.visible = model;
-    syncPlay();
+    showLegend(); syncPlay();
     startAnim(); requestRender();
   }
 
   // ---------- playhead: a frame of light that sweeps the layers; the card shows what the model "thinks" at that layer
   let playRaf = 0, playL = 0, playing = false, playSpeed = 1, playTouched = false, playT = 0;
+  let preS = null; const vplay = new Map();       // preS: the playhead's image pre-roll on a vision-language model (vision blocks, projector, link) before layer 0; null = not in it
+  const playPre = () => visBlocks() && visPts ? visBlocks() + 2 : 0;
   const SPEEDS = [.5, 1, 2, 4];
-  let playOpen = false;
+  let playOpen = null;                   // null = automatic (open while a logit-lens run is drawn); true / false = the Trace button decided
+  const playShown = () => !!nL() && (playOpen ?? !!lastItems.find(i => i.kind === 'lens'));
   function syncPlay() {                  // the playhead bar shows while a logit-lens run is drawn, or when "Trace" is on
-    const lens = !!lastItems.find(i => i.kind === 'lens'), show = !!nL() && (playOpen || lens);
-    playEl.hidden = !show; ctl.querySelector('[data-act=trace]')?.setAttribute('aria-pressed', String(playOpen));
+    const show = playShown();
+    playEl.hidden = !show; ctl.querySelector('[data-act=trace]')?.setAttribute('aria-pressed', String(show));
     if (!show && playing) setPlaying(false);
+    if (!show && preS != null) { preS = null; visPlay(); }
     if (show) showPlay(false);
   }
   function playLines() {                                     // [{layer: idx, bars: [[label, p]]}] from the newest logit-lens run, if any
-    const it = lastItems.find(i => i.kind === 'lens' && i.data?.last_top);
+    const it = lastItems.find(i => i.kind === 'lens' && !i.other && i.data?.last_top);
     return it ? {name: short((it.data.prompt || it.label || '').replace(/\s+/g, ' ').trim(), 34), top: it.data.last_top} : null;
   }
   function showPlay(move = true) {
@@ -742,11 +1125,11 @@ export function initScene(el) {
     playEl.querySelector('[data-p=toggle]').textContent = playing ? '⏸' : '▶';
     playEl.querySelector('[data-p=speed]').textContent = playSpeed + '×';
     const lens = playLines(), top = lens?.top[L]?.slice(0, 5), ri = routeInfo[L], md = st.moe.data, esc = x => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;');
-    const tags = (lay?.modules || []).filter(m => m.kind !== 'norm').map(m => m.name.replace(/^.*\./, '')).slice(0, 4).join(' · ');
+    const tags = layerItems(lay?.modules || []).filter(m => m.kind !== 'norm').map(m => m.name === PLE ? 'per-layer input' : m.name.replace(/^.*\./, '')).slice(0, 4).join(' · ');
     const routing = md && ri && !ri.dense ? `<div class="sp-sub">router at this layer · token ${routeTok} ${esc(JSON.stringify(md.tokens[routeTok] ?? ''))}</div>` +
         [...ri.nodes].sort((a, b) => b.p - a.p).slice(0, 6).map(nd => `<div class="sp-bars"><span class="sp-tok" style="color:${EXPERT_COLORS[nd.e % 8]}">E${nd.e}${nd.chosen ? ' ✓' : ''}</span><i style="--w:${Math.max(2, nd.p * 100).toFixed(1)}%;background:${EXPERT_COLORS[nd.e % 8]};opacity:${nd.chosen ? 1 : .35}"></i><em>${(nd.p * 100).toFixed(nd.p < .1 ? 1 : 0)}%</em></div>`).join('') +
         `<div class="sp-sub" style="margin-top:6px">follow another token (the fibres redraw)</div><div class="sp-tks">${md.tokens.map((t, i) => `<button type="button" class="sp-tk${i === routeTok ? ' on' : ''}" data-tk="${i}">${esc(JSON.stringify(t).slice(1, -1) || '␣')}</button>`).join('')}</div>` : '';
-    spCard.innerHTML = `<div class="sp-h"><b>Layer ${L}</b><span class="sp-tag ${moe ? 'moe' : ''}">${moe ? 'mixture of experts' : 'dense'}</span>${edits[L] ? '<span class="sp-tag ed">edited</span>' : ''}</div>` + (trace.data?.n === nL() ? `<div class="sp-sub">residual stream · size ${trace.data.norm[L].toFixed(1)} · rewritten by this layer ${(trace.data.rew[L] * 100).toFixed(0)}%</div>` : '') + routing +
+    spCard.innerHTML = `<div class="sp-h"><b>Layer ${L}</b><span class="sp-tag ${moe ? 'moe' : ''}">${moe ? 'mixture of experts' : 'dense'}</span>${edits[L] ? '<span class="sp-tag ed">edited</span>' : ''}</div>` + (residInfo(L).length ? `<div class="sp-sub">residual stream · ${residInfo(L).join(' · ')}</div>` : '') + routing +
       (top ? `<div class="sp-sub">would predict next (logit lens${lens.name ? ' · “' + lens.name.replace(/</g, '&lt;') + '”' : ''})</div>` +
         top.map(([tk, p]) => `<div class="sp-bars"><span class="sp-tok">${JSON.stringify(tk).replace(/</g, '&lt;')}</span><i style="--w:${Math.max(2, p * 100).toFixed(1)}%"></i><em>${(p * 100).toFixed(p < .1 ? 1 : 0)}%</em></div>`).join('')
         : `<div class="sp-sub">${tags.replace(/</g, '&lt;') || 'layer'} · run <b>logit_lens</b> to see predictions here</div>`);
@@ -767,33 +1150,51 @@ export function initScene(el) {
   }
   function glowAt() {                    // the playhead lights the plates (model view) or the blocks of its layer (layer / component view)
     if (!playTouched) return;
-    const f = d => 1 + (st.view.level === 'model' ? 5 : 1.6) * Math.exp(-d * d / 1.8);
-    if (st.view.level === 'model') slabs.forEach((m, i) => { m.material.emissiveIntensity = f(i - playL); });
-    else for (const m of pick) { const o = m.userData.oid; if (m.userData.edges && o?.startsWith('mod:') && m.material.emissive) m.material.emissiveIntensity = f(+o.split(':')[1] - playL); }
+    const f = d => 1 + (st.view.level === 'model' ? 5 : 1.6) * Math.exp(-d * d / 1.8), pl = preS != null ? -99 : playL;       // in the image pre-roll no decoder layer is lit
+    if (st.view.level === 'model') slabs.forEach((m, i) => { m.material.emissiveIntensity = f(i - pl); });
+    else for (const m of pick) { const o = m.userData.oid; if (m.userData.edges && o?.startsWith('mod:') && m.material.emissive) m.material.emissiveIntensity = f(+o.split(':')[1] - pl); }
+    visPlay();
+  }
+  function visPlay() {
+    if (preS == null && !vplay.size) return;
+    const on = preS != null && playPre() > 0, want = new Map();
+    if (on) {
+      visGlow(preS, want); if (playFrame) playFrame.visible = false;
+      const i = Math.floor(preS), V = visBlocks(); spRead.textContent = i < V ? `image · V${i}/${V - 1}` : i === V ? 'image · projector' : 'image → LM';
+    } else if (!glowTimer) pulses.forEach(g => { g.visible = false; });
+    for (const [m, v] of vplay) if (!want.has(m)) { if (m.material) m.material.emissiveIntensity = v; vplay.delete(m); }
+    for (const [m, b] of want) { if (!vplay.has(m)) vplay.set(m, m.material.emissiveIntensity); m.material.emissiveIntensity = vplay.get(m) + b; }
   }
   function playTick(now) {
     playRaf = 0; if (!playing) return;
     if (!nL()) { setPlaying(false); return; }
     const dt = Math.min(.1, (now - playT) / 1000); playT = now;
-    const n = nL(); playL += dt * 3 * playSpeed; if (playL > n - 1 + .49) playL = 0;
-    if (Math.round(playL) !== +spScrub.value) showPlay(); else { placeFrame(Math.round(playL)); glowAt(); requestRender(); }
+    const n = nL();
+    if (preS != null) {                                       // the image pre-roll: vision blocks in order, then the projector and its tube, then layer 0
+      preS += dt * Math.max(3, playPre() / 2.2) * playSpeed;
+      if (preS >= playPre()) { preS = null; playL = 0; showPlay(); } else { glowAt(); requestRender(); }
+      playRaf = requestAnimationFrame(playTick); return;
+    }
+    playL += dt * 3 * playSpeed; if (playL > n - 1 + .49) { playL = 0; if (playPre()) preS = 0; }
+    if (preS != null) { glowAt(); requestRender(); } else if (Math.round(playL) !== +spScrub.value) showPlay(); else { placeFrame(Math.round(playL)); glowAt(); requestRender(); }
     playRaf = requestAnimationFrame(playTick);
   }
   function setPlaying(on) {
     if (on && (reduced.matches || !nL())) on = false;
+    if (on && !playing && preS == null && Math.round(playL) === 0 && playPre()) preS = 0;
     playing = on; playTouched = playTouched || on; playT = performance.now(); showPlay(false); cancelAnimationFrame(playRaf); playRaf = on ? requestAnimationFrame(playTick) : 0;
   }
   playEl.addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return; const a = b.dataset.p, n = nL();
     if (a === 'toggle') setPlaying(!playing);
     else if (a === 'speed') { playSpeed = SPEEDS[(SPEEDS.indexOf(playSpeed) + 1) % SPEEDS.length]; showPlay(false); }
-    else { playTouched = true; playL = Math.max(0, Math.min(n - 1, Math.round(playL) + (a === 'next' ? 1 : -1))); showPlay(); }
+    else { playTouched = true; preS = null; playL = Math.max(0, Math.min(n - 1, Math.round(playL) + (a === 'next' ? 1 : -1))); showPlay(); }
   });
   spCard.addEventListener('click', e => {
     const b = e.target.closest('[data-tk]'); if (!b) return;
     st.moe.tok = +b.dataset.tk; store.emit('moe', st.moe);
   });
-  spScrub.addEventListener('input', () => { playTouched = true; playL = +spScrub.value; showPlay(); });
+  spScrub.addEventListener('input', () => { playTouched = true; preS = null; playL = +spScrub.value; showPlay(); });
   document.addEventListener('keydown', e => {                // Space plays when nothing editable has focus
     if (e.code !== 'Space' || e.repeat || e.defaultPrevented || e.target.closest('input,textarea,select,button,a,[tabindex],[contenteditable],.insp,[role=dialog],.dialog-back') || playEl.hidden || document.querySelector('.dialog-back')) return;
     e.preventDefault(); setPlaying(!playing);
@@ -801,6 +1202,7 @@ export function initScene(el) {
 
   // ---------- in-place edits (stack + active LoRAs): per layer badges, tray colour, component colour
   let edits = {};
+  let visEdits = {};                       // vision block K | 'proj' -> {badges, hl: {blk | module name | module.child: [{cls, off}]}} (the same record as `edits`, for the vision encoder)
   // 'router:2; experts:2/0,2' (the train_moe grammar) -> [{L, router, experts: [..] | null}]
   function moeTargets(spec) {
     const out = [], moeL = Object.keys(layout).map(Number).filter(L => layers()[L].modules.some(m => m.moe));
@@ -844,7 +1246,27 @@ export function initScene(el) {
         if (!seen.has(t.L)) { seen.add(t.L); at(t.L).badges.push({...badge, cls, off}); }
       }
     };
+    visEdits = {};
+    const vs = st.structure?.vision, nVis = visBlocks();
+    const visItem = iv => {                // an item on the vision encoder / projector: marks its block and says so, so it never lights a language-model layer of the same number
+      if (!vs) return false;
+      const mp = iv.params?.module || '', cls = editClass(iv), off = !iv.enabled, site = iv.site || '', lp = vs.layers_path, pj = vs.projector?.name;
+      const put = (k, keys) => { const e = visEdits[k] ??= {badges: [], hl: {}}; e.badges.push({text: ivText(iv), cls, off, oid: `iv:${iv.id}`}); for (const key of ['blk', ...keys]) (e.hl[key] ??= []).push({cls, off}); };
+      if (iv.kind === 'weight_edit' || iv.kind === 'weight_mask') {
+        const m = lp && mp.startsWith(`${lp}.`) ? /^(\d+)\.(.+)$/.exec(mp.slice(lp.length + 1)) : null;
+        if (m) { const K = +m[1], rel = m[2], vm = (vs.modules || []).find(x => rel === x.name || rel.startsWith(`${x.name}.`)); if (K >= 0 && K < nVis) put(K, [...(vm ? [vm.name] : []), rel]); return true; }
+        if (pj && (mp === pj || mp.startsWith(`${pj}.`))) { put('proj', []); return true; }
+        return /vision|visual|siglip|clip|image_encoder/i.test(mp.replace(/\.\d+\..*$/, ''));       // other weights of the vision tower (embeddings, final norm): no block to light
+      }
+      if (site === 'proj_out') { put('proj', []); return true; }
+      if (!site.startsWith('vis_')) return false;
+      const kind = /attn/.test(site) ? 'attn' : /mlp/.test(site) ? 'mlp' : null, vm = kind && (vs.modules || []).find(x => x.kind === kind);
+      const vh = site === 'vis_attn_heads' && (vs.head_dim || (vs.d && visHeads(vs) ? vs.d / visHeads(vs) : 0)), hs = vh ? [...new Set((iv.params?.dims || []).map(d => `head:${Math.floor(d / vh)}`))] : [];      // the heads the edited values belong to
+      for (const K of [].concat(iv.layer)) if (K >= 0 && K < nVis) put(K, [...(vm ? [vm.name] : []), ...hs]);
+      return true;
+    };
     for (const iv of st.stack) {
+      if (visItem(iv)) continue;
       if (iv.kind === 'moe_patch') { patched(artById(iv.params?.artifact)?.meta?.targets, editClass(iv), !iv.enabled, {text: ivText(iv), oid: `iv:${iv.id}`}); continue; }
       const wm = (iv.kind === 'weight_edit' || iv.kind === 'weight_mask') && /\.(\d+)\.(.+)$/.exec(iv.params?.module || '');
       if (wm) {                                // a weight change lights only the module that holds the weights
@@ -901,7 +1323,7 @@ export function initScene(el) {
       const r = pickCls(e.hl.resid);
       if (r) box((lay.x0 + lay.x1) / 2, STREAM.y - .02, 0, lay.x1 - lay.x0 - .2, .14, STREAM.z * 2 + .2, C[r.cls], {}).material.setValues({transparent: true, opacity: r.off ? .25 : .75});
       for (const m of Object.values(lay.mods)) {
-        const h = pickCls(e.hl[m.m.name] || e.hl[m.kind]); if (!h) continue;
+        const h = pickCls(e.hl[m.m.name] || (m.kind === 'group' ? m.m.children.flatMap(c => e.hl[c.name] || []) : e.hl[m.kind])); if (!h?.cls) continue;
         const mesh = pick.find(o => o.userData.oid === `mod:${L}:${m.m.name}`); if (!mesh) continue;
         mesh.userData.hl = new THREE.Color(C[h.cls]);
         mesh.userData.edges.material.color.set(C[h.cls]);
@@ -914,11 +1336,12 @@ export function initScene(el) {
 
   // ---------- external modules: lane in front (main model) + ghost columns behind (other models/conditions)
   const graphs = {};                       // graph id -> loaded json | 'loading' | {error}
+  const anchorOk = s => s.vis ? !!visPts && (s.site === 'proj_out' || (s.layer >= 0 && s.layer < visBlocks())) : !!layout[s.layer];
   function externals() {
     const shown = allArts().filter(a => SHOWN_TYPES.includes(a.type) && st.shown.has(a.id));
     const used = new Set(st.stack.map(iv => iv.params?.sae ?? iv.params?.transcoder).filter(x => x != null).map(Number));
     for (const a of allArts()) if (used.has(a.id) && !shown.includes(a)) shown.push(a);
-    return shown.map(a => ({a, src: sourcesOf(a)})).filter(x => x.src.length && x.src.every(s => layout[s.layer]));
+    return shown.map(a => ({a, src: sourcesOf(a)})).filter(x => x.src.length && x.src.every(anchorOk));
   }
   function buildExternals(ext) {
     const rotConds = rotOverlays().flatMap(o => { const c = artById(o.id)?.meta || {}; return [c.model_a, c.model_b]; }).map(rotCond).filter(c => c);
@@ -928,6 +1351,7 @@ export function initScene(el) {
     ghostZ = conds.length ? colZ(conds.at(-1)) : 0;
     const named = new Set();
     for (const {src} of ext) for (const s of src) {
+      if (s.vis) continue;
       const key = `${s.cond}|${s.layer}`; if (MAIN.has(s.cond) && !conds.length || named.has(key)) continue; named.add(key);
       const zc = colZ(s.cond);
       label(new THREE.Vector3(layout[s.layer].x0 + 1, 0, zc + (zc ? -STREAM.z - 1.5 : STREAM.z + 3.2)), MAIN.has(s.cond) ? `${st.model?.source ?? 'loaded model'} (loaded)` : condName(s.cond),
@@ -943,10 +1367,10 @@ export function initScene(el) {
       const oid = `art:${a.id}`, xs = src.map(s => sitePoint(s.layer, s.site).x), cx = (Math.min(...xs) + Math.max(...xs)) / 2;
       const zs = src.map(s => colZ(s.cond)), crossModel = zs.some(z => z !== 0);
       if (a.type === 'graph') { later.push([a, src]); continue; }
-      let z;
+      let z, yv = 0;
       if (crossModel) z = (Math.min(...zs) + Math.max(...zs)) / 2;
-      else { const key = Math.round(cx / P); slots[key] = (slots[key] ?? -1) + 1; z = LANE_Z + slots[key] * SLOT_Z; }
-      const title = `${a.type} #${a.id}`, y0 = crossModel ? 7 : 0;
+      else { const key = Math.round(cx / P); slots[key] = (slots[key] ?? -1) + 1; const onVis = src.every(s => s.vis); z = (onVis ? VIS.z + VIS.d / 2 + 7 : LANE_Z) + slots[key] * SLOT_Z; if (onVis) yv = slots[key] * 3.4; }   // vision-site coders sit in front of the vision column, and stack upwards as well (two on one block: the labels would overlap seen from the front)
+      const title = `${a.type} #${a.id}`, y0 = crossModel ? 7 : yv;
       box(cx, y0, z, a.type === 'clt' ? Math.max(4.6, Math.max(...xs) - Math.min(...xs)) : a.type === 'crosscoder' ? 4.6 : 3.8, 2.2, 2.4, C.ext, {oid, aria: `${title} ${a.name}`});
       label(new THREE.Vector3(cx, y0 + 2.4, z), `${title} · ${short(a.name, 22)}`, {oid, cls: `ext ext-${a.type}`, aria: `${title} ${a.name}`});
       if (a.type === 'clt') { buildCLTWires(a, src, z, y0, oid); continue; }
@@ -962,8 +1386,9 @@ export function initScene(el) {
     }
     // graphs: a lane of their own in front of every coder block (they used to share the first lane and get cut through)
     let gz = LANE_Z + (Math.max(-1, ...Object.values(slots)) + 1) * SLOT_Z;
-    for (const [a, src] of later) gz = buildGraph(a, src, gz);
-    frontZ = Math.max(frontZ, gz);
+    let vgz = VIS.z + VIS.d / 2 + 7 + (Math.max(-1, ...Object.entries(slots).filter(([k]) => +k * P < 0).map(([, v]) => v)) + 1) * SLOT_Z;   // graphs between vision blocks: their own lane in front of the vision column
+    for (const [a, src] of later) { if (src.every(s => s.vis)) vgz = buildGraph(a, src, vgz); else gz = buildGraph(a, src, gz); }
+    frontZ = Math.max(frontZ, gz, vgz);
     legendText.push(...buildRotations(colZ));
     return legendText;
   }
@@ -1106,15 +1531,20 @@ export function initScene(el) {
     if (artCache[id] === undefined) { artCache[id] = 'loading'; api(`/api/artifacts/${id}/${path}`).then(j => { artCache[id] = j; build(); }).catch(e => { artCache[id] = {error: e.message}; build(); }); }
     return artCache[id];
   }
+  const otherModel = d => d?.model && st.model?.source && d.model !== st.model.source ? d.model : '';      // the model a run was made on, when it is not the loaded one
   function overlayItems() {
     const out = [];
     for (const ov of st.overlays) {
       if (ov.kind === 'run') {
         const d = runCache[ov.id];
         if (d === undefined) { runCache[ov.id] = 'loading'; api(`/api/runs/${ov.id}`).then(x => { runCache[ov.id] = x; build(); }).catch(e => { runCache[ov.id] = {}; if (/404|not found|KeyError/i.test(String(e.message))) store.overlayRemove('run', ov.id); else build(); }); continue; }
-        if (d === 'loading' || !d.tool || ov.hidden) continue;
+        if (d === 'loading' || !d.tool) continue;
+        if (otherModel(d)) { if (ov.offFor !== st.model.source) { ov.offFor = st.model.source; ov.hidden = true; } }      // runs of another model start hidden; the eye button shows them (to compare two models)
+        else if (ov.offFor) { delete ov.offFor; ov.hidden = false; }                                                 // its own model is back
+        if (ov.hidden) continue;
         const kind = d.tool === 'layer_trajectory_3d' ? 'traj' : d.tool === 'logit_lens' ? 'lens' : null;
-        if (kind) out.push({ov, kind, data: d.result?.data, label: `run #${ov.id}`, key: `r${ov.id}`});
+        const n = d.result?.data?.last_top?.length ?? d.result?.data?.layers;
+        if (kind && !(otherModel(d) && n !== nL())) out.push({ov, kind, data: d.result?.data, other: otherModel(d), label: `run #${ov.id}`, key: `r${ov.id}`});      // a run of a model with another number of layers has no place above this one
       } else if (!ov.hidden && artById(ov.id)?.type === 'trajectory') {
         const j = fetchArt(ov.id, 'trajectory');
         if (j && j !== 'loading' && !j.error) j.items.forEach((it, i) => out.push({ov, kind: it.kind, data: it.data, label: `set #${ov.id}`, key: `a${ov.id}.${i}`}));
@@ -1124,7 +1554,7 @@ export function initScene(el) {
   }
   function buildTraj(it) {
     const {data, label: src} = it;
-    if (!data?.paths) { legendShow.push(`trajectory ${src} was recorded before 3D paths existed: open it and press Replay to draw it here`); return; }
+    if (!data?.paths) { notes.push(`trajectory ${src} was recorded before 3D paths existed: open it and press Replay to draw it here`); return; }
     // centre every layer on the mean of all paths there: the drift all prompts share (PC1 is mostly norm growth) is already
     // the x axis, so what is left is how the prompts differ at that layer
     const L = Math.min(data.layers, nL()), mean = Array.from({length: L}, (_, l) => [0, 1].map(i => data.paths.reduce((a, p) => a + p.pcs[l][i], 0) / data.paths.length));
@@ -1160,7 +1590,7 @@ export function initScene(el) {
   }
   function buildLens(it, li, n, base) {
     const {data, label: src} = it, col = it.color = OVER_COLORS[li % OVER_COLORS.length];
-    if (!data?.last_top) { legendShow.push(`logit lens ${src} was recorded before per-layer top tokens were saved: open it and press Replay to draw it here`); return; }
+    if (!data?.last_top) { notes.push(`logit lens ${src} was recorded before per-layer top tokens were saved: open it and press Replay to draw it here`); return; }
     const L = Math.min(data.last_top.length, nL()), useT = !!data.target_prob?.length, tok = t => JSON.stringify(t);
     const val = l => Math.max(0, Math.min(1, useT ? data.target_prob[l] : data.last_top1_p[l]));
     const z = (li - (n - 1) / 2) * .9;                        // equal values of several runs must not hide each other
@@ -1196,6 +1626,8 @@ export function initScene(el) {
   }
   // the overlay list: one row per thing drawn above the model
   const overName = ov => {
+    const o = ov.kind === 'run' && otherModel(runCache[ov.id]);
+    if (o) return `run #${ov.id} · ${o.split(/[\\/]/).pop()}${lastItems.some(i => i.ov === ov) ? '' : ' · not drawn'}`;
     if (ov.kind === 'run') { const d = runCache[ov.id], p = d?.inputs?.prompts ? `${d.inputs.prompts.split('\n').filter(Boolean).length} prompts` : '';
       return d?.tool === 'layer_trajectory_3d' ? `trajectories · run #${ov.id}${p ? ' · ' + p : ''}` : d?.tool === 'logit_lens' ? `logit lens · run #${ov.id} · ${short(String(d.inputs?.prompt ?? '').replace(/\s+/g, ' '), 26)}` : `run #${ov.id}`; }
     const a = artById(ov.id); return a ? `${a.type === 'trajectory' ? 'saved set' : a.type} #${a.id} · ${short(a.name, 26)}` : `artifact #${ov.id}`;
@@ -1232,7 +1664,7 @@ export function initScene(el) {
     else if (act === 'save') { b.disabled = true; try { await store.saveTrajectorySet([+id]); } catch (err) { toast(err.message, 'error'); b.disabled = false; } }
   });
   store.on('rotSel', () => build());
-  store.on('overlays', () => { const before = overTop; focusSel = null; build(); if (overTop !== before) setTimeout(() => { if (overTop !== before) frameView(); }, 500); });   // data may still be loading: re-check once, then fit the bands in view
+  store.on('overlays', () => { const before = overTop; focusSel = null; build(); if (overTop !== before) { const t0 = camTouch; setTimeout(() => { if (overTop !== before && camTouch === t0) frameView(); }, 500); } });   // data may still be loading: re-check once, then fit the bands in view
   // a trajectory / logit-lens run that just finished is drawn straight away (a new trajectory run replaces the earlier run's lines,
   // lens runs accumulate); runs that already existed at page load are not drawn by themselves
   const seenRun = {};
@@ -1272,8 +1704,9 @@ export function initScene(el) {
     const g = graphs[a.id];
     if (!g) { graphs[a.id] = 'loading'; api(`/api/artifacts/${a.id}/graph`).then(j => { graphs[a.id] = j; build(); }).catch(e => { graphs[a.id] = {error: e.message}; build(); }); }
     const oid = `art:${a.id}`, s0 = sitePoint(src[0].layer, src[0].site), s1 = sitePoint(src[1]?.layer ?? src[0].layer, src[1]?.site ?? 'resid_post');
+    const vis = src.every(s => s.vis), Ly = vis ? 'V' : 'L', rail = vis ? [VIS.y, VIS.z] : [STREAM.y, STREAM.z];     // vision graph: both node columns hang off their vision blocks, not off the language-model stream
     const n = Math.max(g?.src_feats?.length ?? 0, g?.dst_feats?.length ?? 0, 4), zEnd = gz + (n - 1) * 1.25;
-    label(new THREE.Vector3((s0.x + s1.x) / 2, 0, zEnd + 2), `graph #${a.id} · ${short(a.name, 24)} · L${src[0].layer}→L${src[1]?.layer}`, {oid, cls: 'ext ext-graph', aria: `circuit graph #${a.id} ${a.name}`});
+    label(new THREE.Vector3((s0.x + s1.x) / 2, 0, zEnd + 2), `graph #${a.id} · ${short(a.name, 24)} · ${Ly}${src[0].layer}→${Ly}${src[1]?.layer}`, {oid, cls: 'ext ext-graph', aria: `circuit graph #${a.id} ${a.name}`});
     if (!g || g === 'loading' || g.error) return zEnd + 5;
     const pos = (x, i) => new THREE.Vector3(x, .6, gz + i * 1.25), lift = Math.min(3.5, 1 + Math.abs(s1.x - s0.x) * .03);   // low arcs: high ones cross the coder blocks behind
     const P = gparts[a.id] = {nodes: {}, edges: {}, pos: {}, g};
@@ -1282,7 +1715,7 @@ export function initScene(el) {
       const m = new THREE.Mesh(new THREE.SphereGeometry(.38, 16, 12), mat(C.mixed, {transparent: true}));
       m.position.copy(p); m.userData = {oid, aria: `feature ${labOf(key)} — click to trace its paths`, gnode: {g: a.id, key}};
       world.add(m); pick.push(m); P.nodes[key] = m; P.pos[key] = p;
-      if (i === 0) tube([new THREE.Vector3(p.x, STREAM.y, STREAM.z), new THREE.Vector3(p.x, p.y, p.z - .4)], C.edge, .05);
+      if (i === 0) tube([new THREE.Vector3(p.x, rail[0], rail[1]), new THREE.Vector3(p.x, p.y, p.z - .4)], C.edge, .05);
     };
     g.src_feats.forEach((f, i) => node(`s:${i}`, pos(s0.x, i), i));
     g.dst_feats.forEach((f, j) => node(`d:${j}`, pos(s1.x, j), j));
@@ -1296,8 +1729,8 @@ export function initScene(el) {
       e.userData = {oid, base, w, aria: `edge ${labOf(`s:${i}`)} → ${labOf(`d:${j}`)} · weight ${w.toFixed(3)} — click to highlight`, gedge: {g: a.id, key: `${i}-${j}`}};
       P.edges[`${i}-${j}`] = e;
     }));
-    label(pos(s0.x, -1), `L${src[0].layer} ${g.src_site ?? ''} · ${g.src_clt ? `CLT #${g.src_clt}` : `SAE #${g.src_sae}`} features`, {cls: 'wire', when: lv => lv !== 'model'});
-    label(pos(s1.x, -1), `L${src[1].layer} ${g.dst_site ?? ''} · ${g.dst_clt ? `CLT #${g.dst_clt}` : `SAE #${g.dst_sae}`} features`, {cls: 'wire', when: lv => lv !== 'model'});
+    label(pos(s0.x, -1), `${Ly}${src[0].layer} ${g.src_site ?? ''} · ${g.src_clt ? `CLT #${g.src_clt}` : `SAE #${g.src_sae}`} features`, {cls: 'wire', when: lv => lv !== 'model'});
+    label(pos(s1.x, -1), `${Ly}${src[1].layer} ${g.dst_site ?? ''} · ${g.dst_clt ? `CLT #${g.dst_clt}` : `SAE #${g.dst_sae}`} features`, {cls: 'wire', when: lv => lv !== 'model'});
     legendShow.push(`graph #${a.id}: cyan = positive weight, white = negative · thickness = |weight| (${g.method ?? 'weights'}) · click a node (or one at each end) to trace paths, or click an edge · click empty space to clear`);
     // highlight: lit nodes/edges full strength + labelled, everything else of this graph dimmed
     const lit = litSets(a.id); if (!lit) return zEnd + 5;
@@ -1320,7 +1753,7 @@ export function initScene(el) {
         label(mid, `w ${m.userData.w >= 0 ? '+' : ''}${m.userData.w.toFixed(3)}`, {cls: 'gw'});
       }
     }
-    if (sel && sel.nodes.size && !lit.E.size) legendShow.push('no edge between the picked features in this graph');
+    if (sel && sel.nodes.size && !lit.E.size) notes.push('no edge between the picked features in this graph');
     return zEnd + 5;
   }
 
@@ -1334,8 +1767,14 @@ export function initScene(el) {
     if (j.tool === 'train_clt') return cltLayers({layers: String(inp.layers || '')});
     if (j.tool === 'clt_graph') return [+inp.src_layer, +inp.dst_layer].filter(Number.isFinite);
     if (j.tool === 'train_crosscoder') return String(inp.sources || '').split(/\n/).map(l => parseInt(l)).filter(Number.isFinite);
-    if (j.tool === 'feature_graph') return [inp.src_sae, inp.dst_sae].map(id => { const a = artById(+id); return a ? sourcesOf(a)[0]?.layer : undefined; }).filter(Number.isFinite);
-    if (j.tool === 'train_sae') { const m = artById(+inp.acts)?.meta; return m?.layer != null ? [+m.layer] : []; }
+    if (j.tool === 'feature_graph') return [inp.src_sae, inp.dst_sae].map(id => { const a = artById(+id); return a ? sourcesOf(a).find(x => !x.vis)?.layer : undefined; }).filter(Number.isFinite);
+    if (j.tool === 'train_sae') { const m = artById(+inp.acts)?.meta; return m?.layer != null && !isVisSite(m.site) ? [+m.layer] : []; }
+    return [];
+  }
+  function jobVisSites(j) {              // the vision-encoder / projector sites a running build reads: anchored to the vision column, not to a language-model layer
+    const inp = jobInputs[j.run_id]; if (!inp || inp === 'loading') return [];
+    if (j.tool === 'train_sae') { const m = artById(+inp.acts)?.meta; return m && isVisSite(m.site) ? [{layer: +m.layer || 0, site: m.site, vis: true}] : []; }
+    if (j.tool === 'feature_graph') return [inp.src_sae, inp.dst_sae].flatMap(id => { const a = artById(+id); return a ? sourcesOf(a).filter(x => x.vis).slice(0, 1) : []; });
     return [];
   }
   const jobText = j => { const inp = jobInputs[j.run_id] || {};
@@ -1356,15 +1795,15 @@ export function initScene(el) {
         }).catch(() => { jobInputs[j.run_id] = {}; });
         continue;
       }
-      const ls = jobLayers(j).filter(L => layout[L]); if (!ls.length) continue;
-      const xs = ls.map(L => (layout[L].x0 + layout[L].x1) / 2), cx = (Math.min(...xs) + Math.max(...xs)) / 2, key = Math.round(cx / P);
+      const ls = jobLayers(j).filter(L => layout[L]), vss = jobVisSites(j).filter(anchorOk); if (!ls.length && !vss.length) continue;
+      const xs = [...ls.map(L => (layout[L].x0 + layout[L].x1) / 2), ...vss.map(x => sitePoint(x.layer, x.site).x)], cx = (Math.min(...xs) + Math.max(...xs)) / 2, key = Math.round(cx / P);
       laneSlots[key] = (laneSlots[key] ?? -1) + 1;
-      const z = LANE_Z + laneSlots[key] * SLOT_Z, oid = `run:${j.run_id}`;
+      const z = (ls.length ? LANE_Z : VIS.z + VIS.d / 2 + 7) + laneSlots[key] * SLOT_Z, oid = `run:${j.run_id}`;
       const b = box(cx, 0, z, 3.8, 2.2, 2.4, C.ext, {oid, aria: jobText(j)});
       b.material.setValues({transparent: true, opacity: .3});
       b.userData.edges.material = new THREE.LineDashedMaterial({color: C.accent, dashSize: .35, gapSize: .25}); b.userData.edges.computeLineDistances();
       b.userData.hl = C.accent;
-      const tubes = ls.map(L => tube(arc(sitePoint(L, 'resid_post'), new THREE.Vector3(cx, 1.1, z - 1.2), 2.2), C.accent, .04, {opacity: .45}));
+      const tubes = [...ls.map(L => sitePoint(L, 'resid_post')), ...vss.map(x => sitePoint(x.layer, x.site))].map(sp => tube(arc(sp, new THREE.Vector3(cx, 1.1, z - 1.2), 2.2), C.accent, .04, {opacity: .45}));
       // live work: the block fills with the job's real progress, a scan light sweeps it, and pulses run along the arcs from the layers into it
       const glow = () => new THREE.MeshBasicMaterial({color: new THREE.Color(C.accent).multiplyScalar(1.5), transparent: true, opacity: .4, depthWrite: false, blending: THREE.AdditiveBlending});
       const fill = new THREE.Mesh(new THREE.BoxGeometry(3.5, 2, 2.1), glow()), scan = new THREE.Mesh(new THREE.BoxGeometry(3.9, .07, 2.5), glow());
@@ -1388,8 +1827,8 @@ export function initScene(el) {
     updateCtl(); requestRender();
   });
   store.on('newArtifacts', list => list.forEach(a => {
-    const L = sourcesOf(a).map(x => x.layer).filter(Number.isFinite);
-    toast(`${a.type} #${a.id}${a.name ? ` '${a.name}'` : ''} is ready${L.length ? ` — shown at ${[...new Set(L)].map(l => 'L' + l).join(', ')}` : ''}`, 'ok');
+    const L = sourcesOf(a).filter(x => !x.vis).map(x => x.layer).filter(Number.isFinite), hasVis = sourcesOf(a).some(x => x.vis);
+    toast(`${a.type} #${a.id}${a.name ? ` '${a.name}'` : ''} is ready${L.length ? ` — shown at ${[...new Set(L)].map(l => 'L' + l).join(', ')}` : hasVis ? ' — shown on the vision encoder' : ''}`, 'ok');
   }));
 
 
@@ -1435,19 +1874,20 @@ export function initScene(el) {
     const v = OPEN.value, sp = ease(Math.min(1, v / .4)), g = Math.max(0, Math.min(1, (v - .3) / .7)), off = bay ? bay.extra * (1 - sp) : 0;
     SPLIT.value.set(bay?.s ?? 0, bay?.extra ?? 0, off > 1e-3 ? off : 0);
     for (const s of shiftObjs) s.o.position.x = s.x - SPLIT.value.z;
+    for (const s of visShift) { const x = s.x + (s.r ? -(visER - visER0) : (visE - visE0)) * (1 - sp); if (s.p) s.p.x = x; else s.o.position.x = x; }      // an opened vision block: what lies before it slides aside
     for (const h of hideObjs) h.o.visible = h.v && SPLIT.value.z === 0;
     if (standIn) {                                                     // the abstract plate: rides the split to the middle of the bay, then gives way to the parts
       const k = Math.min(1, g * 2.2), u = standIn.userData;
       standIn.position.x = u.x0 + (u.x1 - u.x0) * sp; standIn.scale.set(1, 1 - .85 * k, 1 - .85 * k);
       standIn.material.opacity = u.op * (1 - k); u.edges.material.opacity = 1 - k; standIn.visible = k < 1;
     }
-    const nc = (bay?.cols ?? 3) + 1;
+    const nc = (bay?.cols ?? visBay?.cols ?? 3) + 1;
     for (const n of openNodes) {
       const t = Math.max(0, Math.min(1, g * nc - n.col)), e = t * t * (3 - 2 * t);
       n.mesh.position.lerpVectors(n.from, n.to, e); n.mesh.position.x = warpX(n.mesh.position.x);
       n.mesh.scale.setScalar(.15 + .85 * e); n.mesh.visible = t > .02;
     }
-    OPENR.value = g * ((bay?.stages ?? 4) + 1.3) / 4.2;              // ribbon k lights when uOpen*4.2 passes its stage (ribbonMesh shader)
+    OPENR.value = g * ((bay?.stages ?? visBay?.stages ?? 4) + 1.3) / 4.2;              // ribbon k lights when uOpen*4.2 passes its stage (ribbonMesh shader)
   }
   function openLoop(now) {
     OPEN.value = Math.min(1, (now - openT0) / OPEN_MS); openApply(); requestRender();
@@ -1460,9 +1900,9 @@ export function initScene(el) {
     openApply();
   }
   function closeThen(fn) {                 // fold the open block back (parts shrink, last column first; the plate re-forms; the split closes), then fn()
-    if (!bay || reduced.matches || !openNodes.length) return fn();
+    if ((!bay && visOpenK == null) || reduced.matches || !openNodes.length) return fn();
     if (closing) { closing = fn; return; }
-    closing = fn; cancelAnimationFrame(openRaf);
+    closing = fn; cancelAnimationFrame(openRaf); visE0 = 0; visER0 = 0;
     const v0 = OPEN.value, t0 = performance.now(), ms = CLOSE_MS * Math.max(.2, v0);
     const step = now => {
       OPEN.value = Math.max(0, v0 * (1 - (now - t0) / ms)); openApply(); requestRender();
@@ -1509,11 +1949,12 @@ export function initScene(el) {
     const s = bay.s, ringP = V(m.ring ?? s + bay.W + .6, SY, 0), at = {tap: V(s + BAY.tap, SY, 0), ring: ringP};
     for (const n of bay.nodes) at[n.key] = V(s + n.u, SY + n.y, n.z);
     const tint = new THREE.Color(C[m.kind] || C.norm);
-    standIn = box(s + m.w0 / 2, SY - m.dim.h, 0, .5, m.dim.h * 2, m.dim.d * 2.2, tint.clone().multiplyScalar(.4), {glass: true, tint: tint.clone().multiplyScalar(1.3)});
+    const grp = m.kind === 'group';
+    standIn = box(s + m.w0 / 2, SY - m.dim.h, 0, grp ? m.w0 : .5, m.dim.h * 2, m.dim.d * (grp ? 1 : 2.2), tint.clone().multiplyScalar(grp ? 1 : .4), {glass: true, tint: tint.clone().multiplyScalar(grp ? 2.2 : 1.3)});
     Object.assign(standIn.userData, {x0: s + m.w0 / 2, x1: s + bay.W / 2, op: standIn.material.opacity});
     standIn.userData.edges.material.transparent = true;
     const lab = (n, text, o = {}) => {                               // a part's name: above it, under it (parts below the stream), or radially out of a ring
-      const p = n.ly != null ? V(s + n.u, SY + n.ly, n.lz) : V(s + n.u, SY + n.y + (n.under ? -(n.h / 2 + .3) : n.h / 2 + .3), n.z);
+      const p = n.ly != null ? V(s + n.u, SY + n.ly, n.lz) : V(s + n.u, SY + n.y + (n.under ? -(n.h / 2 + .3 + (n.lo || 0)) : n.h / 2 + .3 + (n.lo || 0)), n.z);
       return label(p, text, {cls: n.under ? 'child' : 'mod child', when: openAt, under: n.under, prio: n.role === 'head' || n.role === 'expert' ? 2 : 1, ...o});
     };
     const title = (text, o = {}) => label(V(s + bay.W / 2, SY - bay.lo - .3, 0), text, {cls: 'wire', when: openAt, under: true, prio: 0, ...o});
@@ -1535,7 +1976,7 @@ export function initScene(el) {
         if (n.labelled) lab(n, `H${n.head}`, {oid, aria}).dataset.head = n.head;
         continue;
       }
-      const c = n.c, oid = `mod:${f.layer}:${c.name}`, aria = `L${f.layer} ${c.name} ${c.type} ${shape(c.params?.weight)}`;
+      const c = n.c, oid = `mod:${f.layer}:${c.name}`, aria = `L${f.layer} ${c.name} ${c.type} ${shape(c.params?.[weightKey(c)])}`;
       const b = openBox(f, m, p.x, p.y, p.z, n.w, n.h, n.d, c.kind === 'proj' || n.role === 'out' ? (C[m.kind] || C.attn) : C.norm, {oid, aria}, n.col);
       markBox(b, pickCls(edits[f.layer]?.hl[c.name]));
       lab(n, leaf(c), {oid, aria});
@@ -1545,6 +1986,11 @@ export function initScene(el) {
       flow.push({a, b, str: e.head != null && hn ? .1 + .9 * hn[e.head] : e.str, col: tint, stage: e.stage});
     }
     const nParts = bay.nodes.filter(n => n.c).length;
+    if (m.kind === 'group') {
+      title(`L${f.layer} · per-layer input opened · ${nParts} parts · click a part for its weights · click here or press Esc to fold back`, {oid: `mod:${f.layer}:${f.mod}`, aria: `L${f.layer} per-layer input: fold back`}).dataset.close = '1';
+      legendShow.push(`the per-layer input branch opened: stream → ${m.m.children.map(c => c.name).join(' → ')} → back into the stream at the ring`);
+      return {flow, width: .16};
+    }
     title(hd ? `L${f.layer} · ${f.mod} opened · ${hd.n} heads · click a part or a head for its weights` : `L${f.layer} · ${f.mod} opened · ${nParts} parts · click one for its weights`,
       {oid: `mod:${f.layer}:${f.mod}`, aria: `L${f.layer} ${f.mod} (the whole block)`});
     legendShow.push(hd ? `the attention block opened: stream → q / k / v projections (→ q_norm / k_norm) → the ${hd.n} heads (width of a head strand = the norm of its output) → o_proj → back into the stream at the ring`
@@ -1592,18 +2038,19 @@ export function initScene(el) {
   }
 
   // ---------- build the world (on data changes) and frame the camera (on view changes)
-  let legendShow = [], childFrame = null, ghostZ = 0, frontZ = 0, laneSlots = {};
+  let legendShow = [], notes = [], childFrame = null, ghostZ = 0, frontZ = 0, laneSlots = {};
   function dispose(o) { o.traverse(c => { c.geometry?.dispose(); [].concat(c.material || []).forEach(m => { if (m.map && m.map !== _cell) m.map.dispose(); const ut = m.uniforms?.uTex?.value; if (ut) ut.dispose(); m.dispose(); }); }); }
   function build() {
     scene.remove(world); dispose(world); world = new THREE.Group(); scene.add(world);
     tip.hidden = true; hovered = null;
-    labelsEl.textContent = ''; labels = []; jobAnims = []; pick = []; slabs = []; detail = []; modelOnly = []; openNodes = []; ringMeshes = []; standIn = null; shiftObjs = []; hideObjs = []; troughOff = false; trough = null; fibres = null; streamFlow = null; expertDots = null; routeInfo = []; playFrame = null; legendShow = []; ghostZ = 0; frontZ = 0; overTop = 0; laneSlots = {};
+    labelsEl.textContent = ''; labels = []; jobAnims = []; pick = []; slabs = []; detail = []; modelOnly = []; openNodes = []; ringMeshes = []; standIn = null; shiftObjs = []; hideObjs = []; troughOff = false; trough = null; fibres = null; streamFlow = null; expertDots = null; routeInfo = []; playFrame = null; legendShow = []; notes = []; ghostZ = 0; frontZ = 0; overTop = 0; laneSlots = {};
     if (!st.structure || !nL()) {
       labelsEl.innerHTML = `<div class="sc-empty"><b>${st.model?.loaded === false ? 'No model loaded' : 'Loading the model structure…'}</b><span>${st.model?.loaded === false ? 'Load a model from the model inspector (click the model name in the top bar).' : ''}</span></div>`;
       requestRender(); return;
     }
     makeLayout(); collectEdits(); settleEdits();
     buildArch(0, false);
+    buildVision();
     buildFlow();
     paintEdits();
     legendShow.push(...buildExternals(externals()));
@@ -1611,66 +2058,97 @@ export function initScene(el) {
     buildOverlays();
     childFrame = buildChildren();
     renderOver();
-    legend.hidden = !legendShow.length; legend.textContent = [...new Set(legendShow)].join('  ·  ');
-    legend.classList.toggle('open', legendOpen);
-    legend.title = legendOpen ? 'Click to collapse' : 'Click to read the whole legend';
     markSelection(); updateCtl(); applySee(); applyResid(); applyLevel();
     if (bay && childFrame) { collectShift(); startOpen(`${bay.L}:${bay.mod}`); }        // after applyLevel: hideObjs must record the final visibility
+    else if (visOpenK != null && openNodes.length) startOpen(`vis:${visOpenK}:${visSub ?? ''}`);         // an opened vision block unfolds with the same animation
     else { cancelAnimationFrame(openRaf); openRaf = 0; closing = null; openKey = ''; OPEN.value = 1; OPENR.value = 1; SPLIT.value.set(0, 0, 0); }
     requestRender();
   }
-  function frameBox(b, dir) {              // fit a world box into the free part of the stage: left of the inspector card, below the toolbar
+  function frameBox(b, dir) {              // fit a world box (or a list of boxes) into the free part of the stage: left of the inspector card, between the toolbar and the caption bar
     const sr = stage.getBoundingClientRect(), w = sr.width || 800, h = sr.height || 600, aspect = w / h, t = Math.tan(FOV * Math.PI / 360);
     const d = (dir ? dir.clone() : camera.position.clone().sub(controls.target)).normalize();
     const r = new THREE.Vector3(0, 1, 0).cross(d); if (r.lengthSq() < 1e-6) r.set(1, 0, 0); r.normalize();
     const u = d.clone().cross(r).normalize();
     const cards = [...document.querySelectorAll('.insp')].map(n => n.getBoundingClientRect())
       .filter(q => q.width > 0 && q.height > 80 && q.right > sr.left + w * .5 && q.left < sr.right && q.top < sr.bottom && q.bottom > sr.top);
-    const right = cards.length ? Math.max(w * .5, Math.min(...cards.map(q => q.left)) - sr.left - 12) : w, top = Math.min(h * .2, 52);
-    const cx = right / w - 1, cy = -top / h, hx = right / w * .9, hy = (1 - top / h) * .88;     // the free region in NDC: centre and half size
-    const c = b.getCenter(new THREE.Vector3()), q = new THREE.Vector3(); let dist = 6;
-    for (const X of [b.min.x, b.max.x]) for (const Y of [b.min.y, b.max.y]) for (const Z of [b.min.z, b.max.z]) {
-      q.set(X, Y, Z).sub(c); const z = q.dot(d);
-      dist = Math.max(dist, z + Math.abs(q.dot(r)) / (t * aspect * hx), z + Math.abs(q.dot(u)) / (t * hy));
+    let bot = Math.min(h * .15, 46); const right = cards.length ? Math.max(w * .5, Math.min(...cards.map(q => q.left)) - sr.left - 12) : w, top = Math.min(h * .2, 52), docked = [visPan?.root, playEl].filter(n => n && !n.hidden).map(n => n.getBoundingClientRect()).filter(q => q.height);
+    if (docked.length) bot = Math.min(h * .42, Math.max(bot, sr.bottom - Math.min(...docked.map(q => q.top)) + 24));        // the vision residual maps / the layer card cover the bottom: stay above them (24 = the picture's name)
+    const cx = right / w - 1, cy = (bot - top) / h, hx = right / w * .9, hy = (1 - (top + bot) / h) * .88;     // the free region in NDC: centre and half size
+    const boxes = [].concat(b), pts = boxes.flatMap(bx => [bx.min.x, bx.max.x].flatMap(X => [bx.min.y, bx.max.y].flatMap(Y => [bx.min.z, bx.max.z].map(Z => new THREE.Vector3(X, Y, Z)))));
+    const c = boxes.reduce((a, bx) => a.union(bx), new THREE.Box3()).getCenter(new THREE.Vector3()), q = new THREE.Vector3(); let dist = 6;
+    for (const p of pts) { q.copy(p).sub(c); const z = q.dot(d); dist = Math.max(dist, z + Math.abs(q.dot(r)) / (t * aspect * hx), z + Math.abs(q.dot(u)) / (t * hy)); }
+    const target = c.clone().addScaledVector(r, -cx * dist * t * aspect).addScaledVector(u, -cy * dist * t);
+    // measure what is really projected and correct until it fills the free region, so perspective wastes no room and cuts nothing
+    for (let pass = 0; pass < 12; pass++) {
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (const p of pts) { q.copy(p).sub(target); const k = Math.max(1, dist - q.dot(d)), x = q.dot(r) / (k * t * aspect), y = q.dot(u) / (k * t); x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+      target.addScaledVector(r, ((x0 + x1) / 2 - cx) * dist * t * aspect).addScaledVector(u, ((y0 + y1) / 2 - cy) * dist * t);
+      dist = Math.max(6, dist * Math.max((x1 - x0) / 2 / hx, (y1 - y0) / 2 / hy));
     }
-    flyTo(c.clone().addScaledVector(r, -cx * dist * t * aspect).addScaledVector(u, -cy * dist * t), dist, d);
+    flyTo(target, dist, d);
   }
+  // what the model view has to show: the language model, and (VLM) the vision column behind it with the picture standing at its left end
+  function modelBoxes() {
+    const B = (x0, y0, z0, x1, y1, z1) => new THREE.Box3(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x1, y1, z1));
+    const lm = B(-7, -1, -SLAB.d / 2, xEnd() + 7, SLAB.h + 1, SLAB.d / 2);
+    if (!visBlocks()) return [lm];
+    const x0 = VIS.endX - (visBlocks() - 1) * VIS.pitch - 1;
+    return [lm, B(x0, -1, VIS.z - VIS.d / 2, VIS.projX + 2, VIS.y + VIS.h / 2 + 4, VIS.z + VIS.d / 2 + 2), imgBox ?? B(visX0() + 7 - IMG, 0, VIS.z, visX0() + 7, IMG, VIS.z)];
+  }
+  // default view direction: the three-quarter view; a long model is seen from further round and lower, so it recedes in perspective instead of lying as a thin far diagonal
+  const DIR_LONG = new THREE.Vector3(-0.71, 0.35, 0.61).normalize();
+  function homeDir() { const n = xEnd() + 15 + (visBlocks() ? visBlocks() * VIS.pitch + IMG + 8 : 0), t = Math.max(0, Math.min(1, (n - 200) / 200)); return DIR0.clone().lerp(DIR_LONG, t).normalize(); }
+  let homePose = null;                     // where the last whole-model framing put the camera: still there = the user has not moved, so a resized stage is re-framed
   function frameView(dir = null) {
     if (!nL()) return;
+    if (st.view.level === 'model') { frameBox(modelBoxes(), dir); homePose = tween?.b.p.clone() ?? null; return; }
     if (st.view.level === 'component' && childFrame?.box) return frameBox(childFrame.box, dir);
     const v = st.view, w = el.clientWidth || 800, h = el.clientHeight || 600, aspect = w / h, t = Math.tan(FOV * Math.PI / 360);
-    let target, width, height = 12;
-    if (v.level === 'model') { target = new THREE.Vector3(nL() * P / 2, 10, 0); width = nL() * P * .9 + 8; height = 38; }
-    else { const s = spanOf(); const front = Number.isFinite(frontZ) ? Math.max(0, frontZ - 14) : 0; target = new THREE.Vector3((clampFirst(v.first) + s / 2) * P, STREAM.y + 1.2, 3 + ghostZ / 2 + front / 2); width = s * P + 8; height = 18 + Math.abs(ghostZ) + front * .6;
-      if (overTop) { target.y += 5 + (overTop - 12) / 2; height += 9 + (overTop - 12); } }
+    const s = spanOf(), front = Number.isFinite(frontZ) ? Math.max(0, frontZ - 14) : 0, target = new THREE.Vector3((clampFirst(v.first) + s / 2) * P, STREAM.y + 1.2, 3 + ghostZ / 2 + front / 2), width = s * P + 8;
+    let height = 18 + Math.abs(ghostZ) + front * .6;
+    if (overTop) { target.y += 5 + (overTop - 12) / 2; height += 9 + (overTop - 12); }
     flyTo(target, Math.max(width / 2 / t / aspect, height / 2 / t) * 1.25, dir);
   }
 
   // ---------- labels: project each frame
   function placeLabels() {
-    const w = stage.clientWidth, h = stage.clientHeight, lvl = st.view.level, v = new THREE.Vector3(), warp = SPLIT.value.z > 0, queue = [];
+    const w = stage.clientWidth, h = stage.clientHeight, lvl = st.view.level, v = new THREE.Vector3(), warp = SPLIT.value.z > 0, queue = [], fixed = [], taken = [];
+    measurePitch(w, h);
     for (const l of labels) {
       v.copy(l.p); if (warp) v.x = warpX(v.x); v.project(camera);
       const vis = v.z < 1 && Math.abs(v.x) < 1.05 && Math.abs(v.y) < 1.05 && l.when(lvl);
       if (!vis) { l.node.hidden = true; continue; }
       const sx = (v.x + 1) / 2 * w, sy = (1 - v.y) / 2 * h + l.dy;
-      if (l.prio == null) { l.node.hidden = false; l.node.style.transform = `translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px) translate(-50%, ${l.under ? '0' : '-100%'})`; }
-      else queue.push({l, sx, sy});
+      if (l.prio == null) { l.node.hidden = false; let cx = sx; if (l.clamp) { if (!l.bw) l.bw = l.node.offsetWidth; cx = Math.max(l.bw / 2 + 4, Math.min(w - l.bw / 2 - 4, sx)); } l.node.style.transform = `translate(${cx.toFixed(1)}px, ${sy.toFixed(1)}px) translate(-50%, ${l.under ? '0' : '-100%'})`; }
+      else queue.push({l, sx, sy, z: v.z});
+      if (l.prio == null) fixed.push({l, sx, sy});
     }
     if (!queue.length) return;
-    queue.sort((a, b) => a.l.prio - b.l.prio);                     // greedy dodge: title first, then parts, then heads / experts
-    const taken = [], free = (x0, y0, x1, y1) => !taken.some(r => x0 < r[2] && x1 > r[0] && y0 < r[3] && y1 > r[1]);
-    for (const {l, sx, sy} of queue) {
+    queue.sort((a, b) => a.l.prio - b.l.prio || a.z - b.z);        // greedy dodge: title first, then parts, then heads / experts; nearer before farther
+    for (const {l, sx, sy} of fixed) {                              // the labels that never move (L0, V3 ...) are taken ground
+      if (!l.bw || !l.bh) { l.bw = l.node.offsetWidth; l.bh = l.node.offsetHeight; }
+      const y0 = l.under ? sy : sy - l.bh; taken.push([sx - l.bw / 2, y0, sx + l.bw / 2, y0 + l.bh]);
+    }
+    const free = (x0, y0, x1, y1) => !taken.some(r => x0 < r[2] && x1 > r[0] && y0 < r[3] && y1 > r[1]);
+    const topOf = ([a, b], x0, x1) => {                             // highest screen point of a world segment between two screen x
+      const [p, q] = [a, b].map(e => { v.copy(e); if (warp) v.x = warpX(v.x); v.project(camera); return {x: (v.x + 1) / 2 * w, y: (1 - v.y) / 2 * h, ok: v.z < 1}; });
+      if (!p.ok || !q.ok) return Infinity;
+      const lo = Math.max(x0, Math.min(p.x, q.x)), hi = Math.min(x1, Math.max(p.x, q.x)); if (lo > hi || Math.abs(q.x - p.x) < 1) return lo > hi ? Infinity : Math.min(p.y, q.y);
+      const at = x => p.y + (q.y - p.y) * (x - p.x) / (q.x - p.x); return Math.min(at(lo), at(hi));
+    };
+    for (let {l, sx, sy} of queue) {
       l.node.hidden = false;
       if (!l.bw) { l.bw = l.node.offsetWidth; l.bh = l.node.offsetHeight; }   // measured once (the text never changes)
-      const bw = l.bw + 4, bh = l.bh + 2, x0 = sx - bw / 2; let top = null;
-      for (const k of [0, 1, -1, 2, -2]) {                          // k > 0: further away from the part
+      const bw = l.bw + 4, bh = l.bh + 2; let x0 = sx - bw / 2, top = null;
+      if (l.clamp) x0 = Math.max(2, Math.min(w - bw - 2, x0));
+      if (l.over) sy = Math.max(bh + 2, Math.min(sy, ...l.over.map(e => topOf(e, x0, x0 + bw) - 5)));
+      for (const k of l.ks ?? [0, 1, -1, 2, -2]) {                  // k > 0: further away from the part
         const y0 = (l.under ? sy : sy - bh) + k * bh * (l.under ? 1 : -1);
         if (l.prio === 0 || free(x0, y0, x0 + bw, y0 + bh)) { top = y0; break; }
       }
       if (top == null) { l.node.hidden = true; continue; }
       taken.push([x0, top, x0 + bw, top + bh]);
-      l.node.style.transform = `translate(${(sx - l.bw / 2).toFixed(1)}px, ${top.toFixed(1)}px)`;
+      l.node.style.transform = `translate(${(x0 + 2).toFixed(1)}px, ${top.toFixed(1)}px)`;
     }
   }
 
@@ -1678,9 +2156,11 @@ export function initScene(el) {
   const meshesOf = oid => pick.filter(m => m.userData.oid === oid && m.userData.edges);
   function markSelection() {
     for (const m of pick) if (m.userData.edges) m.userData.edges.material.color.set(m.userData.hl ?? C.edge);
-    for (const m of meshesOf(st.selection)) { m.userData.edges.material.color.set(C.accent).multiplyScalar(2); if (m.material.emissive) m.material.emissiveIntensity = Math.max(m.material.emissiveIntensity, 2.5); }
+    const sm = parseId(st.selection), lit = sm?.kind === 'mod' && !meshesOf(st.selection).length ? `mod:${sm.layer}:${itemName(sm.layer, sm.path)}` : st.selection;
+    for (const m of meshesOf(lit)) { m.userData.edges.material.color.set(C.accent).multiplyScalar(2); if (m.material.emissive) m.material.emissiveIntensity = Math.max(m.material.emissiveIntensity, 2.5); }
     labelsEl.querySelectorAll('[data-oid]').forEach(n => n.classList.toggle('sel', n.dataset.oid === st.selection));
-    const sp = parseId(st.selection); if (sp?.layer != null && !playing && sp.layer !== Math.round(playL)) { playL = sp.layer; playTouched = true; showPlay(false); }   // the playhead follows what you select
+    if (st.selection !== visPanSeen) { visPanSeen = st.selection; const vp = parseId(st.selection); if (vp?.kind === 'vis') visPanelFocus(vp.vl); else if (vp?.kind === 'vproj') visPanelFocus(visBlocks()); }          // a vision block selected: its map in the docked panel scrolls into view
+    const sp = parseId(st.selection); if (sp?.layer != null && !playing && sp.layer !== Math.round(playL)) { preS = null; playL = sp.layer; playTouched = true; showPlay(false); }   // the playhead follows what you select
     requestRender();
   }
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
@@ -1706,7 +2186,15 @@ export function initScene(el) {
   canvas.addEventListener('pointerdown', e => { down = {x: e.clientX, y: e.clientY}; });
   canvas.addEventListener('pointerup', e => {
     if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return;
+    if (visOpenK != null && performance.now() - visOpenAt < 450) return;       // the second press of a double-click: the row has just slid apart, so another block is under the pointer now
     const o = hit(e), u = o?.userData;
+    if (u?.imgPlane || u?.heat) {
+      const far = imgBox && camera.position.distanceTo(imgBox.getCenter(new THREE.Vector3())) > 45;       // the picture clicked from afar: fly to its close-up (close by, a click on the heatmap copies the token)
+      if (far) flyToImage();
+      const hh = u.heat ? heatAt(o) : null;
+      if (hh && !far) { const t = hh.token != null ? String(hh.token) : `${hh.r},${hh.c}`; navigator.clipboard?.writeText(t).catch(() => {}); toast(`<img ${hh.r},${hh.c}> = ${hh.token != null ? 'token position ' + hh.token : 'patch ' + t} (copied)`, 'ok'); }
+      return;
+    }
     if (u?.focus != null) { focusSel = focusSel === u.focus ? null : u.focus; return build(); }   // focus one trajectory / lens line
     if (u?.gnode || u?.gedge) return graphClick(u);          // graph: trace paths instead of opening the inspector
     if (!o && (gsel || focusSel != null)) { gsel = null; focusSel = null; return build(); }          // empty space clears a graph highlight
@@ -1714,7 +2202,8 @@ export function initScene(el) {
     if (u?.oid) { pickedInScene = true; st.headHint = u.head != null ? {layer: +u.oid.split(':')[1], head: u.head} : null; st.expertHint = u.expert ?? null; store.select(u.oid); pickedInScene = false;
       const pp = parseId(u.oid);                                      // click a plate in model view: open that layer; click a component in layer view: open its flow
       if (pp?.kind === 'resid' && st.view.level === 'model') setView({level: 'layer', first: Math.max(0, pp.layer - 1)});
-      else if (pp?.kind === 'mod' && st.view.level === 'layer' && /self_attn|mlp/.test(pp.path)) setLevel('component');
+      else if (pp?.kind === 'mod' && st.view.level === 'layer' && /self_attn|mlp|^per_layer_input$/.test(pp.path)) setLevel('component');
+      else if (pp?.kind === 'vis') { visClick(pp); visPanelFocus(pp.vl); }                      // a vision block opens like a language-model layer: abstract parts first, then attention / MLP into theirs (again: folds back)
     }   // clicked in 3D: it is already in view, keep the camera
   });
   canvas.addEventListener('pointermove', e => {
@@ -1726,36 +2215,64 @@ export function initScene(el) {
       if (o?.userData.edges && o.userData.oid !== st.selection) { const c = o.userData.edges.material.color; c.set(o.userData.hl ?? C.mixed).multiplyScalar(1.5); }
       hovered = o; requestRender();
     }
-    const text = o?.userData.aria;
-    tip.hidden = !text;
-    if (text) { const r = stage.getBoundingClientRect(); tip.textContent = text; tip.style.transform = `translate(${e.clientX - r.left + 14}px, ${e.clientY - r.top + 12}px)`; }
+    const hh = heatAt(o);
+    const text = hh ? `<img ${hh.r},${hh.c}> ${Number.isFinite(hh.v) ? (Math.abs(hh.v) >= 100 ? hh.v.toFixed(1) : hh.v.toPrecision(3)) : 'n/a'}${hh.token != null ? ` · token ${hh.token}` : ''}` : o?.userData.aria && [o.userData.aria, ...(slabs.indexOf(o) >= 0 ? residInfo(slabs.indexOf(o)) : [])].join('\n');   // a layer plate adds what the trace says about it
+    heatHover(hh ? text : null);                       // off the picture: the legend's readout goes back to its hint
+    tip.hidden = !text; clearTimeout(tipT);
+    if (text) { const r = stage.getBoundingClientRect(); tip.style.whiteSpace = 'pre-line'; tip.textContent = text; tip.style.transform = `translate(${e.clientX - r.left + 14}px, ${e.clientY - r.top + 12}px)`; tipT = setTimeout(() => { tip.hidden = true; }, 6000); }
   });
-  canvas.addEventListener('pointerleave', () => { tip.hidden = true; });
+  let tipT = 0;                                        // a tooltip never outlives its pointer: it also goes after 6 s without a move
+  canvas.addEventListener('pointerleave', () => { tip.hidden = true; clearTimeout(tipT); heatHover(null); });
   canvas.addEventListener('dblclick', e => {
     const p = parseId(hit(e)?.userData.oid);
     if (p?.kind === 'mod' && !e.altKey) { store.select(`mod:${p.layer}:${p.path}`); setLevel('component'); }
+    else if (visOpenK != null && visOpenBox && performance.now() - visOpenAt < 900) frameBox(visOpenBox, DIRC.clone());
     else recentre(hitPoint(e));                // anything else (sphere, line, empty floor): orbit around that point
   });
-  labelsEl.addEventListener('click', e => { const n = e.target.closest('[data-oid]'); if (n) { st.headHint = n.dataset.head != null ? {layer: +n.dataset.oid.split(':')[1], head: +n.dataset.head} : null; st.expertHint = n.dataset.expert != null ? +n.dataset.expert : null; store.select(n.dataset.oid); } });
+  labelsEl.addEventListener('click', e => { const n = e.target.closest('[data-oid]'); if (n) { st.headHint = n.dataset.head != null ? {layer: +n.dataset.oid.split(':')[1], head: +n.dataset.head} : null; st.expertHint = n.dataset.expert != null ? +n.dataset.expert : null; const vp = parseId(n.dataset.oid); if (vp?.kind === 'vis') { pickedInScene = true; store.select(n.dataset.oid); pickedInScene = false; visClick(vp); visPanelFocus(vp.vl); } else store.select(n.dataset.oid); if (n.dataset.close) setLevel('layer'); } });
   labelsEl.addEventListener('dblclick', e => { const n = e.target.closest('[data-oid^="mod:"]'); if (n) setLevel('component'); });
 
-  // wheel: slide along layers (accumulated so trackpads work); ctrl+wheel = zoom
-  let acc = 0;
+  // wheel: smooth dolly towards / away from the point under the cursor (every view). Sideways (deltaX) scrolling is ignored, so a trackpad swipe never pans.
+  // alt+wheel slides along the layers (accumulated so trackpads work).
+  let acc = 0, zoomPend = 0, zoomP = null, zoomRaf = 0;
+  const ZMIN = 2, ZMAX = 3000;
+  function zoomTick() {
+    zoomRaf = 0;
+    if (tween) { zoomPend = 0; return; }
+    const step = Math.abs(zoomPend) < 1e-3 ? zoomPend : zoomPend * .22;
+    zoomPend -= step;
+    const d = camera.position.distanceTo(controls.target);
+    let k = Math.exp(step);
+    k = Math.max(ZMIN / d, Math.min(ZMAX / d, k));
+    if (zoomP && Math.abs(k - 1) > 1e-6) {                       // scale the whole rig about the cursor's point: it stays under the cursor
+      camera.position.sub(zoomP).multiplyScalar(k).add(zoomP);
+      controls.target.sub(zoomP).multiplyScalar(k).add(zoomP);
+      controls.update(); requestRender();
+    }
+    if (Math.abs(zoomPend) > 1e-4) zoomRaf = requestAnimationFrame(zoomTick); else zoomPend = 0;
+  }
+  window.addEventListener('wheel', e => { if (e.target !== canvas) { zoomPend = 0; tip.hidden = true; } }, {capture: true, passive: true});   // a wheel over a window / panel never zooms the scene (and ends the glide of the last zoom)
   canvas.addEventListener('wheel', e => {
+    if (e.target !== canvas) return;
+    tip.hidden = true;
     e.preventDefault();
-    const dy = e.deltaMode === 1 ? e.deltaY * 33.4 : e.deltaY;
-    if (e.ctrlKey || st.view.level === 'model') {
-      const d = camera.position.clone().sub(controls.target), k = Math.exp(dy * .0012);
-      flyTo(controls.target.clone(), Math.max(6, Math.min(900, d.length() * k)));
-      if (tween) tween.ms = reduced.matches ? 0 : 120;
+    if (!e.altKey || e.ctrlKey || st.view.level === 'model') userCam();      // any wheel over the scene cancels a fly-to and blocks stale auto-framing
+    let dy = e.deltaMode === 1 ? e.deltaY * 33.4 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+    if (e.altKey && !e.ctrlKey && st.view.level !== 'model') {
+      acc += dy;
+      const steps = Math.trunc(acc / 100); if (!steps) return;
+      acc -= steps * 100;
+      const v = st.view;
+      if (v.level === 'component' && v.focus) { const L = Math.max(0, Math.min(nL() - 1, v.focus.layer + steps)); store.select(`mod:${L}:${v.focus.mod}`); setView({focus: {...v.focus, layer: L}}); }
+      else setView({first: v.first + steps});
       return;
     }
-    acc += dy;
-    const steps = Math.trunc(acc / 100); if (!steps) return;
-    acc -= steps * 100;
-    const v = st.view;
-    if (v.level === 'component' && v.focus) { const L = Math.max(0, Math.min(nL() - 1, v.focus.layer + steps)); store.select(`mod:${L}:${v.focus.mod}`); setView({focus: {...v.focus, layer: L}}); }
-    else setView({first: v.first + steps});
+    if (!dy || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;   // a sideways swipe: do nothing
+    dy = Math.max(-240, Math.min(240, dy)) * (e.ctrlKey ? 5 : 1);   // ctrl + wheel is a trackpad pinch: its deltas are small
+    const p = hitPoint(e), dist = camera.position.distanceTo(controls.target);
+    zoomP = p && p.distanceTo(camera.position) < dist * 6 ? p : controls.target.clone();
+    zoomPend += dy * .0016;
+    if (!zoomRaf) zoomRaf = requestAnimationFrame(zoomTick);
   }, {passive: false});
 
   // keyboard: arrows move focus between visible object labels (in x order), Enter activates, +/- level, Home reset
@@ -1778,18 +2295,26 @@ export function initScene(el) {
       const mv = k === 'a' ? right.multiplyScalar(-step) : k === 'd' ? right.multiplyScalar(step)
         : k === 'w' ? fwd.multiplyScalar(step) : k === 's' ? fwd.multiplyScalar(-step)
         : new THREE.Vector3(0, k === 'e' ? step : -step, 0);
-      controls.target.add(mv); camera.position.add(mv); controls.update(); requestRender();
+      userCam(); controls.target.add(mv); camera.position.add(mv); controls.update(); requestRender();
     }
-    else if (e.key === 'Escape' && (gsel || focusSel != null)) { e.preventDefault(); gsel = null; focusSel = null; build(); }
-    else if (e.key === 'Escape' && st.view.level === 'component') { e.preventDefault(); setLevel('layer'); }
+    else if (e.key === 'Escape') escapeScene(e);
   });
+  function escapeScene(e) {
+    if (legend.open) { e.preventDefault(); legend.toggle(false); }
+    else if (gsel || focusSel != null) { e.preventDefault(); gsel = null; focusSel = null; build(); }
+    else if (visOpenK != null) { e.preventDefault(); setVisOpen(visSub != null ? visOpenK : null); }      // like component -> layer -> model: one step out per press
+    else if (st.view.level === 'component') { e.preventDefault(); setLevel('layer'); }
+  }
+  // after a click in the 3D scene nothing has the focus: Escape still folds the open block (window: runs after a focused inspector window has had it)
+  window.addEventListener('keydown', e => { if (e.key === 'Escape' && !e.defaultPrevented && document.activeElement === document.body && !document.querySelector('.dialog-back')) escapeScene(e); });
+  window.addEventListener('keydown', e => { if (e.key === '?' && !e.defaultPrevented && !e.target.closest?.('input,select,textarea,[contenteditable]') && !document.querySelector('.dialog-back')) { e.preventDefault(); legend.toggle(); } });
   const labelX = n => labels.find(l => l.node === n)?.x ?? 0;
   labelsEl.addEventListener('focusin', e => {          // roving tab stop: the focused label is the scene's one tab stop
     const n = e.target.closest('[data-oid]'); if (!n) return;
     labelsEl.querySelectorAll('[tabindex="0"]').forEach(x => { if (x !== n) x.tabIndex = -1; }); n.tabIndex = 0;
   });
 
-  function reset() { setView({level: 'model', first: 0, span: SPAN, focus: null}); frameView(DIR0.clone()); }
+  function reset() { if (visOpenK != null) { visOpenK = null; visSub = null; build(); } setView({level: 'model', first: 0, span: defSpan(), focus: null}); frameView(homeDir()); }
 
 
   // ---------- "see through": blocks -> neuron activity images -> weight images -> blocks (top-bar button #btn-see)
@@ -1798,15 +2323,17 @@ export function initScene(el) {
   const seeBtn = document.getElementById('btn-see');
   const bf16 = h => { const s = (h & 0x8000) ? -1 : 1, e = (h >> 10) & 0x1f, m = h & 0x3ff; return e === 0 ? s * m * 5.96e-8 : e === 31 ? 0 : s * (1 + m / 1024) * 2 ** (e - 15); };
   const unb64 = (b64, n) => { const bin = atob(b64), dv = new DataView(new ArrayBuffer(bin.length)); for (let i = 0; i < bin.length; i++) dv.setUint8(i, bin.charCodeAt(i)); return Float32Array.from({length: n}, (_, i) => bf16(dv.getUint16(i * 2, true))); };
-  function imgTexture(vals, w, h, absmax) {
+  function imgCanvas(vals, w, h, absmax, fixed = false) {   // fixed: the server's per-tensor scale (99.9th percentile of |w|): the same colour at every zoom
     const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d'), im = x.createImageData(w, h);
-    { const n = Math.min(vals.length, w * h), a = Float32Array.from({length: n}, (_, i) => Math.abs(vals[i])).sort(), p = a[Math.floor(n * .995)] || 0; if (p > 0 && p < absmax) absmax = Math.max(p * 1.2, 1e-9); }   // scale to the bulk of the values: a few outliers made whole images black
+    if (!fixed) { const n = Math.min(vals.length, w * h), a = Float32Array.from({length: n}, (_, i) => Math.abs(vals[i])).sort(), p = a[Math.floor(n * .995)] || 0; if (p > 0 && p < absmax) absmax = Math.max(p * 1.2, 1e-9); }   // scale to the bulk of the values: a few outliers made whole images black
     for (let i = 0; i < w * h; i++) {
       const v = vals[i] ?? 0, t = Math.pow(Math.min(1, Math.abs(v) / absmax), 0.5), [r, g, b] = v >= 0 ? [70, 200, 255] : [255, 150, 60];
       im.data.set([18 + (r - 18) * t, 20 + (g - 20) * t, 28 + (b - 28) * t, 255], i * 4);
     }
-    x.putImageData(im, 0, 0);
-    const tex = new THREE.CanvasTexture(c); tex.magFilter = THREE.NearestFilter; tex.colorSpace = THREE.SRGBColorSpace; return tex;
+    x.putImageData(im, 0, 0); return c;
+  }
+  function imgTexture(vals, w, h, absmax, fixed = false) {
+    const tex = new THREE.CanvasTexture(imgCanvas(vals, w, h, absmax, fixed)); tex.magFilter = THREE.NearestFilter; tex.colorSpace = THREE.SRGBColorSpace; return tex;
   }
   const dims2 = n => [64, Math.ceil(n / 64)];
   // see-through textures for the parts of a mixture-of-experts block. weights: an expert box shows ITS matrix (one slice of the fused tensor), the router box
@@ -1818,7 +2345,7 @@ export function initScene(el) {
       if (seeMode === 2) {
         const first = Object.keys(mn.expert_params)[0];
         const pname = e != null ? (mn.fused ? `${base}.experts.${first}` : `${base}.experts.${e}.${first}`) : `${base}.${mn.router}.weight`, q = e != null && mn.fused ? `&expert=${e}` : '', key = pname + q;
-        if (!wCache[key]) { const d = await api(`/api/model/tensor_img?name=${pname}&maxpx=96${q}`); wCache[key] = imgTexture(unb64(d.b64, d.h * d.w), d.w, d.h, d.absmax); }
+        if (!wCache[key]) { const d = await api(`/api/model/tensor_img?name=${pname}&maxpx=96&mode=mean${q}`); wCache[key] = imgTexture(unb64(d.b64, d.h * d.w), d.w, d.h, d.vscale ?? d.scale ?? d.absmax, d.scale != null); }
         return wCache[key];
       }
       if (e != null) {                                                  // neurons of one expert
@@ -1833,10 +2360,82 @@ export function initScene(el) {
   }
   function seeTex(m, tex) {            // an image on a block: undo the cell tiling of its UVs, no emissive wash
     const uv = m.geometry.attributes.uv, b = m.userData.uvBase;
-    if (b && uv.array !== b) { uv.array.set(b); uv.needsUpdate = true; }
+    if (b && uv.array !== b) {
+      uv.array.set(b); uv.needsUpdate = true;
+      const g = m.geometry.parameters, f = g?.depth ? Math.min(1, g.width / g.depth) : 1;      // the faces across the stream are the picture (first 8 corners); the thin side faces show a strip of it at the same
+      if (m.geometry.type === 'BoxGeometry' && uv.count === 24 && f < 1) for (let i = 8; i < 24; i++) uv.setX(i, uv.getX(i) * f);      // pixel size: the whole picture squeezed into them averaged out to pink
+    }
     // self-lit: the plate is lit glass (62% opaque), which left the image as a faint haze. Show the picture as emissive instead, so it is as bright as its pixels at any angle.
     const mt = m.material; mt.map = null; mt.color.set(0x050505); mt.emissiveMap = tex; mt.emissive?.set(0xffffff); mt.emissiveIntensity = 1.15;
     mt.transparent = true; mt.opacity = .97; mt.depthWrite = true; mt.needsUpdate = true;
+  }
+  function visParam(o, m) {              // {name: the real parameter, head?, hd?} a vision block / part / the projector shows in "weights" mode, from the structure's vision.layers_path
+    const vs = st.structure?.vision; if (!vs) return null;
+    if (o === 'vproj') {
+      const pj = vs.projector, c = (pj?.children || []).find(weightKey);
+      if (vs.projector_weight) return {name: vs.projector_weight};            // its first matrix (InternVL / Qwen-VL list a norm first, or nest the linears)
+      return c ? {name: `${pj.name}.${c.name}.${weightKey(c)}`} : pj?.params?.weight ? {name: `${pj.name}.weight`} : null;
+    }
+    const pp = parseId(o); if (!pp || !(pp.vl >= 0 && pp.vl < visBlocks()) || !vs.layers_path) return null;
+    const flat = []; (function walk(ns) { for (const n of ns) { flat.push(n); walk(n.children || []); } })(vs.modules || []);
+    let node = pp.path ? flat.find(n => n.name === pp.path) : (vs.modules || []).find(n => n.kind === 'mlp');
+    const main = n => weightKey(n) ? n : (n?.children || []).find(c => weightKey(c) && /q_proj|qkv|query|fc1|up/.test(c.name)) ?? (n?.children || []).find(weightKey);
+    node = main(node) ?? (pp.path?.includes('.') ? main(flat.find(n => n.name === pp.path.split('.')[0])) : null);   // an activation box shows its module's main weight
+    if (!weightKey(node)) return null;
+    const hd = vs.head_dim || (vs.d && visHeads(vs) ? Math.round(vs.d / visHeads(vs)) : 0);        // Gemma 4: not width / heads
+    return {name: `${vs.layers_path}.${pp.vl}.${node.name}.${weightKey(node)}`, head: m.userData.vhead != null && hd && /q_proj$|query$|qkv$/.test(node.name) ? m.userData.vhead : null, hd};
+  }
+  async function seeVis(m, o, myBuild) {
+    if (seeMode !== 2) return;
+    const q = visParam(o, m); if (!q) return;
+    const key = q.head != null ? `${q.name}#${q.head}` : q.name;
+    if (!wCache[key]) {
+      try {
+        const d = await api(`/api/model/tensor_img?name=${q.name}&maxpx=96&mode=mean${q.head != null ? `&r0=${q.head * q.hd}&rows=${q.hd}&cols=0` : ''}`);
+        wCache[key] = imgTexture(unb64(d.b64, d.h * d.w), d.w, d.h, d.vscale ?? d.scale ?? d.absmax, d.scale != null);
+      } catch (e) { return; }
+    }
+    if (world !== myBuild) return; seeTex(m, wCache[key]); m.material.needsUpdate = true; requestRender();
+  }
+  // the vision blocks' neuron images (mode 1): one tower run for the active image, asked for once the text images are on screen
+  let visAct = null, visNoImg = false;                      // {key, data, tex: texture per part}
+  const visActKey = () => `${st.model?.source}|${st.model?.image_version}|${JSON.stringify(st.activeLoras || [])}|${(st.stack || []).map(i => `${i.id}${i.enabled}`).join()}`;
+  function visActTex(A, m) {             // a closed block / MLP part: the neurons; an attention part: the head inputs (a head box: its own head); vproj: its output
+    const o = m.userData.oid || '';
+    let key = 'proj', d = A.data.proj, head = null;
+    if (o !== 'vproj') {
+      const pp = parseId(o); if (pp?.kind !== 'vis') return null;
+      let site = 'vis_mlp_neurons';
+      if (pp.path) {
+        const kind = (st.structure?.vision?.modules || []).find(x => x.name === pp.path.split('.')[0])?.kind;
+        if (kind === 'attn') site = 'vis_attn_heads'; else if (kind !== 'mlp') return null;      // norms: as the text side, nothing in this mode
+      }
+      head = m.userData.vhead ?? null; d = A.data.layers[pp.vl]?.[site]; key = `${pp.vl}|${site}|${head ?? ''}`;
+    }
+    if (!d) return null;
+    if (!A.tex[key]) {
+      let vals = unb64(d.b64, d.n), mx = d.absmax;
+      if (head != null && head < d.n_heads) { vals = vals.slice(head * d.head_dim, (head + 1) * d.head_dim); mx = Math.max(1e-6, ...vals.map(Math.abs)); }
+      A.tex[key] = imgTexture(vals, ...dims2(vals.length), mx);
+    }
+    return A.tex[key];
+  }
+  function paintVisAct() {
+    const A = visAct; if (seeMode !== 1 || !A?.data || A.key !== visActKey()) return;
+    for (const m of pick) { const tex = m.userData.proxy ? null : visActTex(A, m); if (tex) seeTex(m, tex); }
+    requestRender();
+  }
+  function loadVisAct(repaint) {
+    if (seeMode !== 1 || !visBlocks() || !pick.some(m => /^(vis:|vproj$)/.test(m.userData.oid || ''))) return;
+    if (!st.model?.image) {
+      if (!visNoImg) { visNoImg = true; toast('the vision blocks need an image for their neuron images: set one (tool set_image)'); }
+      return;
+    }
+    const key = visActKey();
+    if (visAct?.key === key) return repaint ? paintVisAct() : undefined;
+    const A = visAct = {key, data: null, tex: {}};
+    toast('running the vision encoder once for its neuron images…');
+    api('/api/model/vis_act_img').then(d => { if (visAct !== A) return; A.data = d; paintVisAct(); }).catch(e => { if (visAct === A) toast(e.message, 'err'); });
   }
   async function applySee() {
     if (seeBtn) { seeBtn.textContent = `See through: ${SEE[seeMode]}`; seeBtn.setAttribute('aria-pressed', String(seeMode > 0)); }
@@ -1848,14 +2447,18 @@ export function initScene(el) {
       actLoading = false; if (world !== myBuild) return applySee();
     }
     const hd = st.structure?.head_dim || 128;
-    for (const m of pick) {
-      const o = m.userData.oid || ''; if (!o.startsWith('mod:')) continue;
+    // nearest to the camera first: each image is one request, and in list order the vision blocks waited behind every text layer
+    const wp = new THREE.Vector3(), near = pick.map(m => [m, m.getWorldPosition(wp).distanceTo(camera.position)]).sort((x, y) => x[1] - y[1]);
+    for (const [m] of near) {
+      const o = m.userData.oid || ''; if (m.userData.proxy) continue;
+      if (o.startsWith('vis:') || o === 'vproj') { await seeVis(m, o, myBuild); if (world !== myBuild) return; continue; }       // the vision column: weights here, neuron images below
+      if (!o.startsWith('mod:')) continue;
       const [, L, nm] = o.split(':'), moeNode = st.structure?.layers?.[+L]?.modules?.find(x => x.moe && (nm === x.name || nm.startsWith(x.name + '.')))?.moe,
-        kind = nm.startsWith('self_attn') ? 'attn' : (nm.startsWith('mlp') || moeNode) ? 'mlp' : /norm/.test(nm) ? 'norm' : null; if (!kind) continue;
+        kind = nm.startsWith('self_attn') ? 'attn' : (nm.startsWith('mlp') || moeNode) ? 'mlp' : /norm/.test(nm) ? 'norm' : (nm === PLE || /^per_layer_(input_gate|projection)$/.test(nm)) ? 'ple' : null; if (!kind || (kind === 'ple' && seeMode !== 2)) continue;
       if (kind === 'norm') {                                        // a norm weight is a 2048-vector: drawn as the squarest grid (32 x 64)
         if (seeMode !== 2) continue;
         const pname = `model.layers.${L}.${nm}.weight`;
-        if (!wCache[pname]) { try { const d = await api(`/api/model/tensor_img?name=${pname}&maxpx=96`); wCache[pname] = imgTexture(unb64(d.b64, d.h * d.w), d.w, d.h, d.absmax); } catch (e) { continue; } }
+        if (!wCache[pname]) { try { const d = await api(`/api/model/tensor_img?name=${pname}&maxpx=96&mode=mean`); wCache[pname] = imgTexture(unb64(d.b64, d.h * d.w), d.w, d.h, d.vscale ?? d.scale ?? d.absmax, d.scale != null); } catch (e) { continue; } }
         if (world !== myBuild) return; seeTex(m, wCache[pname]); m.material.needsUpdate = true; requestRender(); continue;
       }
       if (moeNode && (seeMode === 2 || (seeMode === 1 && (m.userData.expert != null || m.userData.router)))) {
@@ -1871,12 +2474,12 @@ export function initScene(el) {
         if (isHead && d.n === (st.structure?.model?.n_heads || 16) * hd) { vals = vals.slice(h * hd, (h + 1) * hd); n = hd; mx = Math.max(1e-6, ...vals.map(Math.abs)); }
         tex = imgTexture(vals, 64, Math.ceil(n / 64), mx);
       } else if (seeMode === 2) {                                   // every box shows its own weights; a module block shows its main weight
-        const own = nm.includes('_proj') ? nm : kind === 'attn' ? 'self_attn.q_proj' : 'mlp.up_proj';
+        const own = kind === 'ple' ? (nm === PLE ? 'per_layer_input_gate' : nm) : nm.includes('_proj') ? nm : kind === 'attn' ? 'self_attn.q_proj' : 'mlp.up_proj';
         const pname = `model.layers.${L}.${own}.weight`, key = isHead ? `${pname}#${h}` : pname;
         if (!wCache[key]) {
           try {
             const q = isHead ? `&r0=${h * hd}&rows=${hd}&cols=0` : '';
-            const d = await api(`/api/model/tensor_img?name=${pname}&maxpx=96${q}`); wCache[key] = imgTexture(unb64(d.b64, d.h * d.w), d.w, d.h, d.absmax);
+            const d = await api(`/api/model/tensor_img?name=${pname}&maxpx=96&mode=mean${q}`); wCache[key] = imgTexture(unb64(d.b64, d.h * d.w), d.w, d.h, d.vscale ?? d.scale ?? d.absmax, d.scale != null);
           } catch (e) { continue; }
         }
         tex = wCache[key];
@@ -1884,10 +2487,12 @@ export function initScene(el) {
       if (world !== myBuild || !tex) { if (world !== myBuild) return; continue; }
       seeTex(m, tex); m.material.needsUpdate = true; requestRender();
     }
+    if (seeMode === 1 && actData) loadVisAct(true);
   }
   seeBtn?.addEventListener('click', () => {
-    seeMode = (seeMode + 1) % 3; if (seeMode === 1) actData = null;
-    if (seeMode && st.view.level === 'model') { setView({level: 'layer'}); toast('see through works on the detailed blocks: switched to Layer view'); }
+    seeMode = (seeMode + 1) % 3; if (seeMode === 1) { actData = null; visNoImg = false; if (!visAct?.data) visAct = null; }
+    const atVision = visOpenK != null || ['vis', 'vproj'].includes(parseId(st.selection)?.kind);      // the vision blocks are drawn alike in both levels
+    if (seeMode && st.view.level === 'model' && !atVision) { setView({level: 'layer'}); toast('see through works on the detailed blocks: switched to Layer view'); }
     build();
   });
 
@@ -1900,6 +2505,7 @@ export function initScene(el) {
       try {
         const d = await api(`/api/runs/${r.id}`), p = d.inputs?.prompt ?? d.inputs?.prompt_a;
         if (typeof p !== 'string' || !p.trim()) continue;
+        if (p.includes('<image>') && !st.model?.image) continue;               // a picture prompt from before the model was switched / the image cleared
         let cont = ''; const t = d.result?.table;                               // generate: the text it wrote (the stack row when there is one)
         if (r.tool === 'generate' && t?.rows?.length) { const k = t.columns.indexOf('output'); cont = String(t.rows.at(-1)[k >= 0 ? k : 1] ?? ''); }
         return {prompt: p, cont, chat: !!d.inputs?.chat, from: `run #${r.id} ${r.tool}`};
@@ -1922,10 +2528,159 @@ export function initScene(el) {
     stopResid(); if (residStep >= residData.pos.length - 1) residStep = 0;
     residTimer = setInterval(() => { if (!residOn || !residData) return stopResid(); residStep++; if (residStep >= residData.pos.length - 1) { residStep = residData.pos.length - 1; stopResid(); } build(); }, 450);
   }
+  // ---------- vision residuals (vision-language models): per vision state (emb, V0..Vn-1, proj) a patch-norm map (R x C, colour clipped at p99) + one patch's d-vector in the 64-wide grid style of the LM tiles
+  // /api/model/vis_resid runs only the vision tower on the active image. It is drawn as a docked 2D DOM panel (bottom-left of the scene): a scrolling row of small crisp canvases and one larger vector canvas.
+  // A click on a cell of a map (or the wb:showpatch event) picks the patch whose vector is drawn; hovering a map glows that block in 3D and switches the vector view to it.
+  let visResid = {ctx: '', key: '', data: null, patch: null, busy: false, errKey: ''}, visPan = null, visPanSeen = null;
+  const unf32 = (b64, n) => { const bin = atob(b64), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new Float32Array(u.buffer, 0, n); };
+  const VR_SZ = 72;                                           // css px of the longer side of a map canvas
+  const visTagOf = idx => idx < 0 ? 'emb' : idx >= visBlocks() ? 'proj' : `V${idx}`;
+  function visPanel() {
+    if (visPan) return visPan;
+    const root = document.createElement('div'); root.className = 'sc-vres'; root.hidden = true;
+    root.innerHTML = `<div class="svr-h"><button type="button" class="svr-t" aria-expanded="true" title="Collapse / expand the vision residual maps"><span class="svr-c">▾</span> Vision residuals</button><span class="svr-sub"></span></div>` +
+      `<div class="svr-b"><div class="svr-row" role="list" aria-label="patch-norm map per vision state"></div><figure class="svr-vec" hidden><canvas width="64" height="18"></canvas><figcaption></figcaption></figure></div>`;
+    el.append(root);
+    const P = visPan = {root, row: root.querySelector('.svr-row'), sub: root.querySelector('.svr-sub'), vec: root.querySelector('.svr-vec'), vcv: root.querySelector('.svr-vec canvas'), vcap: root.querySelector('figcaption'),
+      items: [], d: null, pk: '', focus: null, hover: null, collapsed: localStorage.getItem('wb.ui.visresid') === '1', cell: ''};
+    const fold = () => { root.classList.toggle('col', P.collapsed); const b = root.querySelector('.svr-t'); b.setAttribute('aria-expanded', String(!P.collapsed)); b.querySelector('.svr-c').textContent = P.collapsed ? '▸' : '▾'; if (P.collapsed) visHotSet(null); visPanPlace(); };
+    root.querySelector('.svr-t').onclick = () => { P.collapsed = !P.collapsed; localStorage.setItem('wb.ui.visresid', P.collapsed ? '1' : '0'); fold(); };
+    P.fold = fold; fold();
+    const cellOf = (e, it) => { const rc = it.cv.getBoundingClientRect(), [R, Cc] = it.q.grid; return [Math.max(0, Math.min(R - 1, Math.floor((e.clientY - rc.top) / rc.height * R))), Math.max(0, Math.min(Cc - 1, Math.floor((e.clientX - rc.left) / rc.width * Cc)))]; };
+    const itemOf = e => { const f = e.target.closest?.('.svr-f'); return f ? P.items.find(i => i.fig === f) : null; };
+    P.row.addEventListener('mousemove', e => {
+      const it = itemOf(e); if (!it) return;
+      if (P.hover !== it.q.idx) { P.hover = it.q.idx; visHotSet(it.q.idx); if (visResid.vecIdx !== it.q.idx) { visResid.vecIdx = it.q.idx; visVecDraw(); } }
+      if (e.target !== it.cv) return;
+      const [r, c] = cellOf(e, it), k = `${it.q.idx}:${r},${c}`; if (k === P.cell) return; P.cell = k;
+      it.cv.title = `${it.q.tag} · cell (${r},${c}) · |x| ${(it.vals[r * it.q.grid[1] + c] || 0).toFixed(1)} · click to pick this patch`;
+    });
+    P.row.addEventListener('mouseleave', () => { P.hover = null; P.cell = ''; visHotSet(null); if (P.focus != null && visResid.vecIdx !== P.focus) { visResid.vecIdx = P.focus; visVecDraw(); } });      // hovering only previews: back to the clicked map
+    P.row.addEventListener('click', e => {
+      const it = itemOf(e); if (!it || e.target !== it.cv) return;
+      P.focus = visResid.vecIdx = it.q.idx; for (const i of P.items) i.fig.classList.toggle('on', i === it); visVecDraw();      // the clicked map stays outlined and its vector stays on the right
+      const [r, c] = cellOf(e, it), g = visResid.data?.grid, [R, Cc] = it.q.grid;
+      if (g && (R !== g[0] || Cc !== g[1])) setVisPatch(Math.floor((r + .5) * g[0] / R), Math.floor((c + .5) * g[1] / Cc)); else setVisPatch(r, c);
+    });
+    try { new ResizeObserver(() => { visPanPlace(); keepHome(); }).observe(root); } catch (e) { /* no ResizeObserver: framed on the next Home */ }
+    return P;
+  }
+  const keepHome = () => { if (st.view.level === 'model' && homePose && (tween ? tween.b.p : camera.position).distanceTo(homePose) < 1) frameView(); };     // the whole-model framing follows the free space, unless the user moved the camera
+  function visPanPlace() {
+    if (!visPan) return;
+    const b = note.hidden ? 12 : 12 + note.offsetHeight + 6, on = !visPan.root.hidden;
+    visPan.root.style.bottom = `${b}px`;
+    el.classList.toggle('has-vres', on); playEl.style.bottom = `${on ? b + visPan.root.offsetHeight + 8 : b}px`;       // same corner: the player sits on top of the maps, its card gives way to them
+  }
+  try { new ResizeObserver(visPanPlace).observe(note); } catch (e) { /* no ResizeObserver: placed on every update */ }
+  function hideVisPanel() { if (!visPan) return; visPan.root.hidden = true; visHotSet(null); }
+  // the state under the pointer glows in 3D: its block (or the projector) gets the selection outline + a brighter emission, put back when the pointer leaves
+  const visHot = new Map(); let visHotIdx = null, visHotWorld = null;
+  function visHotSet(idx) {
+    for (const [m, v] of visHot) if (m.material && visHotWorld === world) m.material.emissiveIntensity = v;
+    visHot.clear(); visHotIdx = idx; visHotWorld = world;
+    if (idx == null || idx < 0) { markSelection(); return; }
+    markSelection();
+    for (const m of visMeshes(idx)) {
+      m.userData.edges?.material.color.set(C.accent).multiplyScalar(2);
+      if (m.material?.emissive) { visHot.set(m, m.material.emissiveIntensity); m.material.emissiveIntensity = Math.max(m.material.emissiveIntensity, 2.2); }
+    }
+    requestRender();
+  }
+  function visMapDraw(it, p) {                              // sequential blue -> gold, clipped at p99; the chosen patch gets a white frame
+    const q = it.q, [R, Cc] = q.grid, s = VR_SZ / Math.max(R, Cc), dpr = Math.min(2, window.devicePixelRatio || 1), W = Math.max(1, Math.round(Cc * s * dpr)), H = Math.max(1, Math.round(R * s * dpr)), cv = it.cv;
+    if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; cv.style.width = `${Cc * s}px`; cv.style.height = `${R * s}px`; }
+    const x = cv.getContext('2d'), p99 = q.ent.p99 || 1, vals = it.vals;
+    for (let i = 0; i < R; i++) { const y0 = Math.floor(i * H / R), y1 = Math.floor((i + 1) * H / R);
+      for (let j = 0; j < Cc; j++) { const c = rewCol(Math.pow(Math.min(1, (vals[i * Cc + j] || 0) / p99), .8)), x0 = Math.floor(j * W / Cc), x1 = Math.floor((j + 1) * W / Cc);
+        x.fillStyle = `rgb(${c.r * 255 | 0},${c.g * 255 | 0},${c.b * 255 | 0})`; x.fillRect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0)); } }
+    const g = visResid.data?.grid;
+    if (p && g) {
+      const r = q.grid[0] === g[0] ? p[0] : Math.floor(p[0] * R / g[0]), c = q.grid[1] === g[1] ? p[1] : Math.floor(p[1] * Cc / g[1]), lw = Math.max(1, Math.round(1.5 * dpr));
+      // fine grids have cells of 1-2 px (48x48 in 72 px): the frame then keeps a readable size, centred on the cell and inside the map
+      const fw = Math.max(W / Cc, 9 * dpr), fh = Math.max(H / R, 9 * dpr), fx = Math.max(0, Math.min(W - fw, (c + .5) * W / Cc - fw / 2)), fy = Math.max(0, Math.min(H - fh, (r + .5) * H / R - fh / 2));
+      x.lineWidth = lw + 2; x.strokeStyle = 'rgba(0,0,0,.8)'; x.strokeRect(fx + lw / 2 + 1, fy + lw / 2 + 1, fw - lw - 2, fh - lw - 2);
+      x.lineWidth = lw; x.strokeStyle = '#ffffff'; x.strokeRect(fx + lw / 2 + 1, fy + lw / 2 + 1, fw - lw - 2, fh - lw - 2);
+    }
+  }
+  function visVecDraw() {                                    // the one larger vector view: the chosen patch's d values at the hovered / last block, 64 wide, like the LM tiles
+    const P = visPan, d = visResid.data; if (!P || !d) return;
+    const n = visBlocks(), want = visResid.vecIdx != null && P.items.some(i => i.q.idx === visResid.vecIdx) ? visResid.vecIdx : (P.items.filter(i => i.q.vec).pop()?.q.idx ?? -1);
+    const vec = want < 0 ? d.embed_vector : want >= n ? d.proj_vector : d.vectors?.[want];
+    visResid.vecIdx = want;
+    P.vec.hidden = !P.items.some(i => i.q.vec);
+    if (P.vec.hidden) return;
+    if (!vec) { P.vcap.textContent = `${visTagOf(want)} · no vector for this state`; P.vcv.getContext('2d').clearRect(0, 0, P.vcv.width, P.vcv.height); return; }
+    const rows = Math.ceil(vec.d / 64), cell = rows > 40 ? 2 : 3, cv = P.vcv;
+    cv.width = 64; cv.height = rows; cv.style.width = `${64 * cell}px`; cv.style.height = `${rows * cell}px`;
+    cv.getContext('2d').drawImage(imgCanvas(unf32(vec.b64, vec.d), 64, rows, vec.p99), 0, 0);
+    const V = visResid, wait = V.patch && d.patch && V.patch.join() !== d.patch.join() && !V.errKey.endsWith(`|${V.patch.join(',')}`);      // another patch was picked, its vectors are on the way
+    cv.style.opacity = wait ? '.35' : '';
+    P.vcap.textContent = wait ? `${visTagOf(want)} · loading patch (${V.patch.join(',')})…` : `${visTagOf(want)} · patch (${vec.patch?.join(',') ?? '?'}) · |x| ${vec.norm.toFixed(1)}`;
+    P.vcap.title = 'patch vector of that state (64-wide grid, blue = +, orange = −)';
+  }
+  function visPanelUpdate() {
+    const V = visResid, d = V.data, P = visPanel();
+    visPanPlace();
+    if (!d) { P.d = null; P.items = []; P.row.textContent = ''; P.vec.hidden = true; P.sub.textContent = V.busy ? 'loading…' : ''; P.root.hidden = !V.busy; return; }
+    P.root.hidden = false;
+    const n = visBlocks(), pat = V.patch || d.patch, pk = pat ? pat.join(',') : '', [R, Cc] = d.grid;
+    if (P.d !== d) {                                          // new data: the figures are rebuilt (the scroll position stays)
+      const sl = P.row.scrollLeft; P.d = d; P.pk = null; P.row.textContent = ''; P.items = [];
+      const sts = [];
+      if (d.embed) sts.push({idx: -1, tag: 'emb', name: 'vision embeddings', ent: d.embed, vec: d.embed_vector, grid: d.grid});
+      for (let i = 0; i < n; i++) if (d.blocks[i]) sts.push({idx: i, tag: `V${i}`, name: `vision block ${i}`, ent: d.blocks[i], vec: d.vectors?.[i], grid: d.grid});
+      if (d.proj) sts.push({idx: n, tag: 'proj', name: 'projector', ent: d.proj, vec: d.proj_vector, grid: d.proj_grid || d.grid});
+      for (const q of sts) {
+        const fig = document.createElement('figure'), cv = document.createElement('canvas'), cap = document.createElement('figcaption');
+        fig.className = 'svr-f'; fig.setAttribute('role', 'listitem'); fig.dataset.idx = q.idx; cap.textContent = `${q.tag} · |x| ${q.ent.mean.toFixed(0)}`;
+        cv.setAttribute('aria-label', `${q.name} patch-norm map ${q.grid[0]}×${q.grid[1]}, mean ${q.ent.mean.toFixed(1)}, p99 ${q.ent.p99.toFixed(1)}; click a cell to pick that patch`);
+        fig.append(cv, cap); P.row.append(fig); P.items.push({q, fig, cv, vals: unf32(q.ent.norm_map_b64, q.grid[0] * q.grid[1])});
+      }
+      P.row.scrollLeft = sl;
+    }
+    if (P.pk !== pk) { P.pk = pk; for (const it of P.items) visMapDraw(it, pat); }
+    for (const it of P.items) it.fig.classList.toggle('on', it.q.idx === P.focus);
+    const how = V.patch || d.patch_user ? 'picked' : (d.patch_basis || '').split(' (')[0];
+    P.sub.textContent = `· patch-norm per block (${R}×${Cc}) · colour clipped at p99 · patch (${pat ? pat.join(',') : '?'}) [${how}]${d.grid_note ? ' · ' + d.grid_note : ''}`;
+    P.sub.title = P.sub.textContent;
+    visVecDraw();
+    if (visHotIdx != null && visHotWorld !== world) visHotSet(visHotIdx);       // the world was rebuilt under a hover: the glow goes on the new block
+  }
+  function visPanelFocus(idx) {                              // a click on a 3D vision block / the projector: its map scrolls into view and is outlined, the vector view follows
+    const P = visPan; if (!P || P.root.hidden || P.collapsed) return;
+    const it = P.items.find(i => i.q.idx === idx); if (!it) return;
+    P.focus = idx; for (const i of P.items) i.fig.classList.toggle('on', i === it);
+    const row = P.row; row.scrollTo({left: Math.max(0, it.fig.offsetLeft - (row.clientWidth - it.fig.offsetWidth) / 2), behavior: 'smooth'});
+    visResid.vecIdx = idx; visVecDraw();
+  }
+  function setVisPatch(r, c) {
+    const g = visResid.data?.grid; if (g) { r = Math.max(0, Math.min(g[0] - 1, r)); c = Math.max(0, Math.min(g[1] - 1, c)); }
+    if (visResid.patch && visResid.patch[0] === r && visResid.patch[1] === c) return;
+    visResid.patch = [r, c]; visPanelUpdate(); applyVisResid();           // the frames move at once; the vectors follow the new answer
+  }
+  function applyVisResid() {
+    if (!residOn || !visBlocks() || !st.model?.image || !st.structure) return hideVisPanel();
+    const ctx = `${st.model?.image_version ?? st.structure?.vision?.image_version ?? 0}|${st.structure?.model?.source ?? ''}`;
+    if (visResid.ctx !== ctx) { visResid = {ctx, key: '', data: null, patch: null, busy: false, errKey: ''}; if (visPan) { visPan.d = null; visPan.focus = null; } }       // another image / model: the old patch and maps go
+    const V = visResid, base = `${ctx}|${(st.stack || []).map(i => `${i.id}${i.enabled}`).join()}`, key = `${base}|${V.patch ? V.patch.join(',') : ''}`;
+    if (V.data && V.key === key) return visPanelUpdate();
+    if (V.data && V.key.startsWith(base + '|')) visPanelUpdate();                // only the patch changed: keep the old maps on screen until the new answer comes
+    if (V.busy || V.errKey === key) return;
+    V.busy = true; if (!V.data) visPanelUpdate();
+    api(`/api/model/vis_resid?patch=${V.patch ? V.patch.join(',') : ''}`).then(d => { V.busy = false; if (visResid !== V || !residOn) return; V.data = d; V.key = key; visPanelUpdate(); if (V.patch && `${base}|${V.patch.join(',')}` !== key) applyVisResid(); })
+      .catch(e => { V.busy = false; V.errKey = key; if (visResid === V) { toast(`vision residuals: ${e.message}`, 'err'); visPanelUpdate(); } });
+  }
+  window.addEventListener('wb:showpatch', ev => {            // a result row's "show" box: also pick that patch for the vision residual vectors
+    const q = ev.detail || {}, r = +q.r0, c = +q.c0, g = visResid.data?.grid;
+    if (!residOn || !visBlocks() || ![r, c].every(Number.isFinite) || (g && q.rows && q.cols && (+q.rows !== g[0] || +q.cols !== g[1]))) return;
+    setVisPatch(r, c);
+  });
   async function applyResid() {
     if (residBtn) { residBtn.setAttribute('aria-pressed', String(residOn)); residBtn.textContent = `Residuals: ${residOn ? 'on' : 'off'}`; }
-    if (!residOn) { stopResid(); residBar.hidden = true; return; }
-    if (!st.structure || !nL()) return;
+    if (!residOn) { stopResid(); residBar.hidden = true; hideVisPanel(); return; }
+    if (!st.structure || !nL()) { hideVisPanel(); return; }
+    applyVisResid();                                                         // the vision encoder's own residuals (own fetch: never holds up the language-model tiles)
     const myBuild = world, key = `${doneId()}|${(st.stack || []).map(i => `${i.id}${i.enabled}`).join()}`;
     if (!residData || key !== residKey) {
       if (residBusy) return; residBusy = true;
@@ -1944,9 +2699,9 @@ export function initScene(el) {
       const lay = layout[l.index], x = (lay.x0 + lay.x1) / 2, tm = new THREE.MeshBasicMaterial({map: tex, side: THREE.DoubleSide, transparent: true, opacity: .92, depthWrite: false});
       const tile = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 3.2), tm); tile.rotation.y = Math.PI / 2; tile.position.set(lay.x1 - .25, STREAM.y, 0); tile.renderOrder = 5; world.add(tile); detail.push(tile); tile.visible = st.view.level !== 'model';   // the stream's cross-section at the end of the layer
       const t2 = new THREE.Mesh(new THREE.PlaneGeometry(12, 3), tm); t2.rotation.y = Math.PI / 2; t2.position.set(lay.x0 + P / 2 + SLAB.w / 2 + .06, STREAM.y, 0); t2.renderOrder = 5; world.add(t2); modelOnly.push(t2); t2.visible = st.view.level === 'model';   // model view: on the back of the plate, centred on the stream
-      label(new THREE.Vector3(lay.x1 - .25, STREAM.y + 2.6, 0), `L${l.index} resid · |x| ${e.norms[residStep].toFixed(0)}`, {cls: 'wire', when: lv => lv !== 'model'});
+      label(new THREE.Vector3(lay.x1 - .25, STREAM.y + 2.6, 0), `L${l.index} resid · |x| ${e.norms[residStep].toFixed(0)}`, {cls: 'wire', prio: 2, when: lv => lv !== 'model'});
     }
-    label(new THREE.Vector3(-4, STREAM.y + 5, 0), `residual stream (32×64 grid of the 2048 values) at "${tok.trim() || '␣'}" (${residStep === 0 ? 'last prompt token' : `generated token ${residStep}`}) · ${d.from} · colour clipped at the 99th percentile`, {cls: 'wire', when: lv => lv !== 'model'});
+    label(new THREE.Vector3(-4, STREAM.y + 5, 0), `residual stream (${Math.ceil((d.layers[0]?.n || 2048) / 64)}×64 grid of the ${d.layers[0]?.n || 2048} values) at "${tok.trim() || '␣'}" (${residStep === 0 ? 'last prompt token' : `generated token ${residStep}`}) · ${d.from} · colour clipped at the 99th percentile`, {cls: 'wire', clamp: true, prio: 4, ks: [0, 2, 4, 6, 8], when: lv => lv !== 'model'});
     residControls(); requestRender();
     if (bay && world === myBuild) { applyLevel(); collectShift(); openApply(); }     // applyLevel first: collectShift records each object's visibility, and the trough etc. must already be hidden/shown for this level     // tiles that arrived after the build must slide with the split too
   }
@@ -1958,7 +2713,11 @@ export function initScene(el) {
     if (b.dataset.lvl) setLevel(b.dataset.lvl);
     else if (b.dataset.act === 'reset') reset();
     else if (b.dataset.act === 'back') setLevel('layer');
-    else if (b.dataset.act === 'trace') { playOpen = !playOpen; syncPlay(); requestRender(); }
+    else if (b.dataset.act === 'trace') {           // always toggles what you see, and opening it starts the sweep through the layers
+      playOpen = !playShown(); syncPlay();
+      if (playOpen) { playL = 0; setPlaying(true); }
+      requestRender();
+    }
     else if (b.dataset.act === 'flow') { animOn = !animOn; b.setAttribute('aria-pressed', String(animOn)); startAnim(); requestRender(); }
   });
   slider.addEventListener('input', () => setView({level: 'layer', first: +slider.value}));
@@ -1996,6 +2755,21 @@ export function initScene(el) {
     for (const [m, v] of lit) if (m.material) m.material.emissiveIntensity = v;
     lit.clear(); pulses.forEach(g => { g.visible = false; });
   }
+  // the image pass: s walks the vision blocks (0..V-1), then the projector (V), then the tube into the language model (V+1); the same trail and pulse as a decoder layer
+  const visMeshes = idx => idx < visBlocks() ? pick.filter(m => m.visible && (m.userData.oid === `vis:${idx}` || m.userData.oid?.startsWith(`vis:${idx}:`))) : idx === visBlocks() ? pick.filter(m => m.visible && m.userData.oid === 'vproj') : [];
+  function visGlow(s, want) {
+    const V = visBlocks(); if (!V || !visPts) return;
+    const i = Math.floor(s), fr = s - i;
+    [0, 1, 2].forEach(k => {
+      const idx = i - k; if (idx < 0 || idx > V + 1) return;
+      for (const m of visMeshes(idx)) if (m.material?.emissive) want.set(m, Math.max(want.get(m) ?? 0, BOOST[k]));
+      const p = idx < V ? new THREE.Vector3(visPts.blocks[idx], visPts.y, visPts.z) : idx === V ? new THREE.Vector3(visPts.projX, visPts.y, visPts.z) : visLink?.getPoint(Math.max(0, Math.min(1, fr)));
+      if (!p) return;
+      const g = pulses[k]; g.material.color.set(C.accent).lerp(new THREE.Color(0xffffff), .45).multiplyScalar(2.4);
+      g.scale.setScalar(PULSE_R[k]); g.position.copy(p); g.material.opacity = PULSE_A[k]; g.visible = true;
+    });
+  }
+  let imgSweep = null;                                    // {t0, dur}: an image pass the poll missed (it is over in milliseconds) is drawn as one sweep through the vision column
   function glowLayer(L, k, want) {
     const lay = layout[L]; if (!lay) return;
     const meshes = st.view.level === 'model' ? [slabs[L]] : pick.filter(m => m.visible && m.userData.oid?.startsWith(`mod:${L}:`));
@@ -2005,19 +2779,24 @@ export function initScene(el) {
   }
   function drawGlow() {
     glowRaf = null;
-    const n = nL(); if (!act || act.layer == null || !n) { glowOff(); requestRender(); return; }
+    const n = nL(); if (!n) { glowOff(); requestRender(); return; }
     // age keeps growing between polls (and after polling stops), so a stale reading always ends the glow
-    const fresh = act.age != null && act.age + (performance.now() - act.recv) / 1000 < 1.5;
-    if (!fresh) { glowOff(); requestRender(); return; }
+    const fresh = !!act && act.age != null && act.age + (performance.now() - act.recv) / 1000 < 1.5, V = visBlocks();
+    let vs = null;                                         // where the image pass is (vision block -> projector -> link), null outside it: the language-model layer is never lit during it
+    if (V && visPts && fresh && (act.phase === 'vis' || act.phase === 'proj')) { imgSweep = null; vs = act.phase === 'proj' ? V + .5 : (act.vis ?? 0) + .5; }
+    else if (V && visPts && imgSweep) { const u = (performance.now() - imgSweep.t0) / imgSweep.dur; if (u >= 1) imgSweep = null; else vs = u * (V + 2); }
+    if (vs == null && (!act || act.layer == null || !fresh)) { glowOff(); requestRender(); return; }
     let L;
-    if (rate * n > 25) {                                    // too fast to sample: sweep once per pass at the measured rate
+    if (vs != null) {
+      if (imgSweep) { if (glowRaf) cancelAnimationFrame(glowRaf); glowRaf = requestAnimationFrame(drawGlow); }
+    } else if (rate * n > 25) {                                    // too fast to sample: sweep once per pass at the measured rate
       const per = Math.max(.35, 1 / rate);                   // never faster than 0.35 s per sweep (readable)
       L = Math.floor(((performance.now() / 1000) % per) / per * n);
       if (glowRaf) cancelAnimationFrame(glowRaf);
       glowRaf = requestAnimationFrame(drawGlow);
     } else L = act.layer;
     const want = new Map(); pulses.forEach(g => { g.visible = false; });
-    [0, 1, 2].forEach(k => glowLayer(L - k, k, want));        // a short fading trail behind the current layer
+    if (vs != null) visGlow(vs, want); else [0, 1, 2].forEach(k => glowLayer(L - k, k, want));        // a short fading trail behind the current layer
     for (const [m, v] of lit) if (!want.has(m)) { m.material.emissiveIntensity = v; lit.delete(m); }
     for (const [m, b] of want) { if (!lit.has(m)) lit.set(m, m.material.emissiveIntensity); m.material.emissiveIntensity = lit.get(m) + b; }
     requestRender();
@@ -2029,23 +2808,25 @@ export function initScene(el) {
       a.recv = t;
       if (actPrev && a.forwards > actPrev.forwards) rate = (a.forwards - actPrev.forwards) / Math.max(.05, (t - actPrev.t) / 1000);
       else if (actPrev && a.forwards === actPrev.forwards) rate *= .5;
-      actPrev = {forwards: a.forwards, t}; act = a;
+      if (a.vforwards != null && actPrev?.vforwards != null && a.vforwards > actPrev.vforwards && a.phase !== 'vis' && a.phase !== 'proj' && visBlocks()) imgSweep = {t0: t, dur: Math.min(2500, 700 + visBlocks() * 45)};
+      actPrev = {forwards: a.forwards, vforwards: a.vforwards, t}; act = a;
     } catch { act = null; }
     if (!glowRaf) drawGlow();
   }
   function glowSync() {
     const busy = (st.jobs || []).some(j => j.status === 'running');
     if (busy && !glowTimer) { actPrev = null; rate = 0; glowTimer = setInterval(pollActivity, 150); pollActivity(); }
-    if (!busy && glowTimer) { clearInterval(glowTimer); glowTimer = null; act = null; if (glowRaf) cancelAnimationFrame(glowRaf); glowRaf = null; drawGlow(); }
+    if (!busy && glowTimer) { clearInterval(glowTimer); glowTimer = null; act = null; imgSweep = null; if (glowRaf) cancelAnimationFrame(glowRaf); glowRaf = null; drawGlow(); }
   }
   store.on('jobs', glowSync);
 
   // ---------- reveal: bring the selected object into view (layer level), widening the span for multi-layer objects
+  const visOfIv = id => { for (const [k, e] of Object.entries(visEdits)) if (e.badges.some(b => b.oid === `iv:${id}`)) return k === 'proj' ? 'proj' : +k; return null; };   // vision block K | 'proj' | null
   function layersOfSel(id) {
     const p = parseId(id); if (!p) return [];
     if (p.kind === 'mod' || p.kind === 'resid') return [p.layer];
-    if (p.kind === 'iv') return [].concat(st.stack.find(i => i.id === p.id)?.layer ?? []);
-    if (p.kind === 'art') { const a = artById(p.id); return a ? (a.type === 'lora' ? a.meta?.layers ?? [] : sourcesOf(a).map(s => s.layer)) : []; }
+    if (p.kind === 'iv') return visOfIv(p.id) != null ? [] : [].concat(st.stack.find(i => i.id === p.id)?.layer ?? []);       // an item on a vision weight is not on a language-model layer
+    if (p.kind === 'art') { const a = artById(p.id); return a ? (a.type === 'lora' ? a.meta?.layers ?? [] : sourcesOf(a).filter(s => !s.vis).map(s => s.layer)) : []; }
     return [];
   }
   let pickedInScene = false;
@@ -2055,10 +2836,17 @@ export function initScene(el) {
     if (sa && SHOWN_TYPES.includes(sa.type) && !st.shown.has(sa.id)) store.toggleShown(sa.id);   // selecting it = see it
     markSelection(); updateCtl();
     if (pickedInScene) return;
+    if (sp?.kind === 'vis' && sp.path && sp.vl < visBlocks()) {                                                    // a part of a vision block was picked elsewhere: open that block, and the module it belongs to
+      const nm = sp.path.split('.')[0], sub = visCanOpen(nm) ? nm : null;
+      if (visOpenK !== sp.vl || (sub && visSub !== nm)) return setVisOpen(sp.vl, sub);
+    }
+    if ((sp?.kind === 'vis' || sp?.kind === 'vproj') && st.view.level === 'layer' && visBox) return frameBox(visBox);      // vision column: not in the layer view's span, fly there
+    const vk = sp?.kind === 'iv' ? visOfIv(sp.id) : sp?.kind === 'art' && sa && sourcesOf(sa).some(x => x.vis) && !sourcesOf(sa).some(x => !x.vis) ? 'art' : null;      // a Stack item / coder on the vision encoder
+    if (vk != null && visBlocks()) { if (typeof vk === 'number' && visOpenK !== vk) return setVisOpen(vk); if (visBox) return frameBox(visBox); }
     const ls = layersOfSel(st.selection).filter(L => layout[L]); if (!ls.length || st.view.level === 'model') return;
     const lo = Math.min(...ls), hi = Math.max(...ls), v = st.view;
     if (v.level === 'component' && parseId(st.selection)?.kind === 'mod') return;
-    const span = Math.max(3, Math.min(nL(), hi - lo + 1));
+    const span = Math.max(defSpan(), Math.min(nL(), hi - lo + 1));
     if (lo >= v.first && hi <= v.first + spanOf() - 1 && (sp?.kind !== 'art' || span === spanOf())) return;   // artifacts: frame them snugly
     setView({level: 'layer', span, first: lo - Math.floor((span - (hi - lo + 1)) / 2)});
   }
@@ -2081,19 +2869,42 @@ export function initScene(el) {
     const key = JSON.stringify(st.view);
     if (key === lastView) return; lastView = key;
     const needsBuild = st.view.level === 'component' || childFrame;
-    const wasComp = lastLevel === 'component'; lastLevel = st.view.level;
+    const wasComp = lastLevel === 'component', fromHome = lastLevel === 'model' && st.view.level === 'layer' && camera.position.clone().sub(controls.target).normalize().angleTo(homeDir()) < .05; lastLevel = st.view.level;
     if (needsBuild) build(); else { updateCtl(); applyLevel(); }
-    frameView(st.view.level === 'component' && !wasComp && childFrame ? DIRC.clone() : null);
+    frameView(st.view.level === 'component' && !wasComp && childFrame ? DIRC.clone() : fromHome ? DIR0.clone() : null);
   }
   new ResizeObserver(() => {
     const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return;
     renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); if (glow) { glow.size(); glow.strength = w < 600 ? .18 : .45; } requestRender();
+    keepHome();   // (also while a re-framing is still flying: panels resize in several steps)      // side panels opened / closed
   }).observe(stage);
+  let cardOpen = !playEl.hidden;                          // the layer card opened / closed (its text changes height at every step: that alone does not move the camera)
+  new ResizeObserver(() => { if (cardOpen !== !playEl.hidden) { cardOpen = !playEl.hidden; keepHome(); } }).observe(playEl);
   let framed = false;
-  const rebuild = () => { build(); if (!framed && nL()) { framed = true; frameView(DIR0.clone()); } };
+  const rebuild = () => { build(); if (!framed && nL()) { framed = true; frameView(homeDir()); } };
+  // another model (or the same one reloaded): everything tied to the old one goes - heat map, image texture, opened vision block, cached weight / activation images, the camera's place
+  let structSig = null;
+  const sigOf = s => s ? `${s.model?.source ?? ''}|${s.layers?.length ?? 0}|${s.vision?.n_layers ?? 0}|${s.vision?.type ?? ''}|${s.vision?.layers_path ?? ''}` : null;
+  store.on('structure', s => {
+    if (visHeat) { visHeat = null; heatUI(); }
+    visRew = null; visFocus = null; clearVisPatch(); imgBox = null;
+    visOpenK = null; visSub = null; visBay = null; visBox = null; visPts = null; visLink = null; visShift = []; visImg = {name: null, el: null, loading: null}; imgSweep = null; preS = null;
+    for (const k of Object.keys(wCache)) delete wCache[k];
+    actData = null; visAct = null;
+    const sp = parseId(st.selection);
+    if (sp && ((sp.kind === 'vis' || sp.kind === 'vproj') ? !(s?.vision?.n_layers | 0) : sp.layer != null && sp.layer >= (s?.layers?.length | 0))) store.select(null);
+    const sig = sigOf(s);
+    if (sig !== structSig) {                          // a different model: the old camera / view (maybe zoomed into a vision block that is gone) would show an empty grid
+      structSig = sig;
+      setView({level: 'model', first: 0, span: defSpan(s), focus: null});
+      framed = false; playL = 0; playTouched = false;
+    }
+  });
   ['structure', 'stack', 'shown', 'artifacts', 'activeLoras', 'queue'].forEach(ev => store.on(ev, rebuild));
   let training = '';                       // rebuild when a directly-run training starts or ends
   store.on('jobs', () => { const k = (st.jobs || []).filter(j => j.tool === 'train_moe' && j.status === 'running').map(j => j.id).join(); if (k !== training) { training = k; rebuild(); } });
+  let lastImg = st.model?.image || null;                     // a VLM's image was set / changed / cleared: redraw the picture in the vision column
+  store.on('model', m => { const im = m?.image || null; if (im !== lastImg) { lastImg = im; if (visHeat) { visHeat = null; heatUI(); } visRew = null; visFocus = null; clearVisPatch(); if (visBlocks()) build(); } else if (seeMode === 1 && actData) loadVisAct(); });   // same name, new picture: new neuron images
   store.on('view', onView);
   store.on('selection', reveal);
   store.on('layout', () => requestRender());

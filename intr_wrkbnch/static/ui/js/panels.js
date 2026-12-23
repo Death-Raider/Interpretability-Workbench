@@ -1,7 +1,7 @@
 // Left rail (live state: what is applied now), right rail (library: what exists) and the top-bar History popover.
 // Reads store.state only; mutating calls (toggle/remove/detach/cancel/clear) happen only inside click handlers.
 import {post, del, cancelJob, toggleEdit, removeEdit} from './api.js';
-import {store, editClass, poll, loadDatasets} from './store.js';
+import {store, editClass, stackWhere, poll, loadDatasets} from './store.js';
 import {$, esc, toast, confirmDialog, shortModel, ago} from './ui.js';
 
 const ART_SECTIONS = [  // [key, title, short label, artifact type]
@@ -26,10 +26,11 @@ function artMeta(a) {
   const site = m.site ? ` ${m.site}` : '';
   const d = m.d_sae ? `d_sae ${m.d_sae}` : '';
   const parts = [];
+  const P = st => String(st || '').startsWith('vis_') ? 'V' : 'L';   // vision-encoder blocks are V<k>, LM layers L<k>
   switch (a.type) {
-    case 'transcoder': parts.push(m.layer != null && `L${m.layer} ${m.in_site || ''}→${m.out_layer != null && m.out_layer != m.layer ? `L${m.out_layer} ` : ''}${m.out_site || ''}`, m.skip && 'skip', d); break;
+    case 'transcoder': parts.push(m.layer != null && `${P(m.in_site)}${m.layer} ${m.in_site || ''}→${m.out_layer != null && m.out_layer != m.layer ? `${P(m.out_site)}${m.out_layer} ` : ''}${m.out_site || ''}`, m.skip && 'skip', d); break;
     case 'clt': parts.push(Array.isArray(m.layers) && `L${m.layers[0]}–L${m.layers.at(-1)}`, d, m.k && `k ${m.k}`); break;
-    case 'sae': parts.push(m.layer != null && `L${m.layer}${site}`, d); break;
+    case 'sae': parts.push(m.layer != null && `${P(m.site)}${m.layer}${site}`, d); break;
     case 'crosscoder': {
       const src = Array.isArray(m.sources) ? m.sources : [];
       const ls = [...new Set(src.map(srcLayer).filter(Number.isFinite))];
@@ -38,9 +39,9 @@ function artMeta(a) {
     case 'lora': parts.push(layersText(m.layers), m.rank && `r${m.rank}`, m.mode); break;
     case 'model': parts.push(m.model_type, m.experts && `${m.experts} experts`, m.top_k && `top-${m.top_k}`, m.layers && `${m.layers} layers`); break;
     case 'moe_patch': parts.push(m.targets, m.eval_loss_after != null && `loss ${m.eval_loss_before}→${m.eval_loss_after}`); break;
-    case 'vector': parts.push(m.layer != null && `L${m.layer}${site}`, m.d && `d ${m.d}`); break;
-    case 'acts': parts.push(m.layer != null && `L${m.layer}${site}`, m.n_rows && `${m.n_rows} rows`); break;
-    case 'graph': parts.push(m.src_layer != null && `L${m.src_layer}→L${m.dst_layer}`, m.method); break;
+    case 'vector': parts.push(m.layer != null && `${P(m.site)}${m.layer}${site}`, m.d && `d ${m.d}`); break;
+    case 'acts': parts.push(m.layer != null && `${P(m.site)}${m.layer}${site}`, m.n_rows && `${m.n_rows} rows`); break;
+    case 'graph': parts.push(m.src_layer != null && `${P(m.src_site)}${m.src_layer}→${P(m.dst_site)}${m.dst_layer}`, m.method); break;
     case 'stack': parts.push(m.n != null && `${m.n} edit${m.n === 1 ? '' : 's'}`); break;
     case 'wdir': parts.push(layersText(m.layers)); break;
     case 'trajectory': parts.push(m.n_items && `${m.n_items} line set${m.n_items === 1 ? '' : 's'}`, (m.kinds || []).map(k => k === 'lens' ? 'logit lens' : 'trajectories').join(' + ')); break;
@@ -73,7 +74,8 @@ function datasetRow(d) {
 
 function toolRows() {
   const groups = {};
-  for (const t of Object.values(store.state.tools)) if (matches(t.name, t.title, t.group)) (groups[t.group || 'Other'] ??= []).push(t);
+  const vlm = !!store.state.model?.vlm;       // the Vision tools only make sense for a vision-language model
+  for (const t of Object.values(store.state.tools)) if ((vlm || t.group !== 'Vision') && matches(t.name, t.title, t.group, t.desc, t.group === 'Vision' ? 'image picture patch vision encoder projector' : '')) (groups[t.group || 'Other'] ??= []).push(t);
   const n = Object.values(groups).reduce((s, g) => s + g.length, 0);
   const html = Object.entries(groups).map(([g, ts]) => `<div class="sub">${esc(g)}</div>` + ts.map(t => {
     const id = `tool:${t.name}`;
@@ -99,7 +101,7 @@ function renderLib(el) {
       const rows = datasets.filter(d => matches(d.value, d.label));
       count = rows.length; total = datasets.length; body = rows.map(datasetRow).join('');
     } else if (key === 'tools') {
-      const t = toolRows(); count = t.n; total = Object.keys(st.tools).length; body = t.html;
+      const t = toolRows(); count = t.n; total = Object.values(st.tools).filter(t => st.model?.vlm || t.group !== 'Vision').length; body = t.html;
     } else {
       const all = st.artifacts[key] || [], rows = all.filter(a => matches(a.name, a.id, artMeta(a)));
       count = rows.length; total = all.length; body = rows.map(artRow).join('');
@@ -123,7 +125,7 @@ function stackRow(iv) {
   return `<div class="row has-act2${iv.enabled ? '' : ' off'}" data-sel="${id}">
     <button class="main" data-act="go" data-id="${id}" title="${esc(iv.label || iv.kind)}">
       <span class="l1"><span class="tag ${cls}">${esc(iv.kind)}</span><span class="rname">${esc(iv.label || '')}</span></span>
-      <span class="l2 num">#${iv.id} · L${iv.layer} ${esc(iv.site)} · pos ${esc(iv.positions ?? 'all')}${iv.enabled ? '' : ` · ${state}`}</span></button>
+      <span class="l2 num">#${iv.id} · ${stackWhere(iv)} ${esc(iv.site)} · pos ${esc(iv.positions ?? 'all')}${iv.enabled ? '' : ` · ${state}`}</span></button>
     <button class="icon sw" data-act="ivtoggle" data-iid="${iv.id}" aria-pressed="${iv.enabled}" aria-label="Edit ${iv.id}: ${iv.enabled ? 'on, click to switch off' : 'off, click to switch on'}"
       title="${iv.enabled ? 'On: click to switch off' : 'Off: click to switch on'}">${iv.enabled ? 'on' : 'off'}</button>
     <button class="icon rm" data-act="ivremove" data-iid="${iv.id}" aria-label="Remove edit ${iv.id}" title="Remove from the stack">×</button></div>`;
@@ -177,17 +179,20 @@ function renderLive(el) {
   const st = store.state, running = st.jobs.filter(j => j.status === 'running').length, finished = st.jobs.length - running;
   const nl = st.activeLoras.length, nAll = st.stack.length + nl;
   // attached LoRAs change what every tool sees, just like stack edits: they are listed (and detachable) inside the Stack
-  el.querySelector('.live-icons').innerHTML =
+  setHtml(el.querySelector('.live-icons'),
     `<button class="ico" data-act="rico" data-key="stack" title="Stack: ${st.stack.length} edit(s)${nl ? `, ${nl} LoRA(s) attached` : ''}"><b>Stack</b><span class="num">${nAll}</span></button>
-     <button class="ico" data-act="rico" data-key="jobs" title="Jobs: ${running} running, ${st.jobs.length} total"><b>Jobs</b><span class="num">${running}</span></button>`;
+     <button class="ico" data-act="rico" data-key="jobs" title="Jobs: ${running} running, ${st.jobs.length} total"><b>Jobs</b><span class="num">${running}</span></button>`);
   const loraPart = nl ? `<p class="empty">attached LoRAs (every tool sees them)</p>${st.activeLoras.map(loraRow).join('')}` : '';
-  el.querySelector('.live-body').innerHTML =
+  setHtml(el.querySelector('.live-body'),
     rsec('stack', 'Stack', nAll, (st.stack.length ? st.stack.map(stackRow).join('') + '<button class="clear" data-act="stackclear">clear stack</button>'
       : `<p class="empty">no edits${nl ? '' : ' — every tool sees the plain model'}</p>`) + loraPart) +
     rsec('model', 'Model', null, modelBody(st.model)) +
     rsec('jobs', 'Jobs', running ? `${running} running` : st.jobs.length,
-      (st.jobs.length ? st.jobs.map(jobRow).join('') : '<p class="empty">no jobs</p>') + (finished ? '<button class="clear" data-act="jobsclear">clear finished</button>' : ''));
+      (st.jobs.length ? st.jobs.map(jobRow).join('') : '<p class="empty">no jobs</p>') + (finished ? '<button class="clear" data-act="jobsclear">clear finished</button>' : '')));
 }
+// The status poll fires every second or so; rewriting unchanged HTML replaced the buttons under the pointer, so a click whose
+// mousedown and mouseup straddled a redraw was lost (Stack × / on-off often needed several tries). Only write real changes.
+function setHtml(node, html) { if (node && node.__html !== html) { node.innerHTML = html; node.__html = html; } }
 
 let histQ = '';
 function renderHistory(btn, pop) {

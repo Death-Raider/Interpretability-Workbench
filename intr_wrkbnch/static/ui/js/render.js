@@ -4,6 +4,7 @@ import {api, runTool} from './api.js';
 import {store, poll} from './store.js';
 import {esc, toast, confirmDialog} from './ui.js';
 import {labelPanel} from './label.js';
+import {patchSpec, showPatch} from './patchview.js';
 
 /** Tiny markdown -> html (headings, bold, italics, code, fenced code, lists, tables, paragraphs). */
 export function md(src) {
@@ -51,6 +52,8 @@ export function darkLayout(layout = {}) {
     hoverlabel: {bgcolor: css('--surface-2'), bordercolor: css('--border-strong'), font: {color: css('--text'), family: css('--mono'), size: 12}, ...layout.hoverlabel},
     xaxis: axis({automargin: true, ...layout.xaxis}), yaxis: axis({automargin: true, ...layout.yaxis})};   // automargin: axis titles never clip
   for (const k of Object.keys(layout)) if (/^[xy]axis\d+$/.test(k)) out[k] = axis({automargin: true, ...layout[k]});
+  const xt = layout.xaxis?.title?.text ?? layout.xaxis?.title;
+  if (xt && layout.margin && layout.margin.b < 68) out.margin = {...layout.margin, b: 68};            // automargin alone cuts the title in half after the panel is resized
   if (layout.scene) {
     const sc = layout.scene;
     out.scene = {...sc, bgcolor: 'rgba(0,0,0,0)', xaxis: axis(sc.xaxis), yaxis: axis(sc.yaxis), zaxis: axis(sc.zaxis)};
@@ -59,8 +62,9 @@ export function darkLayout(layout = {}) {
 }
 
 const cell = c => typeof c === 'number' ? +c.toFixed(4) : c;
-const tableHtml = t => `<div class="rx-scroll"><table class="rx"><tr>${t.columns.map(c => `<th>${esc(c)}</th>`).join('')}</tr>` +
-  t.rows.map(row => `<tr>${row.map(c => `<td>${esc(cell(c))}</td>`).join('')}</tr>`).join('') + '</table></div>';
+// spec = patchSpec() of the table: rows that name a picture + patch get a small "show" box at the start (see patchview.js)
+const tableHtml = (t, spec, ti) => `<div class="rx-scroll"><table class="rx"><tr>${spec ? '<th class="rx-showh" title="show the picture with this patch outlined"></th>' : ''}${t.columns.map(c => `<th>${esc(c)}</th>`).join('')}</tr>` +
+  t.rows.map((row, i) => `<tr>${spec ? `<td class="rx-showc">${spec.at(row) ? `<button type="button" class="rx-show" data-pt="${ti}" data-pi="${i}" title="Show this picture with the patch outlined">show</button>` : ''}</td>` : ''}${row.map(c => `<td>${esc(cell(c))}</td>`).join('')}</tr>`).join('') + '</table></div>';
 
 
 const COLORWAY = ['#9fd27a', '#f2a6c8', '#f3c46d', '#7fc8e8', '#c9a7f2', '#ff8c6e', '#6fe0c4', '#e8e2d0'];
@@ -91,16 +95,16 @@ function plotTools(div, idx, r) {
   // So while expanded the plot lives on <body>, with a placeholder holding its place in the card.
   let ph = null;
   const shut = () => {
-    div.classList.remove('rx-full'); document.body.classList.remove('rx-fullbody'); document.removeEventListener('keydown', esc_);
+    div.classList.remove('rx-full'); document.body.classList.remove('rx-fullbody'); document.removeEventListener('keydown', esc_, true);
     if (ph) { if (ph.isConnected) ph.replaceWith(div); else div.remove(); ph = null; }   // the card was redrawn meanwhile: its plot is gone, drop this one
-    div.style.height = div.dataset.h || ''; setTimeout(() => { Plotly.Plots.resize(div); if (!div._fullLayout?.scene) Plotly.relayout(div, {'margin.b': null}); }, 50);
+    div.style.height = div.dataset.h || ''; setTimeout(() => { if (!div.isConnected || !div.getClientRects().length) return; Plotly.Plots.resize(div); if (!div._fullLayout?.scene) Plotly.relayout(div, {'margin.b': null}); }, 50);
   };
-  const esc_ = e => { if (e.key === 'Escape' && div.classList.contains('rx-full')) shut(); };
+  const esc_ = e => { if (e.key === 'Escape' && div.classList.contains('rx-full')) { e.stopImmediatePropagation(); e.preventDefault(); shut(); } };   // capture phase: Esc leaves full view only, the window stays
   bar.querySelector('.px').onclick = () => {
     if (div.classList.contains('rx-full')) return shut();
     ph = document.createElement('div'); ph.style.height = div.dataset.h || '260px'; div.before(ph); document.body.append(div);
-    div.classList.add('rx-full'); document.body.classList.add('rx-fullbody'); document.addEventListener('keydown', esc_);
-    div.style.height = ''; setTimeout(() => { Plotly.Plots.resize(div); if (!div._fullLayout?.scene) Plotly.relayout(div, {'margin.b': 84}); }, 50);   // room for the x-axis title
+    div.classList.add('rx-full'); document.body.classList.add('rx-fullbody'); document.addEventListener('keydown', esc_, true);
+    div.style.height = ''; setTimeout(() => { if (!div.isConnected || !div.getClientRects().length) return; Plotly.Plots.resize(div); if (!div._fullLayout?.scene) Plotly.relayout(div, {'margin.b': 84}); }, 50);   // room for the x-axis title
   };
 }
 
@@ -110,15 +114,19 @@ export function renderResult(r, el, labelAt) {
   if (r.run_id) h += `<p class="faint rx-meta">run #${esc(r.run_id)}${r.status ? ` · ${esc(r.status)}` : ''}</p>`;
   if (r.error) h += `<p class="err">${esc(r.error)}</p>` + (r.trace ? `<details><summary>trace</summary><pre>${esc(r.trace)}</pre></details>` : '');
   if (r.text) h += `<pre class="rx-text">${esc(r.text)}</pre>`;
-  [r.table, r.table2, ...(r.tables || [])].filter(t => t?.columns).forEach(t => { h += tableHtml(t); });
+  const tabs = [r.table, r.table2, ...(r.tables || [])].filter(t => t?.columns), specs = tabs.map(t => patchSpec(t, r));
+  tabs.forEach((t, ti) => { h += tableHtml(t, specs[ti], ti); });
   const plots = r.plots || [];
   if (plots.length && typeof Plotly === 'undefined') h += '<p class="err">Plotly failed to load (/static/plotly.min.js): plots skipped.</p>';
   else plots.forEach(() => { h += '<div class="rx-plot"></div>'; });
   if (r.artifacts?.length) h += '<p class="rx-arts">Saved artifacts: ' + r.artifacts.map(a => `<button class="link" data-art="${esc(a)}">#${esc(a)}</button>`).join(' ') + '</p>';
+  if (r.data?.patch_grid && store.state.model?.vlm) h += '<p class="rx-arts"><button type="button" class="link" data-showimg>show on image</button></p>';
   if (r.data !== undefined) h += `<details><summary>data</summary><pre>${esc(JSON.stringify(r.data, null, 1))}</pre></details>`;
   el.innerHTML = h;
   if (r.labeling) labelPanel(r, el, (at, res) => renderResult({...r, ...res}, el, at), labelAt);
+  el.querySelectorAll('.rx-show').forEach(b => { b.onclick = () => { const sp = specs[+b.dataset.pt], hit = sp?.at(tabs[+b.dataset.pt].rows[+b.dataset.pi]); if (hit) showPatch(sp, hit, b); }; });
   el.querySelectorAll('[data-art]').forEach(b => { b.onclick = () => store.select(`art:${b.dataset.art}`); });
+  el.querySelectorAll('[data-showimg]').forEach(b => { b.onclick = () => { try { window.dispatchEvent(new CustomEvent('wb:toolresult', {detail: {tool: r.tool || 'result', res: r}})); } catch { /* never block a result */ } }; });
   if (typeof Plotly !== 'undefined') {
     el.querySelectorAll('.rx-plot').forEach((div, i) => {
       // a plot that asks for a fixed height gets a box that tall, otherwise it spills over the plot below it
@@ -142,12 +150,12 @@ function field(name, p, dlId) {
   if (p.type === 'boolean') {
     return `<div class="tf-row tf-bool" data-tour="field:${esc(name)}"><label><input type="checkbox" name="${esc(name)}" ${def ? 'checked' : ''}> <span class="tf-name">${esc(name)}</span></label>${help}</div>`;
   }
-  if (enumVals) input = `<select name="${esc(name)}">${enumVals.map(v => `<option ${v === def ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
+  if (enumVals) input = `<select name="${esc(name)}">${enumVals.filter(v => store.state.model?.vlm || typeof v !== 'string' || !(v.startsWith('vis_') || v === 'proj_out')).map(v => `<option ${v === def ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
   else if (p.multiline) input = `<textarea name="${esc(name)}" rows="3">${esc(def)}</textarea>`;
   else if (p.type === 'integer' || p.type === 'number') input = `<input type="number" step="any" name="${esc(name)}" value="${esc(def)}"${list}>`;
   else input = `<input type="text" name="${esc(name)}" value="${esc(def)}"${list}>`;
   if (p.choices) input += `<datalist id="${dlId}" data-kind="${esc(p.choices)}" data-for="${esc(name)}"></datalist>`;
-  if (p.upload) input += `<span class="tf-upload-row"><button type="button" class="tf-upload" data-for="${esc(name)}">Upload file…</button><input type="file" class="tf-file" hidden><span class="tf-upmsg faint"></span></span>`;
+  if (p.upload) input += `<span class="tf-upload-row"><button type="button" class="tf-upload" data-for="${esc(name)}"${p.multi_upload ? ' data-multi="1"' : ''}>${p.multi_upload ? 'Upload files…' : 'Upload file…'}</button><input type="file" class="tf-file" hidden${p.multi_upload ? ' multiple' : ''}><span class="tf-upmsg faint"></span></span>`;
   if (p.curve_editor) input += `<div class="tf-curve" data-for="${esc(name)}"></div>`;
   const oh = p.option_help ? `<span class="tf-opthelp" data-for="${esc(name)}"></span>` : '';
   return `<div class="tf-row" data-tour="field:${esc(name)}"><label><span class="tf-name">${esc(name)}</span>${help}${input}</label>${oh}</div>`;
@@ -167,8 +175,10 @@ export function toolForm(tool, prefill = {}) {
   f.innerHTML = Object.entries(props).map(([k, p]) => field(k, p, `dl${n}_${k}`)).join('') || '<p class="muted">This tool has no inputs.</p>';
   for (const [k, v] of Object.entries(prefill || {})) { const el = f.elements.namedItem(k); if (el && 'value' in el) setValue(el, v); }
   wireShowIf(f, props);
+  wireVisLayerHelp(f, props);
   wireUpload(f);
   wireCurve(f);
+  wireImageBar(f, tool, props);
   if (tool.name === 'stack_add') wireCoefScale(f, prefill || {});
   f.ready = Promise.all([...f.querySelectorAll('datalist')].map(async dl => {
     const k = dl.dataset.for, inp = f.elements.namedItem(k), kind = dl.dataset.kind;
@@ -184,13 +194,18 @@ export function toolForm(tool, prefill = {}) {
 }
 
 async function loadOptions(dl) {
-  const opts = await api('/api/choices/' + dl.dataset.kind).catch(() => []);
+  let opts = await api('/api/choices/' + dl.dataset.kind).catch(() => []);
+  if (dl.dataset.ext) opts = opts.filter(o => new RegExp(`\\.(${dl.dataset.ext})$`, 'i').test(String(o.value)));   // e.g. only pictures
   dl.innerHTML = opts.map(o => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');
   return opts;
 }
 
 // The list under a picker field. The browser's own datalist only shows options that match what is already in the box, so a
 // filled field offered nothing else: here every option shows on focus, typing filters, and the list is re-read each time it opens.
+let pressing = false;                                         // a mouse / touch press is in progress (see the blur handler below)
+document.addEventListener('pointerdown', () => { pressing = true; }, true);
+document.addEventListener('pointerup', () => { setTimeout(() => { pressing = false; }, 0); }, true);
+document.addEventListener('pointercancel', () => { pressing = false; }, true);
 function wirePicker(inp, dl) {
   if (!inp) return;
   const menu = document.createElement('div');
@@ -203,13 +218,18 @@ function wirePicker(inp, dl) {
     const q = typed ? inp.value.trim().toLowerCase() : '';
     shown = [...dl.options].map(o => ({v: o.value, t: o.textContent || o.value})).filter(o => !q || `${o.v} ${o.t}`.toLowerCase().includes(q));
     menu.innerHTML = shown.map((o, i) => `<div role="option" class="${i === at ? 'at' : ''}${o.v === inp.value ? ' cur' : ''}" data-i="${i}">${esc(o.t)}</div>`).join('');
-    menu.hidden = !shown.length;
+    menu.hidden = !shown.length || (typed && shown.length === 1 && shown[0].v === inp.value.trim());   // typed an exact match: nothing left to pick
     menu.querySelector('.at')?.scrollIntoView({block: 'nearest'});
   };
   const open = async () => { typed = false; at = -1; draw(); await loadOptions(dl); if (document.activeElement === inp) draw(); };
   inp.addEventListener('focus', open);
   inp.addEventListener('click', () => { if (menu.hidden) open(); });
-  inp.addEventListener('blur', close);
+  // The menu sits in the flow and pushes the fields below it down. Closing it on blur (= on mousedown elsewhere) moved the button
+  // under the pointer before mouseup, so the first click on e.g. Run was lost. While a press is in progress, close after it ends.
+  inp.addEventListener('blur', () => {
+    if (!pressing) return close();
+    document.addEventListener('pointerup', () => setTimeout(close, 0), {once: true, capture: true});
+  });
   inp.addEventListener('input', e => { if (e.isTrusted) { typed = true; at = -1; draw(); } });
   menu.addEventListener('mousedown', e => e.preventDefault());          // keep the focus in the input
   menu.addEventListener('click', e => { e.preventDefault(); const d = e.target.closest('[data-i]'); if (d) pick(shown[+d.dataset.i].v); });
@@ -246,6 +266,41 @@ function wireLinked(tool, f, prefill) {
     const id = byId('sae', 'sae')?.meta?.acts_artifact;
     if (list('acts').some(a => a.id === id)) set('acts', id);
   });
+  // a picture dataset only makes sense with vision sites: choosing one moves the site field(s) to the vision-encoder equivalent
+  // (unless the user already picked a vis_* site / typed it), and back when a text dataset is chosen again
+  if (store.state.model?.vlm && el('dataset') && (tool.name === 'collect_activations' || tool.name === 'train_transcoder')) {
+    const auto = new Set(), isVis = v => String(v).startsWith('vis_') || v === 'proj_out';
+    follow('dataset', async () => {
+      const imgs = new Set((await api('/api/choices/datasets:images').catch(() => [])).map(o => String(o.value))), img = imgs.has(String(el('dataset').value));
+      const move = (k, toVis, toText) => {
+        const x = el(k); if (!x || mine.has(k)) return;
+        if (img && !isVis(x.value)) { x.value = toVis; auto.add(k); }
+        else if (!img && auto.has(k) && isVis(x.value)) { x.value = toText; auto.delete(k); }
+        else return;
+        x.dispatchEvent(new Event('change', {bubbles: true}));
+      };
+      if (tool.name === 'collect_activations') move('site', 'vis_resid_post', 'resid_post');
+      else { move('in_site', 'vis_mlp_in', 'mlp_in'); move('out_site', 'vis_mlp_out', 'mlp_out'); }
+    });
+  }
+  if (tool.name === 'train_transcoder' && el('in_site') && el('out_site')) el('in_site').addEventListener('change', () => {
+    const v = el('in_site').value.startsWith('vis_'), o = el('out_site');       // the output point follows the input's family
+    if (mine.has('out_site')) return;
+    if (v && !o.value.startsWith('vis_')) o.value = 'vis_mlp_out'; else if (!v && o.value.startsWith('vis_')) o.value = 'mlp_out';
+  });
+  // a vision SAE / transcoder has no token contexts, logit lens, text ablation or MoE routing: those fields would only confuse
+  const textOnly = {feature_browser: ['ctx', 'n_logit_tokens', 'dedupe'],
+    transcoder_features: ['max_length', 'ablate', 'ablate_texts', 'routing', 'use_stack', 'harmful', 'harmless', 'n_prompts'],
+    sae_feature_report: ['max_length', 'ablate', 'ablate_texts', 'routing', 'use_stack', 'harmful', 'harmless', 'n_prompts']}[tool.name];
+  if (textOnly) {
+    const upd = () => {
+      const a = el('sae') ? byId('sae', 'sae') : byId('transcoder', 'transcoder'), ac = el('acts') ? byId('acts', 'acts') : null;
+      const vis = a?.meta?.modality === 'vision' || ac?.meta?.modality === 'vision';
+      for (const k of textOnly) f.querySelector(`.tf-row[data-tour="field:${k}"]`)?.classList.toggle('tf-novis', vis);
+    };
+    for (const k of ['sae', 'transcoder', 'acts']) { const x = el(k); if (x) { x.addEventListener('change', upd); x.addEventListener('input', upd); } }
+    upd();
+  }
   if (tool.name === 'clt_graph') follow('clt', () => {
     const L = byId('clt', 'clt')?.meta?.layers; if (L?.length > 1) { set('src_layer', L[0]); set('dst_layer', L[L.length - 1]); }
   });
@@ -352,12 +407,88 @@ function wireCurve(f) {
   });
 }
 
+// Vision-language models: an "image" bar on top of a tool form (Vision tools, and tools with a prompt / text field) to see, pick, upload
+// or clear the active picture without leaving the form. It drives the set_image tool silently and follows store.state.model, so every
+// open bar shows the same picture. A prompt field without the image token gets a one-line hint + "insert" button.
+function wireImageBar(f, tool, props) {
+  const textKey = ['prompt', 'prompts', 'text', 'texts'].find(k => props[k] && props[k].type !== 'boolean' && !props[k].enum);
+  if (tool.name === 'set_image' || !store.state.model?.vlm || (tool.group !== 'Vision' && !textKey)) return;
+  const bar = document.createElement('div');
+  bar.className = 'tf-imgbar'; bar.dataset.tour = 'imagebar';
+  bar.innerHTML = `<img class="tf-imgthumb" alt="" hidden><span class="tf-imgname"></span>
+    <span class="tf-imgpickwrap"><input type="text" class="tf-imgpick" placeholder="pick an uploaded image…" autocomplete="off"><datalist data-kind="uploads" data-ext="png|jpe?g|gif|bmp|webp|tiff?"></datalist></span>
+    <button type="button" class="tf-imgup">Upload image…</button><input type="file" accept="image/*" hidden>
+    <label class="tf-imgmax" title="pictures bigger than this are shrunk (longer side, in pixels) when set; 0 = keep the original size">max side <input type="number" class="tf-imgmaxin" min="0" step="64" value="1024"></label>
+    <button type="button" class="link tf-imgclear">clear</button><span class="tf-upmsg faint"></span>
+    <span class="tf-imghint" hidden>the picture is only seen where <code class="tf-imgtok"></code> appears in the prompt <button type="button" class="link tf-imgins">insert <span class="tf-imgtok"></span></button></span>`;
+  f.prepend(bar);
+  const q = s => bar.querySelector(s), thumb = q('.tf-imgthumb'), nameEl = q('.tf-imgname'), pick = q('.tf-imgpick'), dl = q('datalist'), file = q('input[type=file]'),
+        up = q('.tf-imgup'), maxIn = q('.tf-imgmaxin'), clr = q('.tf-imgclear'), msg = q('.tf-upmsg'), hint = q('.tf-imghint'), field = textKey ? f.elements.namedItem(textKey) : null;
+  let shownVer = null, seen = false;
+  const draw = () => {
+    const m = store.state.model || {}, tok = '<image>';   // the server maps <image> to every VLM's own image token
+    bar.hidden = !m.vlm;
+    nameEl.textContent = m.image || 'no image set'; nameEl.title = m.image || '';
+    clr.hidden = !m.image;
+    const key = `${m.image || ''}|${m.image_version ?? 0}`;
+    if (key !== shownVer) { shownVer = key; if (m.image) thumb.src = `/api/model/image?maxpx=72&v=${m.image_version ?? 0}`; else thumb.removeAttribute('src'); }
+    thumb.hidden = !m.image;
+    bar.querySelectorAll('.tf-imgtok').forEach(e => { e.textContent = tok; });
+    hint.hidden = !field || !m.vlm || String(field.value).includes(tok);
+  };
+  thumb.onerror = () => { thumb.hidden = true; };
+  const setImage = async (name) => {
+    for (const b of [up, clr]) b.disabled = true; pick.disabled = true;
+    try { await runTool('set_image', name ? {file: name, max_side: Math.max(0, parseInt(maxIn.value, 10) || 0)} : {file: ''}); await poll(); msg.textContent = ''; }
+    catch (e) { toast(e.message, 'err'); }
+    for (const b of [up, clr]) b.disabled = false; pick.disabled = false; draw();
+  };
+  wirePicker(pick, dl);
+  pick.addEventListener('change', () => {
+    const v = pick.value.trim(); pick.value = '';
+    if (v && [...dl.options].some(o => o.value === v)) setImage(v);   // half-typed text is not an image
+  });
+  up.onclick = () => file.click();
+  file.onchange = async () => {
+    const fl = file.files[0]; if (!fl) return;
+    up.disabled = true; msg.textContent = ` uploading ${fl.name}…`;
+    try { const fd = new FormData(); fd.append('file', fl); const r = await api('/api/upload', {method: 'POST', body: fd}); up.disabled = false; await setImage(r.file); }
+    catch (e) { toast(`upload failed: ${e.message}`, 'err'); msg.textContent = ''; }
+    up.disabled = false; file.value = '';
+  };
+  clr.onclick = () => setImage('');
+  q('.tf-imgins').onclick = () => {
+    if (!field) return;
+    field.value = `<image>\n${field.value}`;
+    field.dispatchEvent(new Event('input', {bubbles: true})); field.dispatchEvent(new Event('change', {bubbles: true}));
+    field.focus(); draw();
+  };
+  if (field) field.addEventListener('input', draw);
+  const off = store.on('model', () => { if (bar.isConnected) seen = true; else if (seen) return off(); draw(); });   // every open bar follows the active image
+  draw();
+}
+
 // 'Upload file…' button next to a field flagged upload: send the picked file to /api/upload, then put its stored name in the field.
 function wireUpload(f) {
   f.querySelectorAll('.tf-upload').forEach(btn => {
     const row = btn.parentElement, inp = row.querySelector('.tf-file'), msg = row.querySelector('.tf-upmsg');
     btn.onclick = () => inp.click();
     inp.onchange = async () => {
+      if (btn.dataset.multi) {      // several files at once (e.g. pictures for an image dataset): one upload each, the field gets the comma-separated names
+        const list = [...inp.files]; if (!list.length) return;
+        btn.disabled = true; const names = []; const field = f.elements.namedItem(btn.dataset.for);
+        try {
+          for (const [i, file] of list.entries()) {
+            msg.textContent = ` uploading ${i + 1} of ${list.length}: ${file.name}…`;
+            const fd = new FormData(); fd.append('file', file);
+            names.push((await api('/api/upload', {method: 'POST', body: fd})).file);
+          }
+          field.value = [...(field.value ? field.value.split(',').map(x => x.trim()).filter(Boolean) : []), ...names].join(', ');
+          msg.textContent = ` uploaded ${names.length} file(s)`;
+        } catch (e) { msg.textContent = ` upload failed after ${names.length}: ${e.message}`; field.value = [field.value, ...names].filter(Boolean).join(', '); }
+        btn.disabled = false; inp.value = '';
+        return;
+      }
       const file = inp.files[0]; if (!file) return;
       btn.disabled = true; msg.textContent = ` uploading ${file.name} (${(file.size / 1048576).toFixed(1)} MB)…`;
       try {
@@ -377,6 +508,23 @@ function wireUpload(f) {
 
 // show_if (schema extra): a field is shown only while the named inputs match (list = any of; "x*" = prefix match).
 // Fields that do not apply fold into one greyed "not used" line that can be opened; option_help explains the chosen option.
+/** Vision-language models only: when a vis_* site is picked, the layer field means a vision-encoder block, so say so under its name. */
+function wireVisLayerHelp(f, props) {
+  const vis = store.state.structure?.vision;
+  if (!store.state.model?.vlm || !vis || !props.site) return;
+  const siteEl = f.elements.namedItem('site');
+  if (!siteEl) return;
+  for (const k of ['layer', 'layers']) {
+    const row = props[k] && f.querySelector(`.tf-row[data-tour="field:${k}"] .tf-name`);
+    if (!row) continue;
+    const h = document.createElement('span'); h.className = 'tf-help tf-vishelp'; h.hidden = true;
+    h.textContent = `vision block index 0..${(vis.n_layers || 1) - 1}`;
+    row.after(h);
+    const upd = () => { h.hidden = !String(siteEl.value).startsWith('vis_'); };
+    siteEl.addEventListener('change', upd); upd();
+  }
+}
+
 function wireShowIf(f, props) {
   const cond = Object.entries(props).filter(([, p]) => p.show_if);
   const helps = Object.entries(props).filter(([, p]) => p.option_help);

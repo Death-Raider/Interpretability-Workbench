@@ -188,6 +188,17 @@ class _Remote:
         a = np.frombuffer(base64.b64decode(r["b64"]), dtype=np.float16).reshape(r["T"], r["n"]).astype(np.float32)
         return r["tokens"], a
 
+    def upload(self, name: str, data: bytes) -> str:
+        """POST /api/upload (multipart), as the page's upload button does. Returns the stored file name."""
+        import uuid
+        b = uuid.uuid4().hex
+        body = (f"--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n"
+                f"Content-Type: application/octet-stream\r\n\r\n").encode() + data + f"\r\n--{b}--\r\n".encode()
+        rq = urllib.request.Request(self.url + "/api/upload", data=body, method="POST",
+                                    headers={"Content-Type": f"multipart/form-data; boundary={b}"})
+        with urllib.request.urlopen(rq, timeout=120) as r:
+            return json.loads(r.read())["file"]
+
 
 class _Local:
     """Runs everything in this process, on the same objects the server uses (iwb.serve() shows them in the page)."""
@@ -234,7 +245,7 @@ class _Local:
             while job.status == "running":
                 time.sleep(0.1)
         except KeyboardInterrupt:
-            job.cancel = True
+            job.stop()
             raise
         res = dict(self.R.get_run(started["run_id"]).get("result") or {})
         res.update(run_id=started["run_id"], status=job.status)
@@ -263,6 +274,14 @@ class _Local:
         with self.SESSION.lock:
             _, cap, toks = forward(prompt, use_stack=use_stack, chat=chat, capture=[(layer, site)])
         return toks, cap[(layer, site)].float().numpy()
+
+    def upload(self, name: str, data: bytes) -> str:
+        import re
+        from .core import db
+        name = re.sub(r"[^\w.\-]", "_", os.path.basename(name or "upload"))
+        (db.DATA / "uploads").mkdir(parents=True, exist_ok=True)
+        (db.DATA / "uploads" / name).write_bytes(data)
+        return name
 
 
 _backend: _Remote | _Local | None = None
@@ -396,6 +415,32 @@ def read(prompt: str, layer: int, site: str = "mlp_neurons", use_stack: bool = T
 
 
 # ---------------------------------------------------------------- the Stack
+def set_image(image=None, name: str | None = None) -> Result:
+    """Vision-language models: set the image each <image> in a prompt stands for (a PIL image, a file path or bytes;
+    None clears it). It is uploaded to the server like the page's upload button, so the web app sees it too.
+
+        iwb.load("llava-hf/llava-interleave-qwen-0.5b-hf")
+        iwb.set_image("cat.jpg")
+        iwb.run("generate", prompt="<image>\\nWhat is in this picture?", chat=True)
+    """
+    if image is None:
+        return run("set_image", file="")
+    if isinstance(image, (bytes, bytearray)):
+        data, name = bytes(image), name or "image.png"
+    elif hasattr(image, "save"):                      # PIL image
+        import io
+        buf = io.BytesIO()
+        image.convert("RGB").save(buf, format="PNG")
+        data, name = buf.getvalue(), name or "image.png"
+    else:
+        path = os.fspath(image)
+        with open(path, "rb") as f:
+            data = f.read()
+        name = name or os.path.basename(path)
+    stored = backend().upload(name, data)
+    return run("set_image", file=stored)
+
+
 class Stack:
     """The intervention Stack shared with the web app. Items are dicts: id, kind, layer, site, positions, params,
     label, enabled."""
@@ -481,13 +526,18 @@ def serve(port: int | None = None, host: str | None = None, block: bool = False)
     If a server already runs at WB_URL, your calls already go there and show in its page: nothing to start."""
     b = backend()
     if b.kind == "remote":
-        print(f"[iwb] already using the server at {b.url}: open {b.url}/ui")
+        print(f"[iwb] already using the server at {b.url}: open {b.url}")
         return b.url
     if b.server is None:
         import uvicorn
         from .server import app
+        from .core import lora, persist
+        from .core.hooks import STACK
+        from .core.session import SESSION
+        if persist.enable() and SESSION.model is not None and not (STACK.stack or lora.ACTIVE or SESSION.image):
+            persist.restore_on_start()           # only into an untouched session
         port = int(port or os.environ.get("WB_PORT", 8770))
-        host = host or os.environ.get("WB_HOST", "127.0.0.1")     # this machine only, unless asked (0.0.0.0 = the local network)
+        host = host or os.environ.get("WB_HOST", "0.0.0.0")       # reachable from the local network, like the standalone server
         cfg = uvicorn.Config(app, host=host, port=port, log_level="warning")
         srv = uvicorn.Server(cfg)
         th = threading.Thread(target=srv.run, name="wb-server", daemon=True)
@@ -497,7 +547,7 @@ def serve(port: int | None = None, host: str | None = None, block: bool = False)
         if not srv.started:
             raise WorkbenchError(f"the web server could not start on port {port} (in use?); try iwb.serve(port=...)")
         b.server, b.server_thread, b.server_url = srv, th, f"http://127.0.0.1:{port}"
-        print(f"[iwb] web app: {b.server_url}/ui  (this process's model and Stack)")
+        print(f"[iwb] web app: {b.server_url}  (this process's model and Stack)")
     if block:
         try:
             b.server_thread.join()
@@ -509,7 +559,7 @@ def serve(port: int | None = None, host: str | None = None, block: bool = False)
 def start_server(port: int | None = None, host: str | None = None, open_browser: bool = True, block: bool = False) -> str:
     """Start the web app on this process's model and Stack (see serve), open it in the browser, return its URL.
     With a server already running, just opens that one."""
-    url = serve(port, host) + "/ui"
+    url = serve(port, host) + "/"
     if open_browser:
         import webbrowser
         webbrowser.open(url)

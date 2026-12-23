@@ -1,4 +1,4 @@
-// Single source of truth for the v2 UI + a tiny event bus (UI_SPEC.md "Data contract").
+// Single source of truth for the 3D UI + a tiny event bus (UI_SPEC.md "Data contract").
 // Views never keep their own copy of server state: they read store.state and re-render on events.
 import {api, runTool} from './api.js';
 import {toast} from './ui.js';
@@ -54,14 +54,52 @@ export const store = {
 store.on('overlays', ov => { try { localStorage.setItem(OVER_KEY, JSON.stringify(ov)); } catch { /* private mode / quota: not critical */ } });
 
 /** Parse a shared object id into its parts: 'mod:10:self_attn.q_proj' -> {kind:'mod', layer:10, path:'self_attn.q_proj'} */
+// ---- the parts of a decoder layer / vision block as the scene draws them
+export const PLE = 'per_layer_input';                       // the abstract box standing for Gemma's per-layer-embedding modules (not a real module)
+/** Top-level modules in execution order, with the run per_layer_input_gate .. post_per_layer_input_norm folded into one 'group' module (its real parts = children). */
+export function layerItems(mods = []) {
+  const a = mods.findIndex(m => /^per_layer_/.test(m.name));
+  if (a < 0) return mods;
+  let b = a; mods.forEach((m, i) => { if (/per_layer/.test(m.name)) b = i; });
+  if (b === a) return mods;
+  return [...mods.slice(0, a), {name: PLE, kind: 'group', type: 'per-layer input (grouped)', params: {}, children: mods.slice(a, b + 1)}, ...mods.slice(b + 1)];
+}
+/** Indices (into items) after which a residual "+" sits: the server's adds_after names, else derived from the module names. */
+export function addPoints(items, addsAfter) {
+  const names = items.flatMap(m => m.kind === 'group' ? m.children.map(c => c.name) : [m.name]);
+  const adds = Array.isArray(addsAfter) ? addsAfter
+    : names.some(n => n === 'pre_feedforward_layernorm' || n === 'post_feedforward_layernorm')
+      ? ['post_attention_layernorm', 'post_feedforward_layernorm', 'post_per_layer_input_norm']
+      : items.filter(m => m.kind === 'attn' || m.kind === 'mlp').map(m => m.name);
+  return new Set(adds.map(n => items.findIndex(m => m.name === n || (m.kind === 'group' && m.children.some(c => c.name === n)))).filter(i => i >= 0));
+}
+export const weightKey = n => Object.keys(n?.params || {}).find(k => k === 'weight' || k === 'linear.weight');   // the weight's name below a module: a wrapped projection keeps it one level down
+export const normName = n => ({input_layernorm: 'input norm', post_attention_layernorm: 'post-attn norm', pre_feedforward_layernorm: 'pre-mlp norm', post_feedforward_layernorm: 'post-mlp norm',
+  layer_norm1: 'norm 1', layer_norm2: 'norm 2'})[n] ?? n.replace('layer_norm', 'norm ');
+
 export function parseId(id) {
   if (!id) return null;
   const [kind, a, ...rest] = String(id).split(':');
   if (kind === 'mod') return {kind, layer: +a, path: rest.join(':')};
   if (kind === 'resid') return {kind, layer: +a};
+  if (kind === 'vis') return {kind, vl: +a, path: rest.join(':')};      // vision-encoder block (VLMs): 'vis:5' or 'vis:5:self_attn.q_proj'; 'vproj' = the projector
   if (['iv', 'art', 'run'].includes(kind)) return {kind, id: +a};
   if (kind === 'tool') return {kind, name: a};
   return {kind};
+}
+
+/** Where a stack edit sits, as a short label: "L5" (language-model layer), "V5" (vision block), "proj" (the projector). Text-only models always get "L<n>". */
+export function stackWhere(iv) {
+  const vs = store.state.structure?.vision, site = String(iv.site || ''), lp = vs?.layers_path;
+  if (site === 'proj_out') return 'proj';
+  if (site.startsWith('vis_')) return `V${[].concat(iv.layer).join(',')}`;
+  const pr = String(iv.params?.module || iv.params?.param || '');            // weight edits and weight masks name their tensor's module
+  if (vs && pr && (iv.kind === 'weight_edit' || iv.kind === 'weight_mask')) {
+    const m = lp && pr.startsWith(lp + '.') ? /^(\d+)\./.exec(pr.slice(lp.length + 1)) : null;
+    if (m) return `V${m[1]}`;
+    if (vs.projector?.name && pr.startsWith(vs.projector.name)) return 'proj';
+  }
+  return `L${iv.layer}`;
 }
 
 /** Semantic class for a stack edit kind (one colour meaning everywhere, see tokens.css). */
@@ -108,6 +146,16 @@ export async function loadDatasets() {
   return api('/api/choices/datasets');
 }
 
+/** One toast per server start saying what came back from the last session. */
+function broughtBack(r) {
+  if (localStorage.getItem('wb-restored') === String(r.at)) return;
+  localStorage.setItem('wb-restored', String(r.at));
+  const parts = [r.n && `${r.n} Stack edit${r.n > 1 ? 's' : ''}`, r.image, r.loras && `${r.loras} LoRA${r.loras > 1 ? 's' : ''}`].filter(Boolean);
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0];
+  if (list) toast(`Brought back ${list} from last time`, 'ok');
+  if (r.skipped.length) toast(`Could not bring back ${r.skipped.length} thing(s): ${r.skipped.join('; ')}`, 'error');
+}
+
 let lastModelKey = null;
 /** Poll live state (status, jobs, runs). Reloads structure/artifacts when the model or artifact count changes. */
 export async function poll() {
@@ -115,6 +163,7 @@ export async function poll() {
     const s = await api('/api/status');
     const key = s.model.loaded ? `${s.model.source}|${s.model.n_layers}` : 'none';
     store.set('model', s.model);
+    if (s.restored) broughtBack(s.restored);
     if (JSON.stringify(s.stack) !== JSON.stringify(store.state.stack)) store.set('stack', s.stack);
     if (JSON.stringify(s.active_loras) !== JSON.stringify(store.state.activeLoras)) store.set('activeLoras', s.active_loras);
     if (key !== lastModelKey) { lastModelKey = key; if (s.model.loaded) await loadStructure(); }

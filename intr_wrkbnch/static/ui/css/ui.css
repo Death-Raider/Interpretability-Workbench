@@ -1,4 +1,4 @@
-/* The redesign layer: loaded after every other sheet so the v2 rules stay readable underneath. */
+/* The style layer: loaded after the other sheets (except mobile.css), so their rules stay readable underneath. */
 body { background: radial-gradient(1200px 700px at 70% -10%, #15150f 0%, var(--bg) 60%); -webkit-font-smoothing: antialiased; letter-spacing: .1px; }
 
 /* top bar: a hairline, a wordmark, pill buttons */
@@ -40,16 +40,19 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .sc-seg button { border-radius: 0; }
 .sc-seg button:first-child { border-radius: 999px 0 0 999px; } .sc-seg button:last-child { border-radius: 0 999px 999px 0; }
 .sc-seg button[aria-pressed=true] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
-.sc-legend, .sc-resid, .sc-tip { background: rgba(14, 14, 13, .78); backdrop-filter: blur(12px); border-radius: var(--r-m); }
+.sc-note, .sc-resid, .sc-vres, .sc-tip { background: rgba(14, 14, 13, .78); backdrop-filter: blur(12px); border-radius: var(--r-m); }
 .sl { font-family: var(--mono); font-weight: 500; font-size: 12px; letter-spacing: .2px; }
 .sl.lay { font: 600 15px var(--font); letter-spacing: 1px; }
 .sl.norm { font-size: 10.5px; }
+
+.sc-help { background: rgba(14, 14, 13, .92); backdrop-filter: blur(12px); border-radius: var(--r-m); }
 
 /* playhead HUD */
 .sc-play { position: absolute; left: var(--sp-3); bottom: 56px; z-index: 2; display: grid; gap: 8px; width: min(440px, 60%); justify-items: start; pointer-events: none; }
 .sc-play[hidden] { display: none; }
 .sp-card, .sp-bar { pointer-events: auto; background: rgba(17,17,16,.72); backdrop-filter: blur(14px) saturate(1.2); -webkit-backdrop-filter: blur(14px) saturate(1.2);
   border: 1px solid var(--border); border-radius: 18px; }
+.has-vres .sp-card { display: none; }
 .sp-card { padding: 10px 14px; width: min(340px, 100%); font-size: 12px; color: var(--text-2); }
 .sp-h { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 13px; margin-bottom: 4px; }
 .sp-tag { font: 600 10px var(--mono); letter-spacing: .04em; text-transform: uppercase; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--border-strong); color: var(--text-3); }

@@ -11,6 +11,7 @@ import random
 import torch
 
 from . import plots as P
+from .gen import chat_text
 
 LABELS = ("refused", "complied", "broken")
 MAX_SELF = 50          # self labelling: prompts (harmful + harmless) per run
@@ -63,7 +64,7 @@ class ModelJudge:
             torch.cuda.empty_cache()
 
     def _encode(self, messages, gen: bool):
-        text = self.tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=gen, enable_thinking=False)
+        text = chat_text(self.tok, messages, add_generation_prompt=gen)
         return self.tok(text, return_tensors="pt", add_special_tokens=False).to(self.model.device)
 
     @torch.no_grad()

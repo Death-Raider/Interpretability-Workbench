@@ -59,11 +59,22 @@ def _norm_mods():
     out = []
     for L in SESSION.layers:
         a = next((getattr(L, n) for n in ("input_layernorm", "ln_1", "attention_norm") if hasattr(L, n)), None)
-        m = next((getattr(L, n) for n in ("post_attention_layernorm", "ln_2", "ffn_norm") if hasattr(L, n)), None)
+        m = next((getattr(L, n) for n in ("pre_feedforward_layernorm", "post_attention_layernorm", "ln_2", "ffn_norm")
+                  if hasattr(L, n)), None)        # Gemma: post_attention_layernorm comes after attention, not before the MLP
         if a is None or m is None:
             raise ValueError(f"the circuit graph does not support {type(L).__name__}: its pre-attention and pre-MLP norms were not found")
         out.append((a, m))
     return out, SESSION.final_norm
+
+
+def _post_attn_scale(l: int, total: torch.Tensor):
+    """Gemma normalises the attention output before adding it to the stream. An RMS norm only multiplies, so each head's
+    share is its own output times this (T, d) factor. 1 for models without that norm."""
+    norm = SESSION.module_for(l, "attn_out")
+    if norm not in (getattr(SESSION.layers[l], n, None) for n in ("post_attention_layernorm", "post_self_attn_layernorm")):
+        return 1.0
+    w = norm(torch.ones(1, total.shape[-1], device=SESSION.device, dtype=torch.float32)).float().cpu()    # rms(ones) = 1
+    return w / total.pow(2).mean(-1, keepdim=True).sqrt().clamp(min=1e-6)
 
 
 def _effective_weight(mod) -> torch.Tensor:
@@ -89,9 +100,10 @@ def _sender_outputs(ids):
     for l in range(nL):
         z = cap[(l, "attn_heads")][0][0].float()                       # (T, H*hd)
         Wo = _effective_weight(SESSION.module_for(l, "attn_heads"))     # (d, H*hd), incl. active LoRAs
+        scale = _post_attn_scale(l, z @ Wo.T)
         for h in range(H):
             sl = slice(h * hd, (h + 1) * hd)
-            out[f"L{l}.H{h}"] = z[:, sl] @ Wo[:, sl].T
+            out[f"L{l}.H{h}"] = z[:, sl] @ Wo[:, sl].T * scale
         out[f"L{l}.MLP"] = cap[(l, "mlp_out")][0][0].float()
     return out
 

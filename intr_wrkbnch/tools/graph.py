@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from ..core import datasets as D
 from ..core import db
 from ..core import plots as P
+from ..core import visacts as VA
 from ..core.clt import LayerView, load_clt
 from ..core.gen import forward, generate
 from ..core.hooks import STACK, Intervention, site_order, tc_sites
@@ -62,19 +63,38 @@ def _edge_iv(d, f: int, buf: dict, w: float, label: str = "") -> Intervention:
     return _dict_iv(d, "edge", f, label, buf=buf, weight=w)
 
 
+def _is_vis(d) -> bool:
+    """True for a dictionary trained on a vision-encoder site (vis_*): its 'layer' is a vision block, its tokens are image patches."""
+    c = getattr(d, "cfg", None) or {}
+    return str(c.get("site") or c.get("in_site") or "").startswith("vis_")
+
+
+def _ly(layer: int, site: str) -> str:
+    return f"{'V' if site.startswith('vis_') else 'L'}{layer}"
+
+
+def _order(layer: int, site: str) -> tuple[int, int]:
+    return VA.site_order(layer, site) if site.startswith("vis_") else site_order(layer, site)
+
+
 def _sites(src, dst) -> tuple[int, str, int, str]:
     """(src layer, src read site, dst layer, dst read site). Ablating a source feature changes what it WRITES: for a
     transcoder that is its output point, so the target's read point must come after that (not before)."""
+    if _is_vis(src) != _is_vis(dst):
+        raise ValueError("source and target must both be vision dictionaries (vis_* sites) or both language-model ones: "
+                         "a vision feature cannot be connected to a text-model feature here")
+    if _is_vis(src) and (_is_tc(src) or _is_tc(dst)):
+        raise ValueError("vision graphs support SAEs only (not transcoders)")
     ls, ss, ld, sd = int(src.cfg["layer"]), src.cfg["site"], int(dst.cfg["layer"]), dst.cfg["site"]
     if _is_tc(src):
         wl, ws = tc_sites(src)[2:]
         bad = site_order(ld, sd) < site_order(wl, ws)
         what = f"the source transcoder (reads L{ls} {ss}, writes L{wl} {ws})"
     else:
-        bad = site_order(ld, sd) <= site_order(ls, ss)
-        what = f"the source SAE (L{ls} {ss})"
+        bad = _order(ld, sd) <= _order(ls, ss)
+        what = f"the source SAE ({_ly(ls, ss)} {ss})"
     if bad:
-        raise ValueError(f"target (reads L{ld} {sd}) must be at a later layer, or the same layer and a later site, than {what}")
+        raise ValueError(f"target (reads {_ly(ld, sd)} {sd}) must be at a later layer, or the same layer and a later site, than {what}")
     return ls, ss, ld, sd
 
 
@@ -84,6 +104,49 @@ def _texts(dataset: str, max_texts: int, prompts: str) -> list[str]:
     if not ts:
         raise ValueError("no texts")
     return ts
+
+
+def _vis_files(dataset: str, max_images: int):
+    """The pictures of an image dataset for a vision graph; a text dataset gets a clear error naming the image ones."""
+    if not D.is_images(dataset):
+        names = [d["name"] for d in D.list_all() if d.get("kind") == "images"]
+        raise ValueError(f"the SAEs are vision SAEs (vis_* sites), so 'dataset' must be an image dataset, but {dataset!r} holds text. "
+                         f"Image datasets: {', '.join(names) if names else 'none yet (Data > Add image dataset)'}")
+    files = D.image_files(dataset, max_images)
+    if not files:
+        raise ValueError(f"image dataset {dataset!r} is empty")
+    return files
+
+
+def _vis_pixels(files, batch: int = 8) -> list:
+    """Encoded batches of the pictures (cpu), computed once and reused by the baseline and every ablation pass."""
+    return list(VA.encoded_batches(files, batch))
+
+
+@torch.no_grad()
+def _run_vis(pvs: list, capture, saes: list, extra=None, masks=None, ctx=None, desc=""):
+    """Vision tower on every pixel batch (the active image is not touched), the captured vis_* sites encoded with the given SAEs.
+    All patches count (no position-0 drop). Massive-norm patches (> 8x the picture's median in ANY captured site, as when the
+    SAEs were trained) are left out; pass the `masks` of the baseline run so an ablation averages over the same patches.
+    Returns (per-SAE mean activation (n_feat,), masks)."""
+    sums = [None] * len(saes)
+    n = 0
+    new_masks = []
+    it = ctx.progress(range(len(pvs)), total=len(pvs), desc=desc) if ctx else range(len(pvs))
+    for b in it:
+        got = VA.capture(pvs[b], list(dict.fromkeys(capture)), extra=extra)
+        if masks is None:
+            keeps = []                                                                   # one (T,) mask per picture
+            for j in range(len(got[capture[0]])):
+                nm = torch.stack([v[j].float().norm(dim=-1) for v in got.values()])      # (S, T)
+                keeps.append((nm <= 8.0 * nm.median(-1, keepdim=True).values).all(0))
+            new_masks.append(keeps)
+        keep = (masks or new_masks)[b]
+        for i, (key, sae) in enumerate(zip(capture, saes)):
+            z = sae.encode(torch.cat([got[key][j][m] for j, m in enumerate(keep)]).to(sae.W_enc.device)).float().cpu()
+            sums[i] = z.sum(0) if sums[i] is None else sums[i] + z.sum(0)
+        n += sum(int(m.sum()) for m in keep)
+    return [s / max(n, 1) for s in sums], (masks or new_masks)
 
 
 @torch.no_grad()
@@ -96,7 +159,9 @@ def _run(texts: list[str], capture, saes: list, extra=None, use_stack=False, ctx
         _, cap, _ = forward(t, use_stack=use_stack, extra=extra, capture=capture)
         for i, (key, sae) in enumerate(zip(capture, saes)):
             h = cap[key]
-            h = h[1:] if h.shape[0] > 1 else h
+            if key[1].startswith("vis_") and (gg := SESSION._gemma4_grids()):
+                h = h[:gg[0][0] * gg[0][1]]              # Gemma 4: the rest of a vision site is padding
+            h = h[1:] if h.shape[0] > 1 and not key[1].startswith("vis_") else h
             outs[i].append(sae.encode(h.to(sae.W_enc.device)).cpu())
     return [torch.cat(o) for o in outs]
 
@@ -113,6 +178,8 @@ def _promoted(sae, f: int, n: int = 3) -> list[str]:
 
 
 def _label(sae, f: int) -> str:
+    if _is_vis(sae):                                  # a vision feature has no logit-lens words: the number is its label
+        return f"{f}"
     return f"{f}: " + " ".join(_promoted(sae, f))
 
 
@@ -128,8 +195,8 @@ def _render(g: dict, min_abs: float = 0.0, top_edges: int = 40, title: str = "")
     cand = [c for c in sorted(cand, reverse=True) if c[0] >= min_abs][:top_edges]
     edges = [{"src": f"s{sf[i]}", "dst": f"d{df[j]}", "w": float(W[i, j])} for _, i, j in cand]
     kind, s_id, d_id = ("CLT", g["src_clt"], g["dst_clt"]) if "src_clt" in g else ("SAE", g["src_sae"], g["dst_sae"])
-    net = P.network(nodes, edges, title or f"feature graph: {kind} {s_id} (L{g['src_layer']} {g['src_site']}) "
-                                          f"-> {kind} {d_id} (L{g['dst_layer']} {g['dst_site']}), {g['method']}")
+    net = P.network(nodes, edges, title or f"feature graph: {kind} {s_id} ({_ly(g['src_layer'], g['src_site'])} {g['src_site']}) "
+                                          f"-> {kind} {d_id} ({_ly(g['dst_layer'], g['dst_site'])} {g['dst_site']}), {g['method']}")
     hm = P.heatmap(W.tolist(), [f"d{f}" for f in df], [f"s{f}" for f in sf],
                    f"edge weights ({g['method']})", "target feature", "source feature", colorscale="RdBu")
     rows = [[sf[i], df[j], round(float(W[i, j]), 5), g["src_labels"][i], g["dst_labels"][j]] for _, i, j in cand]
@@ -152,9 +219,10 @@ class GraphIn(BaseModel):
                          json_schema_extra={"choices": CHOICES})
     dst_sae: int = Field(..., description="target dictionary: SAE or transcoder (later layer, or same layer + later site)",
                          json_schema_extra={"choices": CHOICES})
-    dataset: str = Field("probe_words", json_schema_extra={"choices": "datasets"})
+    dataset: str = Field("probe_words", description="texts; for vision SAEs (vis_* sites) an IMAGE dataset instead",
+                         json_schema_extra={"choices": "datasets"})
     max_texts: int = 16
-    prompts: str = Field("", description="one text per line; overrides the dataset when non-empty",
+    prompts: str = Field("", description="one text per line; overrides the dataset when non-empty (not used for vision SAEs)",
                          json_schema_extra={"multiline": True})
     n_src: int = Field(12, description="source features kept (largest mean activation)")
     n_dst: int = Field(12, description="target features kept (largest mean activation)")
@@ -171,10 +239,18 @@ def feature_graph(inp: GraphIn, ctx):
     SESSION.require()
     src, dst = load_artifact(inp.src_sae, _dev()), load_artifact(inp.dst_sae, _dev())
     ls, ss, ld, sd = _sites(src, dst)
-    texts = _texts(inp.dataset, inp.max_texts, inp.prompts)
+    vis = _is_vis(src)
     ks, kd = (ls, ss), (ld, sd)
-    zs, zd = _run(texts, [ks, kd], [src, dst], ctx=ctx, desc="baseline")
-    ms, md = zs.mean(0), zd.mean(0)
+    if vis:
+        for L, s in (ks, kd):
+            VA.check_layer(s, L)
+        texts = _vis_files(inp.dataset, inp.max_texts)           # the pictures (named 'texts' below: the graph's data rows)
+        pvs = _vis_pixels(texts)
+        (ms, md), masks = _run_vis(pvs, [ks, kd], [src, dst], ctx=ctx, desc="baseline")
+    else:
+        texts = _texts(inp.dataset, inp.max_texts, inp.prompts)
+        zs, zd = _run(texts, [ks, kd], [src, dst], ctx=ctx, desc="baseline")
+        ms, md = zs.mean(0), zd.mean(0)
     sf = ms.topk(min(inp.n_src, int((ms > 0).sum()) or 1)).indices.tolist()
     df = md.topk(min(inp.n_dst, int((md > 0).sum()) or 1)).indices.tolist()
     base = md[df]
@@ -185,8 +261,12 @@ def feature_graph(inp: GraphIn, ctx):
         rows = []
         for f in ctx.progress(sf, desc="ablate source features"):
             iv = _clamp_iv(src, f, 0.0)
-            (zd2,) = _run(texts, [kd], [dst], extra=[iv])
-            rows.append(base - zd2.mean(0)[df])                  # positive = f excites g
+            if vis:
+                ([m2], _) = _run_vis(pvs, [kd], [dst], extra=[iv], masks=masks)
+            else:
+                (zd2,) = _run(texts, [kd], [dst], extra=[iv])
+                m2 = zd2.mean(0)
+            rows.append(base - m2[df])                           # positive = f excites g
         W = torch.stack(rows)
         note = "ablation weights: mean target activation (base - ablated) when the source feature is clamped to 0"
     g = {"src_sae": inp.src_sae, "dst_sae": inp.dst_sae, "src_layer": ls, "src_site": ss, "dst_layer": ld,
@@ -194,18 +274,20 @@ def feature_graph(inp: GraphIn, ctx):
          "src_feats": sf, "dst_feats": df, "src_mean": ms[sf].tolist(), "dst_mean": base.tolist(),
          "src_labels": [_label(src, f) for f in sf], "dst_labels": [_label(dst, f) for f in df],
          "W": W.tolist()}
+    if vis:
+        g.update({"vision": True, "dataset": inp.dataset})
     g["edges"] = [{"src": sf[i], "dst": df[j], "w": float(W[i, j])} for i in range(len(sf)) for j in range(len(df))]
     name = inp.name or f"graph_s{inp.src_sae}_d{inp.dst_sae}_{inp.method}"
     aid = db.add_artifact(name, "graph", SESSION.source, {k: g[k] for k in (
-        "src_sae", "dst_sae", "src_layer", "dst_layer", "src_site", "dst_site", "method", "n_texts")}, "")
+        "src_sae", "dst_sae", "src_layer", "dst_layer", "src_site", "dst_site", "method", "n_texts", *(["vision"] * vis))}, "")
     folder = db.artifact_dir("graph") / str(aid)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "graph.json").write_text(json.dumps(g))
     db.q("UPDATE artifacts SET path=? WHERE id=?", (str(folder), aid))
     net, hm, tab, _ = _render(g)
     nz = int((W.abs() > 1e-6).sum())
-    return {"text": f"graph artifact {aid}: {len(sf)} src x {len(df)} dst features, {len(texts)} texts, "
-                    f"L{ls} {ss} -> L{ld} {sd}, method {inp.method}; {nz}/{W.numel()} nonzero edges.\n{note}",
+    return {"text": f"graph artifact {aid}: {len(sf)} src x {len(df)} dst features, {len(texts)} {'images' if vis else 'texts'}, "
+                    f"{_ly(ls, ss)} {ss} -> {_ly(ld, sd)} {sd}, method {inp.method}; {nz}/{W.numel()} nonzero edges.\n{note}",
             "table": tab, "plots": [net, hm], "data": {"artifact": aid, "max_abs": float(W.abs().max())},
             "artifacts": [aid]}
 
@@ -227,8 +309,8 @@ def graph_view(inp: ViewIn, ctx):
     top = max((abs(w) for row in g["W"] for w in row), default=0.0)
     hint = (f" No edge reaches min_abs_weight {inp.min_abs_weight:g}: the largest |weight| in this graph is {top:.3g}, "
             f"so set it below that (0 shows the top_edges strongest).") if not edges and top else ""
-    return {"text": f"graph {inp.graph}: {len(g['src_feats'])} src x {len(g['dst_feats'])} dst, L{g['src_layer']} -> "
-                    f"L{g['dst_layer']}, {g['method']}; showing {len(edges)} edges.{hint}\n{g['note']}",
+    return {"text": f"graph {inp.graph}: {len(g['src_feats'])} src x {len(g['dst_feats'])} dst, "
+                    f"{_ly(g['src_layer'], g['src_site'])} -> {_ly(g['dst_layer'], g['dst_site'])}, {g['method']}; showing {len(edges)} edges.{hint}\n{g['note']}",
             "table": tab, "plots": [net, hm], "data": {"n_edges_shown": len(edges)}}
 
 
@@ -315,9 +397,9 @@ def graph_edit(inp: EditIn, ctx):
     b_src = _feat_mean(src, ks, inp.prompt, False, inp.feature)
     a_src = _feat_mean(src, ks, inp.prompt, True, inp.feature)
     lines = [f"pushed: {lab} ({len(ivs)} intervention(s), stack now {len(STACK.stack)})"] + notes + [
-        f"target feature {inp.feature2} (SAE {did}, L{ld} {sd}) mean activation on the test prompt: "
+        f"target feature {inp.feature2} (SAE {did}, {_ly(ld, sd)} {sd}) mean activation on the test prompt: "
         f"{b_dst:.4f} -> {a_dst:.4f} (change {a_dst - b_dst:+.4f})",
-        f"source feature {inp.feature} (SAE {sid}, L{ls} {ss}) mean activation: {b_src:.4f} -> {a_src:.4f}",
+        f"source feature {inp.feature} (SAE {sid}, {_ly(ls, ss)} {ss}) mean activation: {b_src:.4f} -> {a_src:.4f}",
         "(before = no stack; after = the whole stack, including anything already on it)",
         "", "--- without stack ---", base_gen, "", "--- with stack ---", edit_gen]
     tab = P.table(["feature", "SAE", "before", "after"],

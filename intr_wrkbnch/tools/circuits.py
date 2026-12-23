@@ -23,11 +23,12 @@ def _tok(i: int) -> str:
 
 
 def _labels(ids) -> list[str]:
-    return [f"{k}:{_tok(i)}" for k, i in enumerate(ids)]
+    names = SESSION.token_labels(list(map(int, ids)))
+    return [f"{k}:{n}" for k, n in enumerate(n.replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r") for n in names)]
 
 
 def _ids(text: str) -> list[int]:
-    return SESSION.tok(text)["input_ids"]
+    return SESSION.ids(text)
 
 
 def _target_id(s: str, what: str, notes: list[str]) -> int:

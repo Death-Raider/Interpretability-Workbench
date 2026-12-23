@@ -1,0 +1,32 @@
+name: Feature request
+description: Suggest a tool, a view, an edit type or an improvement
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check [ROADMAP.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/main/ROADMAP.md) first; it may already be planned.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do
+      description: The question you want to answer about a model, or the step that is awkward today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: A new tool, a new view, a new Stack edit, a Python API call. A sketch of the inputs and the output is enough.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do now
+      description: Existing tools or code you use instead, and where they fall short.
+  - type: input
+    id: papers
+    attributes:
+      label: Reference
+      description: A paper or write-up the method comes from, if there is one.

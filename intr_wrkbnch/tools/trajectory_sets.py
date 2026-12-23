@@ -1,7 +1,7 @@
 """save_trajectories: copy the drawable data of layer_trajectory_3d / logit_lens runs into a `trajectory` artifact, so the
 lines drawn above the model in the 3D scene survive run-log cleanup. The artifact is a folder with one set.json:
   {"items": [{"kind": "traj" | "lens", "source_run": id, "name": str, "data": {...}}]}
-The scene (static/v2/js/scene.js) draws every item of every shown trajectory artifact."""
+The scene (static/ui/js/scene.js) draws every item of every shown trajectory artifact."""
 from __future__ import annotations
 
 import json

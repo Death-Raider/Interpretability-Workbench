@@ -1,78 +1,86 @@
 # Interpretability Workbench
 
-A local, browser-based workbench for looking inside a transformer language model, editing it, and seeing what the edit did. The model is drawn as a 3D stack of layers. You click a part, inspect it, run a tool on it, and the result is drawn back on the model.
+A local, browser-based workbench for looking inside a transformer language model, editing it, and seeing what the edit did. It also works with vision-language models (LLaVA, InternVL, Qwen-VL and Gemma 4). The model is drawn as a 3D stack of layers. You click a part, inspect it, run a tool on it, and the result is drawn back on the model.
 
 It runs on your machine (FastAPI backend + three.js/Plotly front end, no CDN, no account). The default model is `Qwen/Qwen3-0.6B`, which loads on CPU or GPU, so it works straight after install. Other Hugging Face causal LMs can be loaded with `WB_MODEL` (SmolLM3-3B has been used with it).
 
-There are three front ends on the same backend and the same API: **`/ui`** (the newest: the 3D view described below), `/` (the previous one) and `/classic` (a plain form-based one). The 3D screenshots in this README are from `/ui`; the tables and plots in the inspector are the same in all of them.
+There are two front ends on the same backend and the same API: **`/`** (the 3D view described below; `/ui` opens the same page) and **`/classic`** (a plain form-based one). The 3D screenshots in this README are from the 3D view; the tables and plots are the same in both.
 
-![Transcoders, a cross-layer transcoder and a feature graph drawn on the model](docs/img/ui-hero.jpg)
+![Transcoders, a cross-layer transcoder and a feature graph drawn on the model](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.0.0/docs/img/ui-hero.jpg)
 
-*Layers 21–23 of a mixture-of-experts version of Qwen3-0.6B, converted in the workbench: one transcoder per layer, a cross-layer transcoder over all three, and the feature graph from layer 21 to layer 23.*
+*Layers 21–23 of Qwen3-0.6B: one transcoder per layer, a cross-layer transcoder over all three, and the feature graph from layer 21 to layer 23.*
 
 ## Workflow
 
 **1. Look at the model.** There are three levels. *Model* shows every layer as one plate on the residual stream. *Layer* shows each layer's parts as plates (pink = attention, green = MLP, with the norms as small collars) and the stream passing through them. Slide through layers, zoom, or double-click to orbit a point. With **Residuals** on, the residual vector after every layer is drawn as a tile above the stream, and an edited block turns red. This is Qwen3-0.6B with a weight-pruning edit on layer 5.
 
-![Layer view with residuals on](docs/img/ui-layer-residuals.jpg)
+![Layer view with residuals on](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.0.0/docs/img/ui-layer-residuals.jpg)
 
 *Component* opens one attention or MLP block. The layer splits apart in place and its parts take the block's place, so you see how the stream is changed inside it: the projections, the norms, the heads or the experts, and the add node where the result rejoins the stream. Click a part for its weights.
 
-![A dense MLP opened: gate_proj, up_proj, act_fn and down_proj; down_proj is red because it is edited](docs/img/ui-dense-bay.jpg)
+![A dense MLP opened: gate_proj, up_proj, act_fn and down_proj; down_proj is red because it is edited](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.0.0/docs/img/ui-dense-bay.jpg)
 
-![Attention opened: q, k and v projections, the norms, a ring of 16 heads and o_proj](docs/img/ui-attention-bay.jpg)
+![Attention opened: q, k and v projections, the norms, a ring of 16 heads and o_proj](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.0.0/docs/img/ui-attention-bay.jpg)
 
 A mixture-of-experts block opens into its router and every expert; the lines are the router's weights for the chosen token, and the card shows the score of each expert for each token of a prompt you choose.
 
-![A mixture-of-experts block opened: router and four experts](docs/img/ui-moe-bay.jpg)
+![A mixture-of-experts block opened: router and four experts](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.0.0/docs/img/ui-moe-bay.jpg)
 
-**2. Pick a tool and run it.** There are 77 tools (logit lens, attention maps, activation patching, head ablation, SAEs, transcoders, crosscoders, steering, LoRA, rotations, mixture-of-experts, and more). Tool runs can also be queued: queued transcoders with the same settings collect their activations in one pass, and queued MoE trainings train jointly. Each has a form with a short "how do I read the result" note. Long ones run as background jobs with progress and cancel.
+**2. Pick a tool and run it.** There are 84 tools (logit lens, attention maps, activation patching, head ablation, SAEs, transcoders, crosscoders, steering, LoRA, rotations, mixture-of-experts, and more). Tool runs can also be queued: queued transcoders with the same settings collect their activations in one pass, and queued MoE trainings train jointly. Each has a form with a short "how do I read the result" note. Long ones run as background jobs with progress and cancel.
 
-**3. Read the result on the model.** Results render as tables and plots in the inspector and, where it makes sense, directly above the model. This is the logit lens: a playhead sweeps the layers, and its card shows what the model would predict at that layer for "The capital of France is". Here the answer is " Paris" at 95% by layer 24; the full table and the probability-and-rank curves are in the inspector. (The lens was run with the Stack off, so the red layer-5 edit does not affect it.) While a tool is running, the layer being computed lights up and a pulse travels along the stream.
+**3. Read the result on the model.** Results render as tables and plots in the inspector and, where it makes sense, directly above the model. This is the logit lens: a playhead sweeps the layers, and its card shows what the model would predict at that layer for "The capital of France is". Here the answer is " Paris" at 97% by layer 25; the full table and the probability-and-rank curves are in the inspector. While a tool is running, the layer being computed lights up and a pulse travels along the stream.
 
-![Logit lens playhead at layer 24](docs/img/ui-logit-lens.jpg)
+![Logit lens playhead at layer 25](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.0.0/docs/img/ui-logit-lens.jpg)
 
 **4. Open any weight matrix.** Click a layer's component and open a tensor. Zoom and pan the full matrix, split it by attention head, click a single weight to change it, or drag the threshold slider to see only large weights. "Confirm weight limit" turns the slider into an edit (zero everything below the threshold, or invert to keep only the small weights), for the whole tensor or for one head.
 
-The card of an MLP or attention part also has a **Weights / Output** switch. Output shows what that part produced for a prompt, one cell per MLP neuron or attention-head dimension, for one token or the largest over all tokens. Click or drag to pick cells, or let the slider pick everything above a size, then "Add to Stack" scales the picks (×0 switches them off, as in neuron ablation), or everything except them. The picture is read again with the Stack applied, and units the Stack already changes get a blue frame.
+The card of an MLP or attention part also has a **Weights / Output** switch. Output shows what that part produced for a prompt, one cell per MLP neuron or attention-head dimension, for one token or the largest over all tokens. Click to pick one cell, drag a box to pick many, right-drag to unpick, click a head's name for the whole head, or let the slider pick everything above a size, then "Add to Stack" scales the picks (×0 switches them off, as in neuron ablation), or everything except them. The picture is read again with the Stack applied, and units the Stack already changes get a blue frame.
 
-![Weight view: only weights with |w| above the threshold are drawn](docs/img/ui-weight-view.jpg)
+![Weight view: the attention output matrix of layer 5 split by head, only weights with |w| above 0.148 are drawn](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.0.0/docs/img/ui-weight-view.jpg)
 
 **5. Edit the model without touching its weights, then compare.** Edits (weight edits, weight pruning, neuron zeroing, per-head scaling, steering vectors, skipping a whole block or its attention / MLP, MoE router and expert training results) go on a **Stack** in the left panel. In the 3D view the parts an edit touches are highlighted; queued work is outlined. They are applied as forward hooks, so stored weights stay unchanged and every edit can be toggled, paused or removed. Run `generate` with `compare_base` to see the output with and without the stack. "See through" shows neuron activity or weights inside each block, and "Residuals" shows the residual stream after every layer as a matrix, updating token by token while it generates.
 
-![Stack, generate and residuals](docs/img/ui-stack-generate.jpg)
+![Stack, generate and residuals](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.0.0/docs/img/ui-stack-generate.jpg)
 
 The example above prunes `mlp.down_proj` of layer 5 (77% of its weights have |w| < 0.03) and generates with and without that edit. With this threshold the output for this prompt is unchanged.
 
 "See through" cycles the plates between blocks, neurons and weights. Neurons shows the prompt's activations on each box (attention heads, MLP neurons), and weights shows the box's own weights, drawn on the plate.
 
-![See through: weights](docs/img/ui-see-weights.jpg)
+![See through: weights](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.0.0/docs/img/ui-see-weights.jpg)
 
-![See through: neurons](docs/img/ui-see-neurons.jpg)
+![See through: neurons](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.0.0/docs/img/ui-see-neurons.jpg)
 
 **6. Check a judge before you trust it.** A direction (or a second model, or a column of answers) can be used to sort replies into two kinds. `judge_calibration` compares it with your own labels and shows agreement, a calibration and a reliability plot, and the results for each kind of example. With two or three directions from one layer they are fitted together and drawn in 2D or 3D, colour for your label and marker shape for the case, with the cut-off as a line or plane. `judge_pick_vector` compares directions from different layers on a validation file.
 
-![Judge calibration](docs/img/ui-judge-calibration.jpg)
+![Judge calibration](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.0.0/docs/img/ui-judge-calibration.jpg)
 
 Here two layer 14 directions are fitted together on made-up arithmetic replies. Diamonds are trick cases: prose that reasons properly, and numbered lines that lead nowhere. They sit much closer to the cut-off than the plain cases. These replies come from a few templates, so this shows how to use the tool, not how a judge does on real model output.
+
+**7. Look at pictures too.** With a vision-language model loaded, the vision encoder (blue) and the projector are drawn in front of the text layers. Set a picture and put `<image>` in a prompt. Vision blocks open, show weights and neurons, and take Stack edits like the text layers.
+
+![LLaVA-interleave 0.5B: the picture, 26 vision blocks, the projector and 24 text layers](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.0.0/docs/img/ui-vision.jpg)
+
+With **Residuals** on, a strip shows the size of the residual stream at every patch after every vision block. Click a patch to follow it through the encoder.
+
+![Vision residuals: one map per vision block, and the projector output of the chosen patch](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.0.0/docs/img/ui-vision-residuals.jpg)
 
 ## More views
 
 **Layer trajectories.** How the last token's residual moves through the layers, for several prompts at once. Height and depth are the first two components of a joint PCA. The two "capital of" prompts stay together, and so do "I hate this so much" and "I love this so much".
 
-![Layer trajectories](docs/img/ui-trajectories.jpg)
+![Layer trajectories](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.0.0/docs/img/ui-trajectories.jpg)
 
 **Activation patching.** Run a clean and a corrupted prompt ("The Eiffel Tower is in the city of" / "The Colosseum is in the city of"), copy one clean activation into the corrupted run, and see how much of the answer comes back. Here patching the landmark's name recovers much of it up to about layer 19, and from about layer 20 the last token does.
 
-![Activation patching](docs/img/ui-patching.jpg)
+![Activation patching](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.0.0/docs/img/ui-patching.jpg)
 
-**Feature graph.** Features of cross-layer transcoder 67 at the layer 21 MLP input on the left, and at the layer 23 MLP input on the right, each labelled with its top tokens (this one is on the upcycled mixture-of-experts model). A line shows how much the target's activation changes when the source is set to zero, and its thickness is the size of that change.
+**Feature graph.** Features of cross-layer transcoder 67 at the layer 21 MLP input on the left, and at the layer 23 MLP input on the right, each labelled with its top tokens. A line shows how much the target's activation changes when the source is set to zero, and its thickness is the size of that change.
 
-![Feature graph](docs/img/ui-feature-graph.jpg)
+![Feature graph](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.0.0/docs/img/ui-feature-graph.jpg)
 
 **Rotation between two models.** `fit_rotation` fits a rotation that maps one model's residual states onto another's, here Qwen3-0.6B to its pretrained base. Left: the full 1024 × 1024 matrix for layer 12. Right: its most rotated plane (106°) as a sphere, with held-out tokens moving from their state in one model to the mapped state. These two models are very close: leaving the states unchanged already matches 98.1% of held-out tokens, against 100% with the rotation, and this plane holds only about 2% of the state norm.
 
-![Rotation](docs/img/ui-rotation.png)
+![Rotation](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.0.0/docs/img/ui-rotation.jpg)
 
 ## More tools
 
@@ -98,7 +106,7 @@ python app.py
 
 Or install it as a package: `pip install interpretability-workbench` (or `pip install -e .` in the clone), then start the server with `interpretability-workbench` or from Python (see [Python API](#python-api)).
 
-Open <http://localhost:8770/ui> (the previous interface is at `/` and `/v2`, the form-based one at `/classic`). The first start downloads the default model from the Hugging Face Hub, so it needs internet once.
+Open <http://localhost:8770> (the form-based interface is at `/classic`). The first start downloads the default model from the Hugging Face Hub, so it needs internet once.
 
 ## Quick start
 
@@ -110,7 +118,7 @@ After the install above, a fresh workbench has the model and one tiny dataset (`
 | `probe_words` | next-word probes: knowledge, refusal, neutral, reasoning | snapshots, token probabilities, comparing models |
 | `contrast_sentiment` | positive vs negative sentence pairs | steering vectors |
 
-To try judge calibration, run **Data → Add judge demo data** (`judge_demo_data`, no internet needed) and follow lesson 17. Copies of the files it makes are in [`examples/judge_demo/`](examples/judge_demo/).
+To try judge calibration, run **Data → Add judge demo data** (`judge_demo_data`, no internet needed) and follow lesson 17. Copies of the files it makes are in [`examples/judge_demo/`](https://github.com/Death-Raider/Interpretability-Workbench/tree/v1.0.0/examples/judge_demo/).
 
 You can also import your own text (txt, csv, jsonl, json, parquet) with the other Data tools.
 
@@ -143,13 +151,15 @@ r.df(), r.figures(), r.data            # its table as a DataFrame, its plots as 
 - If a server is running (`python app.py` or `interpretability-workbench`), every call goes to it, and its page shows each push and run within a few seconds.
 - If no server is running, the model loads in your process. `iwb.start_server()` then serves the web app from that same process, so the page and your code share one model, one Stack and one job list: edits made on either side show on the other.
 
-Runs and artifacts go to the same data folder either way. `WB_MODE=local` or `remote`, `iwb.connect(url)` and `iwb.use_local()` choose the mode yourself. A server started from Python stops when Python exits; end a script with `iwb.serve(block=True)` to keep it open. A longer example is in [`examples/pipeline.py`](examples/pipeline.py).
+Runs and artifacts go to the same data folder either way. `WB_MODE=local` or `remote`, `iwb.connect(url)` and `iwb.use_local()` choose the mode yourself. A server started from Python stops when Python exits; end a script with `iwb.serve(block=True)` to keep it open. A longer example is in [`examples/pipeline.py`](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.0.0/examples/pipeline.py).
 
 ## Supported models
 
 The workbench loads any Hugging Face **text causal language model** that has a tokenizer and whose decoder layers sit at one of these paths: `model.layers` (Llama, Qwen, Mistral, Gemma, SmolLM), `transformer.h` (GPT-2), `gpt_neox.layers` (Pythia) or `model.decoder.layers` (OPT). Load one with `WB_MODEL`, the `load_model` tool, or a local folder or zip.
 
-Not supported: diffusion models, image/audio/vision models, plain MLPs or other networks with no tokenizer, encoder-only models, and models that need `trust_remote_code`. If you try one, the error says which requirement failed, and your current model stays loaded.
+Vision-language models of the LLaVA, InternVL, Qwen-VL and Gemma 4 families load too (see [docs/VISION.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.0.0/docs/VISION.md)).
+
+Not supported: diffusion models, audio and image-only models, plain MLPs or other networks with no tokenizer, encoder-only models, and models that need `trust_remote_code`. If you try one, the error says which requirement failed, and your current model stays loaded.
 
 To experiment with a tiny network, make a small Llama or GPT-2 style config (a few layers, small `hidden_size`) with a small tokenizer and save both with `save_pretrained`. It loads like any other model.
 
@@ -174,7 +184,7 @@ A model you convert has either identical experts (`upcycle`) or a router that se
 | `WB_DEVICE` | `cuda` if available, else `cpu` | Device for the model |
 | `WB_PORT` | `8770` | Server port |
 | `WB_AUTOLOAD` | `1` | Set to `0` to start without loading a model |
-| `WB_HOST` | `0.0.0.0` (`127.0.0.1` for `iwb.start_server()`) | Address the server listens on |
+| `WB_HOST` | `0.0.0.0` | Address the server listens on |
 | `WB_DATA` | `data/` in a clone, else `~/.interpretability_workbench` | Where runs, artifacts and datasets are stored |
 | `WB_URL` | `http://127.0.0.1:8770` | Server the Python API looks for |
 | `WB_MODE` | `auto` | Python API: `local` (model in your process) or `remote` (use the server at `WB_URL`) |
@@ -189,24 +199,40 @@ Everything the app creates (run history database, saved artifacts such as SAEs/L
 - `interpretability_workbench/` – the package you import (`import interpretability_workbench as iwb`); `intr_wrkbnch/` – its internals, with the Python API in `intr_wrkbnch/api.py`
 - `intr_wrkbnch/core/` – model session, hooks (the Stack), generation, datasets, database
 - `intr_wrkbnch/tools/` – the tools, one module per family
-- `intr_wrkbnch/static/ui/` – the newest front end (3D scene, inspector, weight viewer); `intr_wrkbnch/static/v2/` – the previous one; both use the same API
+- `intr_wrkbnch/static/ui/` – the 3D front end (scene, inspector, weight viewer); `intr_wrkbnch/static/index.html` – the form-based one; both use the same API
 - `tests/` – static checks and regression tests
 - `examples/` – small made-up files for the judge lesson, and `pipeline.py` (the Python API)
 - `docs/` – screenshots and the verification report
 
 ## Verification
 
-The numbers from the core tools are compared with [TransformerLens](https://github.com/TransformerLensOrg/TransformerLens), which implements the model separately, on Qwen3-0.6B. Results and how to rerun them: [docs/VERIFICATION.md](docs/VERIFICATION.md). Tools not listed there have not been checked against an independent implementation.
+The numbers from the core tools are compared with [TransformerLens](https://github.com/TransformerLensOrg/TransformerLens), which implements the model separately, on Qwen3-0.6B. Results and how to rerun them: [docs/VERIFICATION.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.0.0/docs/VERIFICATION.md). Tools not listed there have not been checked against an independent implementation.
 
 ## Limitations
 
-- **Local, single user.** There is no login, and the server can run jobs and delete saved models. It listens on `127.0.0.1` only; do not expose it to a network.
-- **The Stack is held in memory.** Restarting the server clears it. Save a stack first if you want it back; saved artifacts stay in `data/`.
+- **Local, single user.** There is no login, and the server can run jobs and delete saved models. It listens on `0.0.0.0`, so other devices on your network (a phone, say) can open it: use it on networks you trust.
+- **The Stack across restarts.** The Stack, the image and applied LoRAs come back when the server restarts, per model (`WB_RESTORE=0` turns this off). Loading a model yourself starts clean; save a stack if you want to keep it.
 - **Dictionary training needs data.** SAEs, transcoders and crosscoders need tens of thousands of tokens or more. Small runs go ahead with a warning, and their features should not be trusted. The default `corpus_mix` is not present on a fresh install: add it with `dataset_builtin` (it downloads from the Hugging Face Hub), or import your own text. `country_capitals` is a small probe set, too small to train a dictionary on.
 - **Small hardware.** It is developed on a 4 GB GPU with models of about 1B parameters. Larger models work only if they fit.
 - **MoE expert weights cannot be edited by hand** in the weight viewer; change them by training. MoE training needs experts stored as one stacked tensor, as in current `transformers` MoE models.
 - **Research tool.** Interfaces and saved formats may change.
 
+## Future directions
+
+The workbench handles text models and four families of vision-language models (LLaVA, InternVL, Qwen-VL, Gemma 4): load the model, set a picture with `set_image`, then put `<image>` in a prompt. [docs/VISION.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.0.0/docs/VISION.md) says what works on them, and the step-by-step plan is in [ROADMAP.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.0.0/ROADMAP.md). In short:
+
+1. **Vision-language models: working, being polished.** The vision encoder has its own column in the 3D scene, hookable blocks and its own SAEs and transcoders. Checked on small checkpoints only (0.5B to 2B); larger ones still need a run on a bigger GPU.
+2. **Audio encoders.** They would follow the same pattern as the vision encoder.
+3. **Text diffusion models** (for example `diffusion_gemma` in `transformers`). They still have tokens and logits, so most tools carry over. Each view gains one new axis: the denoising step.
+4. **Image diffusion models** (DiTs, UNets).
+   - Hooks on patch-token blocks, with a timestep axis everywhere: early steps tend to settle layout, later ones texture.
+   - New metrics, because there are no next-token logits: concept classifiers, CLIP scores, or the change in the predicted clean image.
+   - The text prompt enters through cross-attention or joint attention, which is the natural first place to look.
+
+The main design change across all of these is that a position in the residual stream is no longer always a text token. Token type (text, image patch, noisy patch) becomes something every tool and view knows about.
+
+Larger mixture-of-experts models such as Qwen3-30B-A3B already use a supported model class. What limits them is memory (about 61 GB in bf16) and the single-GPU loading.
+
 ## License
 
-See [LICENSE](LICENSE).
+See [LICENSE](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.0.0/LICENSE).

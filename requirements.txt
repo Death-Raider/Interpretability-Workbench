@@ -1,6 +1,8 @@
 # Tested on Python 3.11 with torch 2.11 (CUDA 12.8) and transformers 5.26.
 # For a CUDA build of torch, install it first from https://pytorch.org, then run this file.
 torch>=2.6
+torchvision>=0.21  # match your torch build (same index URL as torch)
+pillow>=10
 transformers>=5.0,<6
 safetensors>=0.5
 huggingface_hub>=1.0

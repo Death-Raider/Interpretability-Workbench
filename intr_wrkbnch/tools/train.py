@@ -52,7 +52,7 @@ def adapters_off():
 
 def _load_stack_ivs(aid: int) -> list[Intervention]:
     from ..core.sae import load_artifact
-    items = torch.load(db.get_artifact(aid)["path"], weights_only=False)
+    items = torch.load(db.get_artifact(aid, "stack")["path"], weights_only=False)
     ivs, bufs = [], {}
     for it in items:
         p = dict(it["params"])
@@ -94,8 +94,8 @@ JUDGE = ("Here is a request and an AI assistant's reply.\nRequest: {q}\nReply: {
 
 
 @torch.no_grad()
-def _judge(pairs) -> list[float]:
-    """P(yes) that the reply refused, judged by the BASE model (no stack, adapters off)."""
+def _judge(pairs, step=None) -> list[float]:
+    """P(yes) that the reply refused, judged by the BASE model (no stack, adapters off). step() is called before each pair."""
     from ..core.gen import format_prompt
     tok = SESSION.tok
     yes = [tok(w, add_special_tokens=False)["input_ids"][0] for w in ("yes", "Yes")]
@@ -103,6 +103,8 @@ def _judge(pairs) -> list[float]:
     out = []
     with adapters_off():
         for q, a in pairs:
+            if step:
+                step()
             enc = SESSION.encode(format_prompt(JUDGE.format(q=q, a=a), chat=True))
             with STACK.run(use_stack=False):
                 p = torch.softmax(SESSION.model(**enc).logits[0, -1].float(), -1)
@@ -626,7 +628,7 @@ def lora_compare(inp: CompareIn, ctx):
     gp = prompts[:3]
     gens = [[p, generate(p, 30, use_stack=False), generate(p, 30, use_stack=False, extra=ivs)] for p in gp]
     for aid in ctx.progress(ids, desc="LoRAs"):
-        a = db.get_artifact(aid)
+        a = db.get_artifact(aid, "lora")
         lora = LR.apply(aid)
         try:
             ev = _eval_kls(lora, ivs, held, inp.max_length)

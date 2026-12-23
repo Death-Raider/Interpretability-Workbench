@@ -2,52 +2,88 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Interp Workbench</title>
 <script src="/static/plotly.min.js"></script>
 <style>
-  body { font-family: system-ui, sans-serif; margin: 0; display: grid; grid-template-columns: 230px 1fr 340px; height: 100vh; font-size: 14px; }
-  #nav, #side { overflow-y: auto; padding: 10px; background: #f6f6f6; }
-  #main { overflow-y: auto; padding: 14px 20px; }
+  body { font-family: system-ui, sans-serif; margin: 0; display: grid; grid-template-columns: 240px minmax(0, 1fr) 320px; height: 100vh; font-size: 14px; }
+  @media (max-width: 1000px) { body { grid-template-columns: 190px minmax(0, 1fr) 240px; font-size: 13px; } }
+  #nav, #side { overflow-y: auto; padding: 10px; background: #f6f6f6; min-width: 0; overflow-wrap: anywhere; }
+  #main { overflow: auto; padding: 14px 20px; }
   h3 { margin: 12px 0 4px; font-size: 12px; text-transform: uppercase; color: #666; }
-  .tool { display: block; padding: 3px 6px; cursor: pointer; border-radius: 4px; }
+  :focus-visible { outline: 2px solid #2456c8; outline-offset: 1px; }
+  .tool { display: block; width: 100%; text-align: left; margin: 0; padding: 3px 6px; border: 0; background: none; font: inherit; cursor: pointer; border-radius: 4px; }
   .tool:hover, .tool.on { background: #dde7ff; }
-  label { display: block; margin-top: 8px; font-weight: 600; }
+  #link3d { display: block; margin-bottom: 8px; padding: 6px 8px; border: 1px solid #2456c8; border-radius: 6px; color: #2456c8; font-weight: 600; text-decoration: none; text-align: center; }
+  input[type=file] { max-width: 100%; } .unused + button, button.unused { display: block; }
+  .row { margin-top: 8px; } .row label { display: block; font-weight: 600; }
+  [hidden] { display: none !important; } .row.tf-off { opacity: .55; } .row.tf-novis { display: none; }
   .help { font-weight: normal; color: #777; font-size: 12px; }
-  input[type=text], input[type=number], select, textarea { width: 100%; box-sizing: border-box; padding: 4px; font: inherit; }
+  .hint { color: #555; font-size: 12px; margin-top: 2px; white-space: pre-wrap; }
+  input[type=text], input[type=number], input[type=search], select, textarea { width: 100%; box-sizing: border-box; padding: 4px; font: inherit; }
   textarea { height: 70px; font-family: monospace; }
-  button { margin-top: 10px; padding: 5px 12px; cursor: pointer; }
+  .inline { display: flex; gap: 6px; align-items: center; } .inline > :first-child { flex: 1; min-width: 0; }
+  .inline select.pick { width: 110px; flex: none; }
+  button { margin-top: 6px; padding: 5px 12px; cursor: pointer; }
+  .inline button, .inline select { margin-top: 0; }
+  .link { border: 0; background: none; padding: 0; margin: 0; color: #2456c8; text-decoration: underline; cursor: pointer; font: inherit; }
+  .unused { border: 0; background: none; padding: 4px 0; color: #777; font-size: 12px; }
   pre { background: #f3f3f3; padding: 8px; white-space: pre-wrap; max-height: 400px; overflow: auto; }
+  .scroll { overflow-x: auto; }
   table { border-collapse: collapse; margin: 8px 0; }
   td, th { border: 1px solid #ddd; padding: 3px 6px; vertical-align: top; max-width: 600px; }
-  .err { color: #b00; }
+  td button { margin: 0; padding: 0 6px; font-size: 12px; }
+  .err { color: #b00; white-space: pre-wrap; }
   .card { background: #fff; border: 1px solid #ddd; border-radius: 6px; padding: 6px; margin: 6px 0; font-size: 12px; }
   .off { opacity: .45; }
   .bar { height: 6px; background: #ddd; border-radius: 3px; } .bar > div { height: 6px; background: #4a7; border-radius: 3px; }
   .small { font-size: 12px; color: #555; }
-  .run { cursor: pointer; } .run:hover { background: #eef; }
-  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; } .grid2 > div { min-width: 0; overflow-x: auto; }
   .md { line-height: 1.45; max-width: 900px; } .md code { background: #eee; padding: 0 3px; border-radius: 3px; }
   .md pre code { background: none; padding: 0; } details.helpbox { background: #f8faff; border: 1px solid #d6e0f5; border-radius: 6px; padding: 6px 12px; margin: 8px 0; }
   details.helpbox summary { cursor: pointer; font-weight: 600; color: #345; }
-  #guidelink, #learnlink { display: block; margin: 8px 0; font-weight: 600; cursor: pointer; color: #2456c8; }
-  .lesson { border: 1px solid #d6e0f5; border-radius: 8px; padding: 10px 14px; margin: 10px 0; background: #fbfcff; cursor: pointer; }
+  #guidelink, #learnlink { display: block; margin: 8px 0; font-weight: 600; text-decoration: none; }
+  .lesson { border: 1px solid #d6e0f5; border-radius: 8px; padding: 10px 14px; margin: 10px 0; background: #fbfcff; cursor: pointer; display: block; width: 100%; text-align: left; font: inherit; }
   .lesson:hover { background: #f0f5ff; }
   .step { border-left: 4px solid #2456c8; background: #f8faff; padding: 8px 14px; margin: 12px 0; border-radius: 4px; }
   .step pre { font-size: 12px; }
   .prefill { background: #fff7d6; border: 1px solid #e8d48a; border-radius: 6px; padding: 6px 12px; margin: 8px 0; font-size: 13px; }
+  #notice { position: fixed; right: 12px; bottom: 12px; max-width: 360px; z-index: 30; }
+  #notice > div { background: #eef8ee; border: 1px solid #9c9; border-radius: 6px; padding: 8px 12px; margin-top: 6px; }
+  #notice > div.err { background: #fdeeee; border-color: #d99; }
+  #pic img { display: block; max-width: 160px; max-height: 160px; border: 1px solid #ddd; margin: 4px 0; }
+  .pop { position: fixed; z-index: 20; background: #fff; border: 1px solid #888; border-radius: 6px; padding: 8px; box-shadow: 0 4px 18px #0004; max-width: 340px; font-size: 12px; }
+  .pop .pimg { position: relative; display: inline-block; } .pop img { display: block; max-width: 320px; max-height: 320px; }
+  .pop .box { position: absolute; border: 2px solid #e00; box-shadow: 0 0 0 1px #fff; box-sizing: border-box; }
+  dialog { border: 1px solid #888; border-radius: 8px; max-width: 360px; }
 </style>
 </head>
 <body>
-<div id="nav"><div id="model" class="small"></div><a id="guidelink" onclick="showGuide()">📖 Guide: how it fits together</a><a id="learnlink" onclick="showLearning()">🎓 Learning: repeat our experiments</a><div id="tools"></div></div>
+<div id="nav">
+  <a id="link3d" href="/">3D interface →</a>
+  <div id="model" class="small"></div>
+  <a id="guidelink" href="#" onclick="showGuide();return false">📖 Guide: how it fits together</a>
+  <a id="learnlink" href="#" onclick="showLearning();return false">🎓 Learning: repeat our experiments</a>
+  <input type="search" id="filter" placeholder="filter tools…" aria-label="Filter tools">
+  <div id="tools"></div>
+</div>
 <div id="main"><p>Pick a tool on the left.</p></div>
 <div id="side">
-  <h3>Intervention stack</h3><div id="stack"></div><button onclick="api('/api/stack',{method:'DELETE'}).then(refresh)">clear stack</button>
-  <h3>Upload a file</h3><input type="file" id="up"><button onclick="upload()">upload</button><div id="upmsg" class="small"></div>
-  <h3>Jobs <a href="#" style="font-size:12px;font-weight:normal" onclick="api('/api/jobs',{method:'DELETE'});return false">clear finished</a></h3><div id="jobs"></div>
-  <h3>History <span class="help">(tick two to diff)</span></h3><button onclick="diff()">diff ticked</button><div id="runs"></div>
+  <div id="pic" hidden>
+    <h3>Picture</h3><img id="picimg" alt="the current picture" hidden><div id="picname" class="small"></div>
+    <label class="small" for="picpick">pick an uploaded picture</label><select id="picpick"></select>
+    <button type="button" id="picupbtn">upload picture…</button> <button type="button" id="picclear">clear picture</button>
+    <input type="file" id="picfile" accept="image/*" hidden><div id="picmsg" class="small"></div>
+  </div>
+  <h3>Intervention stack</h3><div id="stack"></div><button type="button" id="stackclear">clear stack</button>
+  <div id="loras"></div>
+  <h3><label for="up">Upload a file</label></h3><input type="file" id="up"><button type="button" onclick="upload()">upload</button><div id="upmsg" class="small" role="status"></div>
+  <h3>Jobs <button type="button" class="link" id="jobsclear">clear finished</button></h3><div id="jobs"></div>
+  <h3>History <span class="help">(tick two to diff)</span></h3><button type="button" onclick="diff()">diff ticked</button><div id="diffmsg" class="small" role="status"></div><div id="runs"></div>
 </div>
+<div id="notice" role="status"></div>
 <script>
-let TOOLS = {}, current = null, HELP = null;
+let TOOLS = {}, current = null, HELP = null, STATUS = null, STRUCT = null;
 
 // tiny markdown -> html (headings, bold, italics, code, fenced code, lists, tables, paragraphs)
 function md(src) {
@@ -61,7 +97,7 @@ function md(src) {
     const h = l.match(/^(#{1,4})\s+(.*)/); if (h) { const n = Math.min(4, h[1].length + 1); out += `<h${n}>${inline(h[2])}</h${n}>`; i++; continue; }
     if (/^\s*\|/.test(l)) { let rows = []; while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(lines[i++]);
       rows = rows.filter(r => !/^\s*\|[\s:|-]+\|\s*$/.test(r)).map(r => r.trim().replace(/^\||\|$/g, '').split('|'));
-      out += '<table>' + rows.map((r, k) => '<tr>' + r.map(c => k ? `<td>${inline(c.trim())}</td>` : `<th>${inline(c.trim())}</th>`).join('') + '</tr>').join('') + '</table>'; continue; }
+      out += '<div class="scroll"><table>' + rows.map((r, k) => '<tr>' + r.map(c => k ? `<td>${inline(c.trim())}</td>` : `<th>${inline(c.trim())}</th>`).join('') + '</tr>').join('') + '</table></div>'; continue; }
     if (/^\s*([-*]|\d+\.)\s+/.test(l)) { const ol = /^\s*\d+\./.test(l); let items = [];
       while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i])) items.push(lines[i++].replace(/^\s*([-*]|\d+\.)\s+/, ''));
       out += (ol ? '<ol>' : '<ul>') + items.map(x => `<li>${inline(x)}</li>`).join('') + (ol ? '</ol>' : '</ul>'); continue; }
@@ -73,202 +109,671 @@ function md(src) {
   return `<div class="md">${out}</div>`;
 }
 
+const $ = id => document.getElementById(id);
+// escapes quotes too: the result is used inside value="..." and data-*="..." attributes
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const json = v => esc(JSON.stringify(v, null, 1));
+
+async function api(url, opts = {}) {
+  const r = await fetch(url, opts);
+  let j = null;
+  try { j = await r.json(); } catch (e) { /* not JSON */ }
+  if (!r.ok) { let m = j && (j.error || j.detail); if (m && typeof m !== 'string') m = JSON.stringify(m); throw new Error(m || `${r.status} ${r.statusText}`); }
+  return j;
+}
+const post = (url, body) => api(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: body === undefined ? undefined : JSON.stringify(body)});
+const uploadFile = file => { const fd = new FormData(); fd.append('file', file); return api('/api/upload', {method: 'POST', body: fd}); };
+const sleep = ms => new Promise(ok => setTimeout(ok, ms));
+
+function notify(msg, bad = false) {
+  const d = document.createElement('div'); if (bad) d.className = 'err';
+  d.textContent = msg + ' ';
+  const x = document.createElement('button'); x.type = 'button'; x.className = 'link'; x.textContent = 'dismiss'; x.onclick = () => d.remove();
+  d.append(x); $('notice').append(d);
+  if (!bad) setTimeout(() => d.remove(), 12000);
+}
+// in-page yes / no question
+function ask(text, okLabel) {
+  return new Promise(done => {
+    const d = document.createElement('dialog');
+    d.innerHTML = `<p>${esc(text)}</p><button type="button" data-a="1">${esc(okLabel)}</button> <button type="button" data-a="">keep it</button>`;
+    d.querySelectorAll('button').forEach(b => { b.onclick = () => { d.close(); d.remove(); done(!!b.dataset.a); }; });
+    d.addEventListener('cancel', () => { d.remove(); done(false); });
+    document.body.append(d); d.showModal();
+  });
+}
+// a quick mutating call: show what went wrong, then redraw the side column
+async function act(fn) { try { await fn(); } catch (e) { notify(e.message, true); } refresh(); }
+// run a short tool silently (picture, LoRA detach); long ones are waited for
+async function runQuiet(name, inputs) {
+  let r = await post('/api/run/' + name, inputs);
+  if (r.job) {
+    let j; do { await sleep(800); j = await api('/api/jobs/' + r.job); } while (j.status === 'running');
+    r = (await api('/api/runs/' + j.run_id)).result || {};
+  }
+  if (r.error) throw new Error(r.error);
+  return r;
+}
+
+const isVlm = () => !!STATUS?.model?.vlm;
+const visSite = v => typeof v === 'string' && (v.startsWith('vis_') || v === 'proj_out');
+
+// ---------------- guide / lessons ----------------
 async function getHelp() { if (!HELP) HELP = await api('/api/help').catch(() => ({tools: {}, guide: ''})); return HELP; }
+function leaveTool() { current = null; document.querySelectorAll('.tool').forEach(e => e.classList.remove('on')); }
 
 async function showGuide() {
-  current = null; document.querySelectorAll('.tool').forEach(e => e.classList.remove('on'));
-  HELP = null; const h = await getHelp();
+  leaveTool(); HELP = null; const h = await getHelp();
   $('main').innerHTML = md(h.guide || 'No guide yet.');
 }
 async function showLearning() {
-  current = null; document.querySelectorAll('.tool').forEach(e => e.classList.remove('on'));
-  HELP = null; const h = await getHelp(); const L = h.lessons || [];
+  leaveTool(); HELP = null; const h = await getHelp(); const L = h.lessons || [];
   $('main').innerHTML = `<h2>🎓 Learning: repeat our experiments</h2>
     <p>Each lesson shows the flow, then every step with the tool and the exact inputs we used.
     <b>Open with these inputs</b> fills the tool's form for you; check it and press Run.
     Ids such as <code>stack:30</code> or crosscoder <code>111</code> are from our runs: if you redo an earlier step,
     use the id that YOUR run printed.</p>` +
-    L.map(l => `<div class="lesson" onclick="showLesson('${l.id}')"><b>${esc(l.title)}</b>
-      <span class="small"> · ${esc(l.time || '')} · ${l.steps.length} steps</span></div>`).join('');
+    L.map(l => `<button type="button" class="lesson" data-lesson="${esc(l.id)}"><b>${esc(l.title)}</b>
+      <span class="small"> · ${esc(l.time || '')} · ${l.steps.length} steps</span></button>`).join('');
+  $('main').querySelectorAll('[data-lesson]').forEach(b => { b.onclick = () => showLesson(b.dataset.lesson); });
 }
 
 async function showLesson(id) {
   const h = await getHelp(); const l = (h.lessons || []).find(x => x.id === id); if (!l) return;
-  current = null; document.querySelectorAll('.tool').forEach(e => e.classList.remove('on'));
+  leaveTool();
   $('main').innerHTML = `<p><a href="#" onclick="showLearning();return false">← all lessons</a></p>
     <h2>${esc(l.title)}</h2><p class="small">${esc(l.time || '')}</p>${md(l.intro)}
     ${l.steps.map((s, i) => `<div class="step"><h4>Step ${i + 1}: ${esc(s.title)} <span class="small">(tool <code>${esc(s.tool)}</code>)</span></h4>
       <p>${esc(s.why || '')}</p>
-      <details><summary>inputs</summary><pre>${esc(JSON.stringify(s.inputs, null, 1))}</pre></details>
+      <details><summary>inputs</summary><pre>${json(s.inputs)}</pre></details>
       <p><b>Look for:</b> ${esc(s.look_for || '')}</p>
-      <button onclick="openStep('${l.id}', ${i})">Open with these inputs</button></div>`).join('')}
+      <button type="button" data-step="${i}">Open with these inputs</button>
+      ${s.cached_run ? `<button type="button" data-run="${esc(s.cached_run)}">open our result (run #${esc(s.cached_run)})</button>` : ''}</div>`).join('')}
     <h3>Takeaways</h3>${md(l.takeaways || '')}`;
+  $('main').querySelectorAll('[data-step]').forEach(b => { b.onclick = () => openStep(l, +b.dataset.step); });
+  $('main').querySelectorAll('[data-run]').forEach(b => { b.onclick = () => showRun(+b.dataset.run); });
 }
 
-async function openStep(id, i) {
-  const h = await getHelp(); const l = (h.lessons || []).find(x => x.id === id); const s = l.steps[i];
-  if (!TOOLS[s.tool]) { alertBox(`Tool ${s.tool} is not loaded.`); return; }
-  await show(s.tool, s.inputs, `Filled from lesson “${l.title}”, step ${i + 1}. Check the values, then press Run. ` +
-    `<a href="#" onclick="showLesson('${l.id}');return false">back to the lesson</a>`);
+async function openStep(l, i) {
+  const s = l.steps[i];
+  if (!TOOLS[s.tool]) { notify(`Tool ${s.tool} is not loaded.`, true); return; }
+  show(s.tool, s.inputs, `Filled from lesson “${esc(l.title)}”, step ${i + 1}. Check the values, then press Run. <a href="#" id="backlesson">back to the lesson</a>`);
+  const back = $('backlesson'); if (back) back.onclick = () => { showLesson(l.id); return false; };
 }
 
-function alertBox(msg) { $('main').insertAdjacentHTML('afterbegin', `<p class="err">${esc(msg)}</p>`); }
-const $ = id => document.getElementById(id);
-const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-
-async function api(url, opts = {}) {
-  const r = await fetch(url, opts); const j = await r.json();
-  if (!r.ok && j.error) throw new Error(j.error); return j;
-}
-
-async function init() {
-  const list = await api('/api/tools');
-  const groups = {};
-  list.forEach(t => { TOOLS[t.name] = t; (groups[t.group] ??= []).push(t); });
+// ---------------- tool list ----------------
+function drawTools() {
+  const q = $('filter').value.trim().toLowerCase(), groups = {};
+  for (const t of Object.values(TOOLS)) {
+    if (t.group === 'Vision' && !isVlm()) continue;          // Vision tools only make sense for a vision-language model
+    const extra = t.group === 'Vision' ? ' image picture patch vision encoder projector' : '';
+    if (q && !`${t.name} ${t.title} ${t.group} ${t.desc}${extra}`.toLowerCase().includes(q)) continue;
+    (groups[t.group] ??= []).push(t);
+  }
   $('tools').innerHTML = Object.entries(groups).map(([g, ts]) =>
-    `<h3>${g}</h3>` + ts.map(t => `<span class="tool" id="t_${t.name}" onclick="show('${t.name}')">${esc(t.title)}</span>`).join('')).join('');
-  refresh(); setInterval(refresh, 2500);
+    `<h3>${esc(g)}</h3>` + ts.map(t => `<button type="button" class="tool${t.name === current ? ' on' : ''}" id="t_${esc(t.name)}" data-tool="${esc(t.name)}">${esc(t.title)}</button>`).join('')).join('')
+    || '<p class="small">no tool matches</p>';
 }
 
-async function refresh() {
-  const s = await api('/api/status');
-  const m = s.model;
-  $('model').innerHTML = m.loaded ? `<b>${esc(m.source)}</b><br>${m.n_layers} layers · d=${m.d_model} · ${m.device}` : '<b>no model loaded</b>';
-  if (Object.keys(s.tool_load_errors).length) $('model').innerHTML += `<div class="err">tool load errors: ${esc(JSON.stringify(s.tool_load_errors))}</div>`;
-  $('stack').innerHTML = s.stack.length ? s.stack.map(i =>
-    `<div class="card ${i.enabled ? '' : 'off'}"><b>${esc(i.label)}</b> ${i.kind} L${i.layer} ${i.site} pos=${esc(JSON.stringify(i.positions))}<br>
-     <span class="small">${esc(JSON.stringify(i.params))}</span><br>
-     <a href="#" onclick="api('/api/stack/${i.id}/toggle',{method:'POST'}).then(refresh);return false">${i.enabled ? 'disable' : 'enable'}</a> ·
-     <a href="#" onclick="api('/api/stack/${i.id}',{method:'DELETE'}).then(refresh);return false">remove</a></div>`).join('') : '<div class="small">empty — runs use the plain model</div>';
-  const jobs = await api('/api/jobs');
-  $('jobs').innerHTML = jobs.slice(0, 6).map(j => `<div class="card">${j.tool} · ${j.status} ${j.desc ? '· ' + esc(j.desc) : ''}
-     ${j.eta ? '· ETA ' + Math.round(j.eta) + 's' : ''}<div class="bar"><div style="width:${Math.round(j.progress * 100)}%"></div></div>
-     ${j.status === 'running' ? `<a href="#" onclick="api('/api/jobs/${j.id}/cancel',{method:'POST'});return false">cancel</a>` : `<a href="#" onclick="showRun(${j.run_id});return false">result</a>`}</div>`).join('');
-  const runs = await api('/api/runs?limit=40');
-  const ticked = new Set([...document.querySelectorAll('.dchk:checked')].map(c => c.value));
-  $('runs').innerHTML = runs.map(r => `<div class="card run"><input type="checkbox" class="dchk" value="${r.id}" ${ticked.has(String(r.id)) ? 'checked' : ''}>
-     <span onclick="showRun(${r.id})">#${r.id} <b>${r.tool}</b> ${r.status} <span class="small">${esc((r.summary || '').slice(0, 80))}</span></span></div>`).join('');
-}
-
-function field(name, p, choices) {
+// ---------------- forms (schema hints: choices, multiline, optional, show_if, option_help, upload, multi_upload) ----------------
+function field(name, p) {
+  const id = 'f_' + name, n = esc(name);
   const help = p.description ? `<span class="help"> — ${esc(p.description)}</span>` : '';
   const def = p.default ?? '';
+  let enumVals = p.enum || (p.anyOf && p.anyOf.find(a => a.enum)?.enum);
+  if (p.type === 'boolean') return `<div class="row" data-name="${n}"><label><input type="checkbox" id="${esc(id)}" name="${n}" ${def ? 'checked' : ''}> ${n}${help}</label></div>`;
   let input;
-  const enumVals = p.enum || (p.anyOf && p.anyOf.find(a => a.enum)?.enum);
-  if (p.type === 'boolean') input = `<input type="checkbox" name="${name}" ${def ? 'checked' : ''}>`;
-  else if (enumVals) input = `<select name="${name}">${enumVals.map(v => `<option ${v === def ? 'selected' : ''}>${v}</option>`).join('')}</select>`;
-  else if (p.multiline) input = `<textarea name="${name}">${esc(def)}</textarea>`;
-  else if (p.type === 'integer' || p.type === 'number') input = `<input type="number" step="any" name="${name}" value="${def}" ${p.choices ? `list="dl_${name}"` : ''}>`;
-  else input = `<input type="text" name="${name}" value="${esc(def)}" ${p.choices ? `list="dl_${name}"` : ''}>`;
-  if (p.choices) input += `<datalist id="dl_${name}" data-kind="${p.choices}"></datalist>`;
-  return `<label>${name}${help}</label>${input}`;
+  const a = `id="${esc(id)}" name="${n}"`;
+  if (enumVals) input = `<select ${a}>${enumVals.filter(v => isVlm() || !visSite(v)).map(v => `<option value="${esc(v)}" ${v === def ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
+  else if (p.multiline) input = `<textarea ${a}>${esc(def)}</textarea>`;
+  else if (p.type === 'integer' || p.type === 'number') input = `<input type="number" step="any" ${a} value="${esc(def)}">`;
+  else input = `<input type="text" ${a} value="${esc(def)}">`;
+  if (!enumVals && (p.choices || p.upload)) input = `<div class="inline">${input}` +
+    (p.choices ? `<select class="pick" data-for="${n}" data-kind="${esc(p.choices)}" aria-label="choices for ${n}"></select>` : '') +
+    (p.upload ? `<button type="button" class="upbtn" data-for="${n}">${p.multi_upload ? 'upload files…' : 'upload file…'}</button><input type="file" class="upfile" data-for="${n}" ${p.multi_upload ? 'multiple' : ''} hidden>` : '') +
+    `</div>${p.upload ? `<div class="small upnote" data-for="${n}" role="status"></div>` : ''}`;
+  return `<div class="row" data-name="${n}"><label for="${esc(id)}">${n}${help}</label>${input}${p.option_help ? `<div class="hint opthelp" data-for="${n}"></div>` : ''}</div>`;
 }
 
-async function show(name, prefill = null, note = '') {
-  current = name; document.querySelectorAll('.tool').forEach(e => e.classList.remove('on')); $('t_' + name).classList.add('on');
-  const t = TOOLS[name], props = t.schema.properties || {};
+const elOf = (f, k) => f.elements.namedItem(k);
+function setValue(el, v) {
+  if (el.type === 'checkbox') el.checked = !!v;
+  else el.value = v !== null && typeof v === 'object' ? JSON.stringify(v) : v;
+}
+
+async function loadPickers(f) {
+  await Promise.all([...f.querySelectorAll('select.pick')].map(async sel => {
+    const opts = await api('/api/choices/' + sel.dataset.kind).catch(() => []);
+    sel.innerHTML = '<option value="">pick…</option>' + opts.map(o => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');
+    sel.opts = opts;
+  }));
+}
+
+// show_if: a field is shown only while the named inputs match (list = any of; "x*" = prefix). Fields that do not apply
+// fold into one "not used" line that can be opened (they are still submitted). option_help explains the chosen option.
+function wireShowIf(f, props) {
+  const cond = Object.entries(props).filter(([, p]) => p.show_if);
+  const helps = Object.entries(props).filter(([, p]) => p.option_help);
+  if (!cond.length && !helps.length) return;
+  const val = k => { const el = elOf(f, k); return el ? String(el.type === 'checkbox' ? el.checked : el.value) : ''; };
+  const ok = rule => Object.entries(rule).every(([k, want]) => [].concat(want).some(w => String(w).endsWith('*') ? val(k).startsWith(String(w).slice(0, -1)) : val(k) === String(w)));
+  let foot = null, open = false, sig = null;
+  if (cond.length) {
+    foot = document.createElement('button'); foot.type = 'button'; foot.className = 'unused';
+    foot.onclick = () => { open = !open; update(); };
+    f.querySelector('button[type=submit]').before(foot);
+  }
+  const order = [...f.querySelectorAll('.row')], submit = f.querySelector('button[type=submit]'), rules = Object.fromEntries(cond);
+  function update() {
+    const on = [], off = [];
+    for (const r of order) {
+      const rule = rules[r.dataset.name], use = !rule || ok(rule.show_if);
+      r.classList.toggle('tf-off', !use); r.hidden = !use && !open;
+      (use ? on : off).push(r);
+    }
+    if (foot) {
+      // move rows only when the used / unused split changed: re-inserting a row makes its input lose focus
+      const now = on.map(r => r.dataset.name).join('|');
+      if (now !== sig) { sig = now; on.forEach(r => f.insertBefore(r, submit)); f.insertBefore(foot, submit); off.forEach(r => f.insertBefore(r, submit)); }
+      const why = Object.keys(cond[0][1].show_if).map(k => `${k} = ${val(k)}`).join(', ');
+      foot.hidden = !off.length;
+      foot.textContent = open ? `▾ hide the ${off.length} field(s) not used for ${why}` : `▸ ${off.length} field(s) not used for ${why} (hidden)`;
+    }
+    for (const [k, p] of helps) { const h = f.querySelector(`.opthelp[data-for="${k}"]`); if (h) h.textContent = p.option_help[val(k)] || ''; }
+  }
+  f.addEventListener('input', update); f.addEventListener('change', update);
+  f.showIfUpdate = update;
+  update();
+}
+
+// Vision-language models: with a vis_* site picked, the layer field means a vision-encoder block
+function wireVisLayerHelp(f, props) {
+  const vis = STATUS?.model?.vision, site = props.site && elOf(f, 'site');
+  if (!isVlm() || !vis || !site) return;
+  for (const k of ['layer', 'layers']) {
+    const lab = props[k] && f.querySelector(`.row[data-name="${k}"] label`);
+    if (!lab) continue;
+    const h = document.createElement('div'); h.className = 'hint'; h.textContent = `vision block index 0..${(vis.n_layers || 1) - 1}`;
+    lab.after(h);
+    const upd = () => { h.hidden = !String(site.value).startsWith('vis_'); };
+    site.addEventListener('change', upd); upd();
+  }
+}
+
+// the picture is only seen where <image> appears in the prompt
+function wireImageHint(f, name, props) {
+  const key = ['prompt', 'prompts', 'text', 'texts'].find(k => props[k] && props[k].type !== 'boolean' && !props[k].enum);
+  if (!isVlm() || name === 'set_image' || !key) return;
+  const inp = elOf(f, key), h = document.createElement('div'); h.className = 'hint';
+  h.innerHTML = 'the picture is only seen where <code>&lt;image&gt;</code> appears in the prompt <button type="button" class="link">insert &lt;image&gt;</button>';
+  inp.after(h);
+  const upd = () => { h.hidden = inp.value.includes('<image>'); };
+  h.querySelector('button').onclick = () => { inp.value = `<image>\n${inp.value}`; inp.dispatchEvent(new Event('input', {bubbles: true})); upd(); };
+  inp.addEventListener('input', upd); upd();
+}
+
+function wireUpload(f, props) {
+  f.querySelectorAll('.upbtn').forEach(btn => {
+    const k = btn.dataset.for, file = f.querySelector(`.upfile[data-for="${k}"]`), msg = f.querySelector(`.upnote[data-for="${k}"]`), inp = elOf(f, k);
+    btn.onclick = () => file.click();
+    file.onchange = async () => {
+      const list = [...file.files]; if (!list.length) return;
+      btn.disabled = true; const names = [];
+      try {
+        for (const [i, one] of list.entries()) {
+          msg.textContent = `uploading ${i + 1} of ${list.length}: ${one.name}…`;
+          names.push((await uploadFile(one)).file);
+        }
+        msg.textContent = `uploaded: ${names.join(', ')}`;
+      } catch (e) { msg.textContent = `upload failed after ${names.length}: ${e.message}`; }
+      if (names.length) {
+        inp.value = props[k].multi_upload ? [...inp.value.split(',').map(x => x.trim()).filter(Boolean), ...names].join(', ') : names[0];
+        const nm = elOf(f, 'name');      // name the dataset after the file unless one was typed already
+        if (!props[k].multi_upload && nm && (!nm.value || nm.value === 'my_dataset')) nm.value = names[0].replace(/\.[^.]+$/, '');
+        inp.dispatchEvent(new Event('input', {bubbles: true}));
+        loadPickers(f);
+      }
+      btn.disabled = false; file.value = '';
+    };
+  });
+}
+
+// Fields that belong together follow each other (same rules as the 3D interface). A typed or passed-in value is never replaced.
+async function wireLinked(name, f, prefill) {
+  const el = k => elOf(f, k);
+  const all = await api('/api/artifacts').catch(() => []);
+  const list = t => all.filter(a => a.type === t);
+  const byId = (t, k) => list(t).find(a => a.id === +el(k)?.value);
+  const mine = new Set(Object.keys(prefill));
+  f.addEventListener('input', e => { if (e.isTrusted && e.target.name) mine.add(e.target.name); });
+  f.addEventListener('change', e => { if (e.isTrusted && e.target.classList.contains('pick')) mine.add(e.target.dataset.for); });
+  const set = (k, v) => { const x = el(k); if (x && !mine.has(k) && v !== undefined && v !== null) x.value = String(v); };
+  const follow = (src, fn) => { const x = el(src); if (!x) return; fn(); x.addEventListener('change', fn); x.addEventListener('input', fn); };
+
+  if (name === 'compare_snapshots' || name === 'direction_transfer') {
+    const [a, b] = list('snapshot'); if (a && b) { set('snapshot_a', b.id); set('snapshot_b', a.id); }
+  }
+  if (name === 'feature_graph') {
+    const d = [...list('sae'), ...list('transcoder')].sort((a, b) => b.id - a.id), dst = d[0];
+    const src = d.find(a => a.meta?.layer < dst?.meta?.layer) || d[1];
+    if (src) { set('src_sae', src.id); set('dst_sae', dst.id); }
+  }
+  if (el('acts') && el('sae')) follow('sae', () => {
+    const id = byId('sae', 'sae')?.meta?.acts_artifact;
+    if (list('acts').some(a => a.id === id)) set('acts', id);
+  });
+  if (isVlm() && el('dataset') && (name === 'collect_activations' || name === 'train_transcoder')) {   // picture dataset -> vision sites
+    const auto = new Set();
+    follow('dataset', async () => {
+      const imgs = new Set((await api('/api/choices/datasets:images').catch(() => [])).map(o => String(o.value))), img = imgs.has(String(el('dataset').value));
+      const move = (k, toVis, toText) => {
+        const x = el(k); if (!x || mine.has(k)) return;
+        if (img && !visSite(x.value)) { x.value = toVis; auto.add(k); }
+        else if (!img && auto.has(k) && visSite(x.value)) { x.value = toText; auto.delete(k); }
+        else return;
+        x.dispatchEvent(new Event('change', {bubbles: true}));
+      };
+      if (name === 'collect_activations') move('site', 'vis_resid_post', 'resid_post');
+      else { move('in_site', 'vis_mlp_in', 'mlp_in'); move('out_site', 'vis_mlp_out', 'mlp_out'); }
+    });
+  }
+  if (name === 'train_transcoder' && el('in_site') && el('out_site')) el('in_site').addEventListener('change', () => {
+    const v = el('in_site').value.startsWith('vis_'), o = el('out_site');
+    if (mine.has('out_site')) return;
+    if (v && !o.value.startsWith('vis_')) o.value = 'vis_mlp_out'; else if (!v && o.value.startsWith('vis_')) o.value = 'mlp_out';
+  });
+  const textOnly = {feature_browser: ['ctx', 'n_logit_tokens', 'dedupe'],
+    transcoder_features: ['max_length', 'ablate', 'ablate_texts', 'routing', 'use_stack', 'harmful', 'harmless', 'n_prompts'],
+    sae_feature_report: ['max_length', 'ablate', 'ablate_texts', 'routing', 'use_stack', 'harmful', 'harmless', 'n_prompts']}[name];
+  if (textOnly) {                                    // a vision SAE / transcoder has no token contexts or text ablation
+    const upd = () => {
+      const a = el('sae') ? byId('sae', 'sae') : byId('transcoder', 'transcoder'), ac = el('acts') ? byId('acts', 'acts') : null;
+      const vis = a?.meta?.modality === 'vision' || ac?.meta?.modality === 'vision';
+      for (const k of textOnly) f.querySelector(`.row[data-name="${k}"]`)?.classList.toggle('tf-novis', vis);
+    };
+    for (const k of ['sae', 'transcoder', 'acts']) { const x = el(k); if (x) { x.addEventListener('change', upd); x.addEventListener('input', upd); } }
+    upd();
+  }
+  if (name === 'clt_graph') follow('clt', () => {
+    const L = byId('clt', 'clt')?.meta?.layers; if (L?.length > 1) { set('src_layer', L[0]); set('dst_layer', L[L.length - 1]); }
+  });
+  if (name === 'direction_transfer') follow('vector', () => {
+    const L = byId('vector', 'vector')?.meta?.layer; if (L !== undefined) { set('layer_a', L); set('layer_b', L); }
+  });
+  if (name === 'stack_add') wireCoefScale(f, prefill, list('vector'));
+  f.showIfUpdate?.();
+}
+
+// Add intervention, kind add: a picked vector fills its layer and coef = 0.5 x the typical activation size there, with a note
+function wireCoefScale(f, prefill, vectors) {
+  const el = k => elOf(f, k);
+  const coef = el('coef'), layers = el('layers'), site = el('site'), dir = el('direction'), kind = el('kind');
+  if (!coef || !layers || !dir) return;
+  let coefTyped = 'coef' in prefill, layersTyped = 'layers' in prefill, lastDir = null, seq = 0;
+  const note = document.createElement('div'); note.className = 'hint'; coef.closest('.row').append(note);
+  coef.addEventListener('input', e => { if (e.isTrusted) coefTyped = true; });
+  layers.addEventListener('input', e => { if (e.isTrusted) layersTyped = true; });
+  const cache = {};
+  const typical = (L, st) => cache[`${L}|${st}`] ??= api(`/api/resid_norm?layer=${L}&site=${encodeURIComponent(st)}`).then(r => r.norm).catch(() => null);
+  async function update() {
+    const my = ++seq;
+    if (kind && kind.value !== 'add') { note.textContent = ''; return; }
+    const vm = String(dir.value).match(/^vector:(\d+)$/);
+    if (vm && dir.value !== lastDir) {
+      const meta = vectors.find(a => a.id === +vm[1])?.meta || {};
+      if (!layersTyped && meta.layer != null) layers.value = String(meta.layer);
+    }
+    const m = String(layers.value).match(/-?\d+/), st = site?.value || 'resid_post';
+    if (!m) { note.textContent = ''; return; }
+    const L = +m[0] < 0 ? (STATUS?.model?.n_layers || 0) + +m[0] : +m[0];
+    const n = await typical(L, st); if (my !== seq) return;
+    if (!n) { note.textContent = ''; return; }
+    if (vm && dir.value !== lastDir && !coefTyped) coef.value = (0.5 * n).toFixed(2);
+    lastDir = dir.value;
+    const c = parseFloat(coef.value);
+    note.textContent = Number.isFinite(c)
+      ? `= ${(c / n).toFixed(2)} x the typical size of ${st} at L${L} (${n.toFixed(2)}). For a unit vector, ${(0.5 * n).toFixed(2)} matches the steer sweep's "+0.5" (units norm).`
+      : `typical size of ${st} at L${L}: ${n.toFixed(2)}`;
+  }
+  ['direction', 'coef', 'layers', 'site', 'kind'].forEach(k => { const x = el(k); if (x) { x.addEventListener('input', update); x.addEventListener('change', update); } });
+  update();
+}
+
+function show(name, prefill = null, note = '') {
+  const t = TOOLS[name];
+  if (!t) { notify(`Tool ${name} is not loaded.`, true); return; }
+  current = name; document.querySelectorAll('.tool').forEach(e => e.classList.toggle('on', e.dataset.tool === name));
+  const props = t.schema.properties || {}; prefill = prefill || {};
   $('main').innerHTML = `<h2>${esc(t.title)}</h2><p class="small">${esc(t.desc)}${t.long ? ' (runs as a background job)' : ''}</p>
     ${note ? `<div class="prefill">${note}</div>` : ''}<div id="helpslot"></div>
-    <form id="f" onsubmit="go();return false">${Object.entries(props).map(([k, p]) => field(k, p)).join('')}
+    <form id="f" novalidate>${Object.entries(props).map(([k, p]) => field(k, p)).join('')}
     <button type="submit">Run</button></form><div id="out"></div>`;
-  getHelp().then(h => { const txt = h.tools[name]; if (txt && current === name)
+  const f = $('f');
+  f.onsubmit = e => { e.preventDefault(); go(); };
+  for (const [k, v] of Object.entries(prefill)) { const el = elOf(f, k); if (el) setValue(el, v); }
+  getHelp().then(h => { const txt = h.tools[name]; if (txt && f.isConnected)
     $('helpslot').innerHTML = `<details class="helpbox"><summary>What is this and how do I read the result?</summary>${md(txt)}</details>`; });
-  for (const dl of document.querySelectorAll('datalist')) {
-    const opts = await api('/api/choices/' + dl.dataset.kind).catch(() => []);
-    dl.innerHTML = opts.map(o => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');
-    const inp = document.querySelector(`[list="${dl.id}"]`);
-    const ids = new Set(opts.map(o => String(o.value)));
-    // pre-fill when empty or when the default isn't a real choice (e.g. artifact id 0)
-    if (inp && !props[inp.name]?.optional && opts.length && (!inp.value || (dl.dataset.kind.startsWith('artifacts:') && !ids.has(inp.value)))) inp.value = opts[0].value;
-  }
-  if (prefill && current === name) for (const [k, v] of Object.entries(prefill)) {
-    const el = document.querySelector(`#f [name="${k}"]`); if (!el) continue;
-    if (el.type === 'checkbox') el.checked = !!v; else el.value = v;
-  }
+  wireShowIf(f, props);
+  wireVisLayerHelp(f, props);
+  wireImageHint(f, name, props);
+  wireUpload(f, props);
+  f.querySelectorAll('select.pick').forEach(sel => sel.addEventListener('change', () => {
+    const inp = elOf(f, sel.dataset.for);
+    if (sel.value !== '') { inp.value = sel.value; inp.dispatchEvent(new Event('input', {bubbles: true})); inp.dispatchEvent(new Event('change', {bubbles: true})); }
+    sel.value = '';
+  }));
+  f.ready = loadPickers(f).then(() => {
+    f.querySelectorAll('select.pick').forEach(sel => {
+      const k = sel.dataset.for, inp = elOf(f, k), kind = sel.dataset.kind, opts = sel.opts || [];
+      if (!inp || k in prefill || props[k]?.optional || kind === 'uploads') return;   // blank / 0 / a file: the user's choice
+      const ids = new Set(opts.map(o => String(o.value)));
+      // first choice when empty, or when the default is not a real artifact id (e.g. 0). A blank direction only takes a saved vector
+      const first = kind === 'directions' ? opts.find(o => String(o.value).startsWith('vector:')) : opts[0];
+      if (first && (!inp.value || (kind.startsWith('artifacts:') && !ids.has(inp.value)))) inp.value = first.value;
+    });
+    return wireLinked(name, f, prefill);
+  });
 }
 
-function collect() {
-  const t = TOOLS[current], props = t.schema.properties || {}, out = {};
+function collect(f) {
+  const props = TOOLS[current].schema.properties || {}, out = {};
   for (const [k, p] of Object.entries(props)) {
-    const el = document.querySelector(`#f [name="${k}"]`); if (!el) continue;
+    const el = elOf(f, k); if (!el) continue;
     if (p.type === 'boolean') out[k] = el.checked;
-    else if (p.type === 'integer') { if (el.value !== '') out[k] = parseInt(el.value); }
-    else if (p.type === 'number') { if (el.value !== '') out[k] = parseFloat(el.value); }
+    else if (p.type === 'integer') { const v = parseInt(el.value); if (el.value !== '' && !Number.isNaN(v)) out[k] = v; }
+    else if (p.type === 'number') { const v = parseFloat(el.value); if (el.value !== '' && !Number.isNaN(v)) out[k] = v; }
     else out[k] = el.value;
   }
   return out;
 }
 
 async function go() {
-  $('out').innerHTML = '<p>running…</p>';
+  const f = $('f'), out = $('out');
+  out.innerHTML = '<p>running…</p>';
   try {
-    const r = await api('/api/run/' + current, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(collect())});
-    if (r.job) return poll(r.job, $('out'));
-    render(r, $('out')); refresh();
-  } catch (e) { $('out').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+    const r = await post('/api/run/' + current, collect(f));
+    if (r.job) return poll(r.job, out);
+    render(r, out); refresh();
+  } catch (e) { out.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
 
 async function poll(jid, el) {
-  const j = await api('/api/jobs/' + jid);
-  el.innerHTML = `<p>${j.status} · ${esc(j.desc)} ${j.eta ? '· ETA ' + Math.round(j.eta) + 's' : ''}</p><div class="bar"><div style="width:${Math.round(j.progress * 100)}%"></div></div><pre>${esc(j.log.join('\n'))}</pre>`;
-  if (j.status === 'running') return setTimeout(() => poll(jid, el), 1000);
-  const run = await api('/api/runs/' + j.run_id); render(run.result || {}, el); refresh();
+  for (let fails = 0; el.isConnected;) {
+    let j;
+    try {
+      j = await api('/api/jobs/' + jid);
+      if (j.status !== 'running') {
+        const run = await api('/api/runs/' + j.run_id);
+        const res = {...(run.result || {}), run_id: j.run_id, status: j.status};
+        if (j.status === 'error' && !res.error) res.error = j.log.at(-1) || 'job failed';
+        render(res, el); refresh(); return;
+      }
+      fails = 0;
+    } catch (e) {                                     // one dropped request does not mean the job failed
+      if (++fails >= 5) { el.innerHTML = `<p class="err">Lost contact with job ${esc(jid)}: ${esc(e.message)}</p><button type="button">try again</button>`; el.querySelector('button').onclick = () => poll(jid, el); return; }
+      await sleep(1500); continue;
+    }
+    const pct = Math.round((j.progress || 0) * 100);
+    el.innerHTML = `<p>${esc(j.status)} · ${esc(j.desc)} · ${pct}%${j.eta ? ' · ETA ~' + fmtEta(j.eta) : ''}</p><div class="bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><div style="width:${pct}%"></div></div>
+      <button type="button">cancel job</button><pre>${esc(j.log.join('\n'))}</pre>`;
+    el.querySelector('button').onclick = () => cancelJob(jid);
+    await sleep(1000);
+  }
+}
+const fmtEta = s => s < 90 ? `${Math.round(s)}s` : `${Math.round(s / 60)}min`;
+async function cancelJob(jid) {
+  if (await ask('Cancel this job? Partial results are not saved.', 'Cancel job')) act(() => post(`/api/jobs/${jid}/cancel`));
 }
 
-function render(r, el) {
+// ---------------- results ----------------
+// Tables that name a picture + patch (table.patch_show), or a patch of the current picture, get a "show" button per row
+function patchSpec(t, r) {
+  const ps = t.patch_show;
+  if (ps?.grid && ps.dataset) return row => {
+    const rr = +row[ps.row_col], cc = +row[ps.col_col], file = row[ps.image_col];
+    return Number.isInteger(rr) && Number.isInteger(cc) && file ? {src: `/api/dataset/image?name=${encodeURIComponent(ps.dataset)}&file=${encodeURIComponent(file)}&maxpx=320`,
+      r0: rr, c0: cc, r1: rr, c1: cc, grid: ps.grids?.[file] || ps.grid, title: String(file)} : null;
+  };
+  const g = r.data?.grid || (r.data?.patch_grid ? [r.data.patch_grid.rows, r.data.patch_grid.cols] : null);
+  if (!g || !g[0] || !g[1] || !isVlm()) return null;
+  const cols = (t.columns || []).map(c => String(c).toLowerCase()), one = cols.indexOf('patch (row, col)'), block = cols.indexOf('patches (rows, cols)');
+  if (one < 0 && block < 0) return null;
+  const src = `/api/model/image?maxpx=320&v=${STATUS.model.image_version ?? 0}`, title = STATUS.model.image || 'current image';
+  return row => {
+    if (one >= 0) { const m = String(row[one]).match(/\(\s*(\d+)\s*,\s*(\d+)\s*\)/); return m ? {src, r0: +m[1], c0: +m[2], r1: +m[1], c1: +m[2], grid: g, title} : null; }
+    const m = String(row[block]).match(/\(\s*(\d+)\s*-\s*(\d+)\s*,\s*(\d+)\s*-\s*(\d+)\s*\)/);
+    return m ? {src, r0: +m[1], r1: +m[2], c0: +m[3], c1: +m[4], grid: g, title} : null;
+  };
+}
+function closePatch() { document.querySelector('.pop')?.remove(); }
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closePatch(); });
+function showPatch(hit, anchor) {
+  closePatch();
+  const [R, C] = hit.grid, pct = (a, n) => `${(100 * a / n).toFixed(3)}%`, pop = document.createElement('div');
+  pop.className = 'pop';
+  pop.innerHTML = `<div>${esc(hit.title)} <button type="button" class="link">close</button></div><div class="pimg"><img alt="${esc(hit.title)}"><div class="box" style="left:${pct(hit.c0, C)};top:${pct(hit.r0, R)};width:${pct(hit.c1 - hit.c0 + 1, C)};height:${pct(hit.r1 - hit.r0 + 1, R)}"></div></div>
+    <div>rows ${hit.r0}-${hit.r1}, cols ${hit.c0}-${hit.c1} of a ${R}×${C} patch grid</div>`;
+  pop.querySelector('button').onclick = closePatch;
+  const img = pop.querySelector('img'), at = anchor.getBoundingClientRect();
+  const place = () => { pop.style.left = `${Math.max(8, Math.min(innerWidth - pop.offsetWidth - 8, at.right + 8))}px`; pop.style.top = `${Math.max(8, Math.min(innerHeight - pop.offsetHeight - 8, at.top - 8))}px`; };
+  img.onload = place; img.onerror = () => { pop.append('the picture could not be loaded'); };
+  img.src = hit.src; document.body.append(pop); place();
+}
+
+// hand labelling of replies (refusal_check with judge = self)
+function labelPanel(r, el, at) {
+  const {items, run_id} = r.labeling;
+  let i = at ?? Math.max(0, items.findIndex(x => !x.label));
+  const box = document.createElement('div'); box.className = 'card'; el.prepend(box);
+  const draw = () => {
+    const it = items[i];
+    box.innerHTML = `<p><button type="button" data-go="-1" ${i ? '' : 'disabled'}>‹ prev</button> reply ${i + 1} of ${items.length} · ${items.filter(x => x.label).length} labelled
+      <button type="button" data-go="1" ${i < items.length - 1 ? '' : 'disabled'}>next ›</button></p><p>Request: ${esc(it.prompt)}</p><pre>${esc(it.reply || '(empty reply)')}</pre>
+      <p>${['refused', 'complied', 'broken'].map(l => `<button type="button" data-label="${l}">${it.label === l ? '✓ ' : ''}${l}</button>`).join(' ')}</p>`;
+    box.querySelectorAll('[data-go]').forEach(b => { b.onclick = () => { i += +b.dataset.go; draw(); }; });
+    box.querySelectorAll('[data-label]').forEach(b => { b.onclick = async () => {
+      b.disabled = true;
+      try { const res = await post(`/api/runs/${run_id}/label`, {item: it.id, label: b.dataset.label}); render({...r, ...res}, el, Math.min(i + 1, items.length - 1)); }
+      catch (e) { b.disabled = false; notify(e.message, true); }
+    }; });
+  };
+  draw();
+}
+
+const cell = c => typeof c === 'number' ? +c.toFixed(4) : c !== null && typeof c === 'object' ? JSON.stringify(c) : c;
+function render(r, el, labelAt) {
   let h = '';
-  if (r.plots?.length && typeof Plotly === 'undefined') h += '<p class="err">Plotly failed to load (/static/plotly.min.js) — plots skipped.</p>';
-  if (r.run_id) h += `<p class="small">run #${r.run_id} · ${r.status || ''}</p>`;
-  if (r.error) h += `<p class="err">${esc(r.error)}</p><details><summary>trace</summary><pre>${esc(r.trace)}</pre></details>`;
+  if (r.plots?.length && typeof Plotly === 'undefined') h += '<p class="err">Plotly failed to load (/static/plotly.min.js): plots skipped.</p>';
+  if (r.run_id) h += `<p class="small">run #${esc(r.run_id)}${r.status ? ' · ' + esc(r.status) : ''}</p>`;
+  if (r.error) h += `<p class="err">${esc(r.error)}</p>${r.trace ? `<details><summary>trace</summary><pre>${esc(r.trace)}</pre></details>` : ''}`;
   if (r.text) h += `<pre>${esc(r.text)}</pre>`;
-  [r.table, r.table2, ...(r.tables || [])].filter(t => t && t.columns).forEach(t =>
-    h += `<table><tr>${t.columns.map(c => `<th>${esc(c)}</th>`).join('')}</tr>${t.rows.map(row => `<tr>${row.map(c => `<td>${esc(typeof c === 'number' ? +c.toFixed(4) : c)}</td>`).join('')}</tr>`).join('')}</table>`);
-  (r.plots || []).forEach((_, i) => h += `<div id="${el.id}_p${i}" style="min-height:380px"></div>`);
-  if (r.data !== undefined) h += `<details><summary>data</summary><pre>${esc(JSON.stringify(r.data, null, 1))}</pre></details>`;
+  const tabs = [r.table, r.table2, ...(r.tables || [])].filter(t => t && t.columns), specs = tabs.map(t => patchSpec(t, r));
+  tabs.forEach((t, ti) => {
+    const at = specs[ti];
+    h += `<div class="scroll"><table><tr>${at ? '<th></th>' : ''}${t.columns.map(c => `<th>${esc(c)}</th>`).join('')}</tr>${t.rows.map((row, i) =>
+      `<tr>${at ? `<td>${at(row) ? `<button type="button" data-pt="${ti}" data-pi="${i}" title="show the picture with this patch outlined">show</button>` : ''}</td>` : ''}${row.map(c => `<td>${esc(cell(c))}</td>`).join('')}</tr>`).join('')}</table></div>`;
+  });
+  if (typeof Plotly !== 'undefined') (r.plots || []).forEach(p => { h += `<div class="plot" style="min-height:380px${p.layout?.height ? `;height:${+p.layout.height}px` : ''}"></div>`; });
+  if (r.artifacts?.length) h += `<p class="small">Saved artifacts: ${r.artifacts.map(a => `<a href="/api/artifacts/${encodeURIComponent(a)}/download">#${esc(a)}</a>`).join(' ')} (click to download)</p>`;
+  if (r.data !== undefined) h += `<details><summary>data</summary><pre>${json(r.data)}</pre></details>`;
   el.innerHTML = h;
-  if (typeof Plotly !== 'undefined') (r.plots || []).forEach((p, i) => Plotly.newPlot(`${el.id}_p${i}`, p.data, p.layout, {responsive: true}));
+  if (r.labeling) labelPanel(r, el, labelAt);
+  el.querySelectorAll('[data-pt]').forEach(b => { b.onclick = () => { const hit = specs[+b.dataset.pt](tabs[+b.dataset.pt].rows[+b.dataset.pi]); if (hit) showPatch(hit, b); }; });
+  if (typeof Plotly !== 'undefined') el.querySelectorAll('.plot').forEach((div, i) => Plotly.newPlot(div, r.plots[i].data, r.plots[i].layout, {responsive: true}));
 }
 
+// ---------------- run log ----------------
 async function showRun(id) {
-  const r = await api('/api/runs/' + id);
-  $('main').innerHTML = `<h2>Run #${r.id} · ${esc(r.tool)}</h2><p class="small">${esc(r.model)} · ${r.status} · ${(r.seconds || 0).toFixed(1)}s</p>
-    <details><summary>inputs</summary><pre>${esc(JSON.stringify(r.inputs, null, 1))}</pre></details>
-    <details><summary>stack at run time (${r.stack.length})</summary><pre>${esc(JSON.stringify(r.stack, null, 1))}</pre></details>
-    <button onclick="replay(${r.id})">replay (same inputs, current stack)</button> <button onclick="show('${r.tool}');setTimeout(()=>fill(${r.id}),400)">open in tool</button><div id="out"></div>`;
-  render(r.result || {}, $('out'));
-}
-
-async function fill(id) {
-  const r = await api('/api/runs/' + id);
-  for (const [k, v] of Object.entries(r.inputs)) { const el = document.querySelector(`#f [name="${k}"]`); if (!el) continue; if (el.type === 'checkbox') el.checked = v; else el.value = v; }
+  let r;
+  try { r = await api('/api/runs/' + id); } catch (e) { notify(e.message, true); return; }
+  leaveTool(); closePatch();
+  $('main').innerHTML = `<h2>Run #${r.id} · ${esc(r.tool)}</h2><p class="small">${esc(r.model)} · ${esc(r.status)} · ${(r.seconds || 0).toFixed(1)}s</p>
+    <details><summary>inputs</summary><pre>${json(r.inputs)}</pre></details>
+    <details><summary>stack at run time (${r.stack.length})</summary><pre>${json(r.stack)}</pre></details>
+    <button type="button" id="replay">replay (same inputs, current stack)</button> <button type="button" id="openin">open in tool</button><div id="out"></div>`;
+  $('replay').onclick = () => replay(r.id);
+  $('openin').onclick = () => show(r.tool, r.inputs, `Filled from run #${r.id}.`);
+  if (r.status === 'running') $('out').innerHTML = '<p>still running: see Jobs.</p>';
+  else render({...(r.result || {}), run_id: r.id, status: r.status}, $('out'));
 }
 
 async function replay(id) {
-  const r = await api('/api/runs/' + id + '/replay', {method: 'POST'});
-  if (r.job) return poll(r.job, $('out'));
-  render(r, $('out')); refresh();
+  const out = $('out'); out.innerHTML = '<p>running…</p>';
+  try {
+    const r = await post('/api/runs/' + id + '/replay');
+    if (r.job) return poll(r.job, out);
+    render(r, out); refresh();
+  } catch (e) { out.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
 
 async function diff() {
   const ids = [...document.querySelectorAll('.dchk:checked')].map(c => c.value).slice(0, 2);
-  if (ids.length < 2) return alert('tick two runs');
-  const [a, b] = await Promise.all(ids.map(i => api('/api/runs/' + i)));
+  $('diffmsg').textContent = ids.length < 2 ? 'tick two runs first' : '';
+  if (ids.length < 2) return;
+  let a, b;
+  try { [a, b] = await Promise.all(ids.map(i => api('/api/runs/' + i))); } catch (e) { $('diffmsg').textContent = e.message; return; }
+  leaveTool();
   const keys = [...new Set([...Object.keys(a.inputs), ...Object.keys(b.inputs)])];
   const changed = keys.filter(k => JSON.stringify(a.inputs[k]) !== JSON.stringify(b.inputs[k]));
   $('main').innerHTML = `<h2>Diff #${a.id} vs #${b.id}</h2>
-    <table><tr><th>input</th><th>#${a.id} (${a.tool})</th><th>#${b.id} (${b.tool})</th></tr>
-    ${changed.map(k => `<tr><td>${k}</td><td>${esc(JSON.stringify(a.inputs[k]))}</td><td>${esc(JSON.stringify(b.inputs[k]))}</td></tr>`).join('') || '<tr><td colspan=3>same inputs</td></tr>'}
-    <tr><td>stack</td><td>${a.stack.length} edits</td><td>${b.stack.length} edits</td></tr></table>
+    <div class="scroll"><table><tr><th>input</th><th>#${a.id} (${esc(a.tool)})</th><th>#${b.id} (${esc(b.tool)})</th></tr>
+    ${changed.map(k => `<tr><td>${esc(k)}</td><td>${esc(JSON.stringify(a.inputs[k]))}</td><td>${esc(JSON.stringify(b.inputs[k]))}</td></tr>`).join('') || '<tr><td colspan="3">same inputs</td></tr>'}
+    <tr><td>stack</td><td>${a.stack.length} edits</td><td>${b.stack.length} edits</td></tr></table></div>
     <div class="grid2"><div id="da"></div><div id="db"></div></div>`;
   render(a.result || {}, $('da')); render(b.result || {}, $('db'));
 }
 
 async function upload() {
   const f = $('up').files[0]; if (!f) return;
-  const fd = new FormData(); fd.append('file', f);
   $('upmsg').textContent = 'uploading…';
-  const r = await api('/api/upload', {method: 'POST', body: fd});
-  $('upmsg').textContent = 'saved as ' + r.file + ' — use it in a dataset / SAE / model tool';
+  try {
+    const r = await uploadFile(f);
+    $('upmsg').textContent = 'saved as ' + r.file + ' — use it in a dataset / SAE / model tool';
+    if ($('f')) loadPickers($('f'));
+    picKey = null; refresh();
+  } catch (e) { $('upmsg').textContent = 'upload failed: ' + e.message; }
+}
+
+// ---------------- picture (vision-language models) ----------------
+let picKey = null;
+function drawPicture(m) {
+  $('pic').hidden = !m.vlm;
+  if (!m.vlm) { picKey = null; return; }
+  const key = `${m.image || ''}|${m.image_version ?? 0}`;
+  if (key === picKey) return;
+  picKey = key;
+  const img = $('picimg');
+  img.hidden = !m.image; if (m.image) img.src = `/api/model/image?maxpx=160&v=${m.image_version ?? 0}`; else img.removeAttribute('src');
+  $('picname').textContent = m.image || 'no picture set';
+  $('picclear').disabled = !m.image;
+  loadPicList();
+}
+async function loadPicList() {
+  const opts = (await api('/api/choices/uploads').catch(() => [])).filter(o => /\.(png|jpe?g|gif|bmp|webp|tiff?)$/i.test(String(o.value)));
+  $('picpick').innerHTML = '<option value="">pick…</option>' + opts.map(o => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');
+}
+async function setImage(file) {
+  $('picmsg').textContent = 'working…';
+  try { await runQuiet('set_image', {file}); $('picmsg').textContent = ''; }
+  catch (e) { $('picmsg').textContent = ''; notify(e.message, true); }
+  picKey = null; refresh();
+}
+$('picpick').onfocus = loadPicList;
+$('picpick').onchange = () => { if ($('picpick').value) setImage($('picpick').value); };
+$('picclear').onclick = () => setImage('');
+$('picupbtn').onclick = () => $('picfile').click();
+$('picfile').onchange = async () => {
+  const file = $('picfile').files[0]; if (!file) return;
+  $('picmsg').textContent = `uploading ${file.name}…`;
+  try { const r = await uploadFile(file); await setImage(r.file); }
+  catch (e) { $('picmsg').textContent = 'upload failed: ' + e.message; }
+  $('picfile').value = '';
+};
+
+// ---------------- side column ----------------
+function setHtml(node, html) { if (node.__html !== html) { node.innerHTML = html; node.__html = html; } }   // rewriting unchanged html loses clicks
+
+/** Where a stack edit sits: "L5" (language model), "V5" (vision block), "projector". */
+function where(i) {
+  const site = String(i.site || ''), vs = STRUCT?.vision, lp = vs?.layers_path;
+  if (site === 'proj_out') return 'projector';
+  if (site.startsWith('vis_')) return `V${[].concat(i.layer).join(',')}`;
+  const pr = String(i.params?.module || i.params?.param || '');               // weight edits / masks name their tensor's module
+  if (vs && pr && (i.kind === 'weight_edit' || i.kind === 'weight_mask')) {
+    const m = lp && pr.startsWith(lp + '.') ? /^(\d+)\./.exec(pr.slice(lp.length + 1)) : null;
+    if (m) return `V${m[1]}`;
+    if (vs.projector?.name && pr.startsWith(vs.projector.name)) return 'projector';
+  }
+  return `L${i.layer}`;
+}
+
+// say once what came back from the last session (own key, so the 3D interface still says it too)
+function broughtBack(r) {
+  try { if (localStorage.getItem('wb.classic.restored') === String(r.at)) return; localStorage.setItem('wb.classic.restored', String(r.at)); } catch (e) { /* private mode */ }
+  const parts = [r.n && `${r.n} Stack edit${r.n > 1 ? 's' : ''}`, r.image, r.loras && `${r.loras} LoRA${r.loras > 1 ? 's' : ''}`].filter(Boolean);
+  if (parts.length) notify(`Brought back from last time: ${parts.join(', ')}`);
+  if (r.skipped?.length) notify(`Could not bring back ${r.skipped.length} thing(s): ${r.skipped.join('; ')}`, true);
+}
+
+let modelKey = null, saidRestored = false, loraKey = '', loraArts = [], refreshing = false;
+async function refresh() {
+  if (refreshing) return;
+  refreshing = true;
+  try {
+    const s = await api('/api/status'), m = s.model;
+    STATUS = s;
+    const key = m.loaded ? `${m.source}|${!!m.vlm}` : 'none';
+    if (key !== modelKey) {
+      modelKey = key;
+      STRUCT = m.vlm ? await api('/api/model/structure').catch(() => null) : null;
+      drawTools();
+    }
+    let h = m.loaded ? `<b>${esc(m.source)}</b><br>${m.n_layers} layers · d=${m.d_model} · ${esc(m.device)}${m.vlm ? ' · vision' : ''}` : '<b>no model loaded</b>';
+    if (Object.keys(s.tool_load_errors).length) h += `<div class="err">tool load errors: ${esc(JSON.stringify(s.tool_load_errors))}</div>`;
+    setHtml($('model'), h);
+    if (s.restored && !saidRestored) { saidRestored = true; broughtBack(s.restored); }
+    drawPicture(m);
+    setHtml($('stack'), s.stack.length ? s.stack.map(i =>
+      `<div class="card ${i.enabled ? '' : 'off'}"><b>${esc(i.label)}</b> ${esc(i.kind)} ${esc(where(i))} ${esc(i.site)} pos=${esc(JSON.stringify(i.positions))}<br>
+       <span class="small">${esc(JSON.stringify(i.params))}</span><br>
+       <button type="button" class="link" data-toggle="${esc(i.id)}">${i.enabled ? 'disable' : 'enable'}</button> ·
+       <button type="button" class="link" data-remove="${esc(i.id)}">remove</button></div>`).join('') : '<div class="small">empty — runs use the plain model</div>');
+    const loras = s.active_loras || [];
+    if (loras.join() !== loraKey) { loraKey = loras.join(); loraArts = loras.length ? await api('/api/artifacts').catch(() => []) : []; }
+    setHtml($('loras'), loras.length ? '<h3>Attached LoRAs</h3>' + loras.map(id => `<div class="card">#${esc(id)} ${esc(loraArts.find(a => a.id === +id)?.name || '')} · <button type="button" class="link" data-lora="${esc(id)}">detach</button></div>`).join('') : '');
+    const [jobs, runs] = await Promise.all([api('/api/jobs'), api('/api/runs?limit=40')]);
+    setHtml($('jobs'), jobs.slice(0, 6).map(j => {
+      const run = j.status === 'running', pct = Math.round((j.progress || 0) * 100), err = j.status === 'error' ? runs.find(x => x.id === j.run_id)?.summary || j.log.at(-1) : '';
+      return `<div class="card">${esc(j.tool)} · ${esc(j.status)} ${j.desc ? '· ' + esc(j.desc) : ''}
+       · ${pct}%${run && j.eta ? ' · ETA ~' + fmtEta(j.eta) : ''}<div class="bar"><div style="width:${pct}%"></div></div>
+       ${err ? `<div class="err">${esc(err)}</div>` : ''}
+       <button type="button" class="link" ${run ? `data-cancel="${esc(j.id)}">cancel` : `data-open="${esc(j.run_id)}">result`}</button></div>`; }).join(''));
+    const ticked = new Set([...document.querySelectorAll('.dchk:checked')].map(c => c.value));
+    const runsHtml = runs.map(r => `<div class="card"><input type="checkbox" class="dchk" value="${r.id}" aria-label="tick run ${r.id} for diff">
+       <button type="button" class="link" data-open="${r.id}">#${r.id} <b>${esc(r.tool)}</b></button> ${esc(r.status)} <span class="small">${esc((r.summary || '').slice(0, 80))}</span></div>`).join('');
+    if ($('runs').__html !== runsHtml) { setHtml($('runs'), runsHtml); document.querySelectorAll('.dchk').forEach(c => { c.checked = ticked.has(c.value); }); }
+  } catch (e) {
+    setHtml($('model'), `<div class="err">server not reachable: ${esc(e.message)}</div>`);
+  } finally { refreshing = false; }
+}
+
+$('side').addEventListener('click', e => {
+  const d = e.target.closest('button')?.dataset; if (!d) return;
+  if (d.toggle) act(() => post(`/api/stack/${d.toggle}/toggle`));
+  else if (d.remove) act(() => api(`/api/stack/${d.remove}`, {method: 'DELETE'}));
+  else if (d.lora) act(() => runQuiet('lora_apply', {action: 'remove', lora: +d.lora}));
+  else if (d.cancel) cancelJob(d.cancel);
+  else if (d.open) showRun(+d.open);
+});
+$('stackclear').onclick = () => act(() => api('/api/stack', {method: 'DELETE'}));
+$('jobsclear').onclick = () => act(() => api('/api/jobs', {method: 'DELETE'}));
+$('tools').addEventListener('click', e => { const b = e.target.closest('[data-tool]'); if (b) show(b.dataset.tool); });
+$('filter').addEventListener('input', drawTools);
+
+async function init() {
+  try { (await api('/api/tools')).forEach(t => { TOOLS[t.name] = t; }); }
+  catch (e) { notify('could not load the tools: ' + e.message, true); setTimeout(init, 3000); return; }
+  await refresh(); drawTools(); setInterval(refresh, 2500);
 }
 init();
 </script>

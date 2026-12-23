@@ -91,7 +91,7 @@ def nll_rows(items: list[tuple[list[int], list[int]]], extra, use_stack: bool, b
     GPU memory (10 s per maths score instead of ~0.5 s)."""
     pad = SESSION.tok.pad_token_id
     dec, head = SESSION.model.get_decoder(), SESSION.unembed
-    sc = getattr(SESSION.model.config, "logits_scaling", None)
+    sc = getattr(SESSION.cfg, "logits_scaling", None)
     out = []
     for a in range(0, len(items), bs):
         part = items[a:a + bs]

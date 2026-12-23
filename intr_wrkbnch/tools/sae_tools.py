@@ -32,7 +32,9 @@ from ..core.registry import tool
 from ..core.sae import SAE, load_artifact
 from ..core.session import SESSION, parse_hf_ref
 
-Site = Literal["resid_post", "resid_pre", "attn_out", "mlp_out"]
+Site = Literal["resid_post", "resid_pre", "attn_out", "mlp_out",
+               # vision-language models: the same sites on the vision encoder's blocks (per image patch), and the projector's output
+               "vis_resid_post", "vis_resid_pre", "vis_attn_out", "vis_mlp_in", "vis_mlp_out", "vis_mlp_neurons", "vis_attn_heads", "proj_out"]
 SITES = ("resid_post", "resid_pre", "attn_out", "mlp_out")
 SAE_GROUP = "SAE"
 
@@ -53,15 +55,45 @@ def _new_artifact_dir(type_: str, name: str, meta: dict, model: str | None):
 # 1. collect_activations
 # =====================================================================================
 class CollectIn(BaseModel):
-    dataset: str = Field(..., description="corpus dataset", json_schema_extra={"choices": "datasets:corpus"})
-    layer: int = 14
-    site: Site = "resid_post"
-    max_texts: int = 2000
+    dataset: str = Field(..., description="corpus dataset (text sites) or image dataset (vision sites vis_* / proj_out)",
+                         json_schema_extra={"choices": "datasets:corpus,images"})
+    layer: int = Field(14, description="decoder layer, or the vision-encoder block for vis_* sites (ignored for proj_out)")
+    site: Site = Field("resid_post", description="vis_* sites collect the vision encoder's per-patch vectors, proj_out the projector's: "
+                                                 "needs an image dataset; only the vision tower runs, so it is fast")
+    max_texts: int = Field(2000, description="texts (or images, for vision sites)")
     max_length: int = 64
     batch_size: int = 16
     skip_first_token: bool = Field(True, description="drop position 0 (attention-sink / BOS outliers)")
     use_stack: bool = Field(False, description="collect with the current intervention stack applied")
+    patches_per_image: int = Field(0, description="vision sites: random patches kept per image (0 = all, e.g. 729 for LLaVA-interleave)")
+    drop_outlier_patches: bool = Field(True, description="vision sites: drop massive-norm patches (> 8x the median norm), as position 0 is for text")
     name: str = ""
+
+
+def _collect_vision(inp: CollectIn, ctx):
+    """collect_activations for vis_* / proj_out: the vision tower on every picture of an image dataset -> per-patch acts."""
+    from ..core import visacts as VA
+    layer = VA.check_layer(inp.site, inp.layer)
+    files = D.image_files(inp.dataset, inp.max_texts)
+    X, R, info = VA.collect(files, [(layer, inp.site)], per_image=inp.patches_per_image, batch=inp.batch_size,
+                            outlier_x=8.0 if inp.drop_outlier_patches else float("inf"), ctx=ctx)
+    acts = X[:, 0].contiguous()
+    mean_norm = float(acts.float().norm(dim=-1).mean())
+    meta = {"layer": layer, "site": inp.site, "model": SESSION.source, "dataset": inp.dataset, "modality": "vision",
+            "n_rows": int(acts.shape[0]), "n_texts": info["n_images"], "n_images": info["n_images"], "d": int(acts.shape[1]),
+            "mean_norm": mean_norm, "grid": info["grid"], "dropped_outlier_patches": info["dropped_outliers"],
+            "patches_per_image": inp.patches_per_image}
+    name = inp.name or f"acts_{inp.site}{'' if inp.site == 'proj_out' else f'_B{layer}'}_{inp.dataset}"
+    aid, folder = _new_artifact_dir("acts", name, meta, SESSION.source)
+    save_file({"acts": acts, "text_idx": R[:, 0].contiguous(), "token_idx": R[:, 1].contiguous(),
+               "token_id": torch.zeros(len(R), dtype=torch.int32)}, str(folder / "acts.safetensors"))
+    (folder / "texts.json").write_text(json.dumps({"ids": [], "images": [[n, str(p.relative_to(db.DATA / "datasets"))] for n, p in files[:info["n_images"]]],
+                                                   "grid": info["grid"], **({"grids": info["grids"]} if info["grids"] else {})}))
+    (folder / "meta.json").write_text(json.dumps(meta, indent=2))
+    where = "projector output" if inp.site == "proj_out" else f"vision block {layer} {inp.site}"
+    return {"text": f"acts artifact {aid}: {acts.shape[0]} image patches x {acts.shape[1]} from {info['n_images']} images "
+                    f"({where}, {VA.grid_text(info)}, mean norm {mean_norm:.1f}, {info['dropped_outliers']} outlier patches dropped, "
+                    f"{acts.numel() * 2 / 1e6:.1f} MB)", "data": meta, "artifacts": [aid]}
 
 
 @tool("collect_activations", SAE_GROUP, "Collect activations",
@@ -69,6 +101,12 @@ class CollectIn(BaseModel):
       CollectIn, long=True)
 def collect_activations(inp: CollectIn, ctx):
     SESSION.require()
+    img_site = inp.site in SESSION.VIS_SITES or inp.site in SESSION.PROJ_SITES
+    if img_site or D.is_images(inp.dataset):
+        if not img_site:
+            raise ValueError(f"dataset {inp.dataset!r} holds images but site {inp.site!r} is a language-model site: pick a vision site "
+                             f"(vis_resid_post, vis_mlp_out, proj_out ...) or a text dataset")
+        return _collect_vision(inp, ctx)
     if not 0 <= inp.layer < SESSION.n_layers:
         raise ValueError(f"layer {inp.layer} out of range 0..{SESSION.n_layers - 1}")
     texts = [t for t in D.texts(inp.dataset, inp.max_texts) if t and t.strip()]
@@ -132,7 +170,10 @@ def load_acts(aid: int) -> dict:
             raise ValueError(f"artifact {aid} is type {a['type']!r}, not 'acts'")
         folder = Path(a["path"])
         t = load_file(str(folder / "acts.safetensors"))
-        t["ids"] = json.loads((folder / "texts.json").read_text())["ids"]
+        tj = json.loads((folder / "texts.json").read_text())
+        t["ids"] = tj["ids"]
+        t["images"], t["grid"] = tj.get("images"), tj.get("grid")           # vision acts: [[name, path under data/datasets]], (rows, cols)
+        t["grids"] = tj.get("grids")                      # Gemma 4 / Qwen-VL: (rows, cols) per picture; grid is None if they differ
         t["meta"] = a["meta"]
         while len(_ACTS_CACHE) >= 2:
             _ACTS_CACHE.pop(next(iter(_ACTS_CACHE)))
@@ -146,11 +187,16 @@ def load_acts(aid: int) -> dict:
 class _Net(nn.Module):
     """Notebook SAE: encoder Linear(d,n), decoder Linear(n,d,bias=False), b_pre; relu(+L1) or topk."""
 
-    def __init__(self, d: int, n: int, activation: str, k: int):
+    def __init__(self, d: int, n: int, activation: str, k: int, seed: int = 0):
         super().__init__()
         self.activation, self.k = activation, k
-        self.encoder = nn.Linear(d, n)
-        self.decoder = nn.Linear(n, d, bias=False)
+        # nn.Linear's usual uniform init, but from our own generator: the server's global RNG is not touched
+        self.encoder = nn.utils.skip_init(nn.Linear, d, n)
+        self.decoder = nn.utils.skip_init(nn.Linear, n, d, bias=False)
+        g = torch.Generator().manual_seed(seed)
+        with torch.no_grad():
+            for p, fan_in in ((self.encoder.weight, d), (self.encoder.bias, d), (self.decoder.weight, n)):
+                p.uniform_(-fan_in ** -0.5, fan_in ** -0.5, generator=g)
         self.b_pre = nn.Parameter(torch.zeros(d))
         self.normalize_decoder()
 
@@ -182,9 +228,10 @@ class _Net(nn.Module):
 
 
 class _Trainer:
-    def __init__(self, net, acts, lr, batch, l1, device, val_frac=0.05):
+    def __init__(self, net, acts, lr, batch, l1, device, val_frac=0.05, seed=0):
         self.net, self.device, self.batch, self.l1 = net.to(device), device, batch, l1
-        perm = torch.randperm(len(acts))
+        self.g = torch.Generator().manual_seed(seed + 1)       # split, batch order, resampling
+        perm = torch.randperm(len(acts), generator=self.g)
         n_val = max(1, int(len(acts) * val_frac))
         # keep the data on the GPU when it is small enough, else stream batches from CPU
         self.on_dev = acts.numel() * 4 < 1.2e9 and device != "cpu"
@@ -203,7 +250,7 @@ class _Trainer:
     def epoch(self):
         net = self.net
         rec_sum = l0_sum = n = 0.0
-        order = torch.randperm(len(self.trn), device=self.trn.device)
+        order = torch.randperm(len(self.trn), generator=self.g).to(self.trn.device)
         for idx in order.split(self.batch):
             x = self._b(self.trn[idx])
             x_hat, z = net(x)
@@ -228,16 +275,16 @@ class _Trainer:
             return 0
         n_feat, d = net.decoder.weight.shape[1], net.decoder.weight.shape[0]
         cap = int(n_feat * max_frac)
-        sel = torch.randperm(len(self.trn), device=self.trn.device)[:8192]
+        sel = torch.randperm(len(self.trn), generator=self.g)[:8192].to(self.trn.device)
         pool = self._b(self.trn[sel])
-        dead = dead[torch.randperm(len(dead), device=dead.device)[:min(cap, len(pool))]]
+        dead = dead[torch.randperm(len(dead), generator=self.g)[:min(cap, len(pool))].to(dead.device)]
         if not len(dead):
             return 0
         x_hat, _ = net(pool)
         w = (pool - x_hat).norm(dim=-1).pow(2)
-        pick = pool[torch.multinomial(w, len(dead), replacement=False)]
+        pick = pool[torch.multinomial(w.cpu(), len(dead), replacement=False, generator=self.g).to(pool.device)]
         dirs = pick - net.b_pre
-        dirs = dirs + noise * torch.randn_like(dirs) * dirs.norm(dim=-1, keepdim=True) / (d ** 0.5)
+        dirs = dirs + noise * torch.randn(dirs.shape, generator=self.g).to(dirs) * dirs.norm(dim=-1, keepdim=True) / (d ** 0.5)
         dirs /= dirs.norm(dim=-1, keepdim=True).clamp(min=1e-8)
         net.decoder.weight[:, dead] = dirs.T
         net.encoder.weight[dead] = dirs * 0.2
@@ -274,6 +321,7 @@ class TrainIn(BaseModel):
     device: Literal["auto", "cuda", "cpu"] = "auto"
     resample_dead: bool = True
     resample_every: int = Field(5, description="epochs between dead-feature resamples (first window skipped)")
+    seed: int = Field(0, description="same seed and data = same result")
     name: str = ""
 
 
@@ -291,8 +339,8 @@ def train_sae(inp: TrainIn, ctx):
     x = raw * scale
     device = inp.device if inp.device != "auto" else ("cuda" if torch.cuda.is_available() else "cpu")
     ctx.log(f"{len(x)} tokens, d={d}, dict={n_feat}, input_scale={scale:.5f}, device={device}")
-    net = _Net(d, n_feat, inp.activation, inp.k)
-    tr = _Trainer(net, x, inp.lr, inp.batch, inp.l1, device)
+    net = _Net(d, n_feat, inp.activation, inp.k, inp.seed)
+    tr = _Trainer(net, x, inp.lr, inp.batch, inp.l1, device, seed=inp.seed)
     hist = {"recon": [], "L0": [], "val_EV": [], "alive_pct": []}
     n_resampled = 0
     for e in ctx.progress(range(inp.epochs), total=inp.epochs, desc="train SAE"):
@@ -325,20 +373,27 @@ def train_sae(inp: TrainIn, ctx):
     cfg = {"layer": meta["layer"], "site": meta["site"], "model": meta["model"], "activation": inp.activation,
            "k": inp.k if inp.activation == "topk" else None, "input_scale": scale, "d_in": d, "d_sae": n_feat,
            "dataset": meta.get("dataset"), "acts_artifact": inp.acts, "l1": inp.l1 if inp.activation == "relu" else None,
-           "expansion": inp.expansion, "epochs": inp.epochs, "n_tokens": int(len(x))}
+           "expansion": inp.expansion, "epochs": inp.epochs, "n_tokens": int(len(x)), "seed": inp.seed}
+    if meta.get("modality") == "vision":
+        cfg.update(modality="vision", grid=meta.get("grid"))
     sae = SAE.from_notebook_state({k: v.detach().cpu() for k, v in net.state_dict().items()}, cfg)
-    name = inp.name or f"sae_L{meta['layer']}_{meta['site']}_{inp.activation}{n_feat}"
+    name = inp.name or (f"sae_{meta['site']}_B{meta['layer']}_{inp.activation}{n_feat}" if meta.get("modality") == "vision" and meta["site"] != "proj_out"
+                        else f"sae_L{meta['layer']}_{meta['site']}_{inp.activation}{n_feat}")
     sae.cfg["name"] = name
     smeta = dict(cfg, name=name, val_explained_variance=1 - fvu, val_L0=v_l0, dead_frac=dead, dense_count=dense,
                  train_seconds=time.time() - t0)
     aid, folder = _new_artifact_dir("sae", name, smeta, meta["model"])
     sae.save(folder)
     ep = list(range(1, inp.epochs + 1))
+    l0_plot = P.lines({"L0 (train)": hist["L0"]}, ep, "L0 per epoch" + (f" (top-k: exactly k = {inp.k} by construction)" if inp.activation == "topk" else ""), "epoch")
+    if inp.activation == "topk":      # L0 is k every epoch: a zoomed axis only shows float noise (31.9995..32)
+        l0_plot["layout"]["yaxis"] = {**l0_plot["layout"].get("yaxis", {}), "range": [0, inp.k * 1.1]}
     plots = [P.lines({"train recon (sum sq / token)": hist["recon"]}, ep, "Reconstruction loss", "epoch"),
-             P.lines({"L0 (train)": hist["L0"]}, ep, "L0 per epoch", "epoch"),
+             l0_plot,
              P.lines({"val explained variance": hist["val_EV"], "alive features (frac)": [a / 100 for a in hist["alive_pct"]]},
                      ep, "Val explained variance / alive features", "epoch")]
-    text = (f"SAE artifact {aid} '{name}': val explained variance {1 - fvu:.4f}, val L0 {v_l0:.1f}, "
+    unit = "image patches" if meta.get("modality") == "vision" else "tokens"
+    text = (f"SAE artifact {aid} '{name}' on {len(x)} {unit}: val explained variance {1 - fvu:.4f}, val L0 {v_l0:.1f}, "
             f"dead {dead:.1%} ({int(dead * n_feat)}/{n_feat}), dense(>1e-2) {dense}, resampled {n_resampled}, "
             f"{time.time() - t0:.0f}s.\nUse features with direction 'sae:{aid}:<feature>'.")
     return {"text": text, "plots": plots, "data": smeta | {"history": hist}, "artifacts": [aid]}
@@ -642,6 +697,52 @@ def _examples(ix, A, tok, f, k, ctx_n, dedupe):
     return out
 
 
+def _vision_browser(inp: BrowseIn, sae, A: dict, ix: dict, notes: list[str]):
+    """feature_browser for a vision SAE: the top pictures with the strongest patch outlined, plus a (picture, patch, activation) table."""
+    from ..core import visacts as VA
+    d = ix["density"]
+    if inp.feature.strip():
+        feats = [int(x) for x in re.split(r"[,\s]+", inp.feature.strip()) if x]
+    else:
+        band = ((d > 1e-5) & (d <= 1e-2)).nonzero().squeeze(-1)
+        if not len(band):
+            band = (d > 0).nonzero().squeeze(-1)
+        g = torch.Generator().manual_seed(int(time.time()) % 1000)
+        feats = band[torch.randperm(len(band), generator=g)[:3]].tolist()
+    bad = [f for f in feats if not 0 <= f < ix["n_feat"]]
+    if bad:
+        raise ValueError(f"features {bad} out of range 0..{ix['n_feat'] - 1}")
+    grid = tuple(A["grid"]) if A.get("grid") else None
+    files = [(n, db.DATA / "datasets" / p) for n, p in (A.get("images") or [])]
+    grids = A.get("grids")
+    if not (grid or grids) or not files:
+        raise ValueError("these activations have no patch grid / image list (collected before vision support?): collect them again")
+    lines, rows, plots, per, shown = list(notes), [], [], {}, {}
+    for f in feats:
+        lo, hi = ix["bounds"][f].item(), ix["bounds"][f + 1].item()
+        vals, r = ix["val"][lo:hi], ix["row"][lo:hi].long()
+        lines.append(f"=== feature {f} | density {d[f]:.2e} ({hi - lo} patches) | max act {vals.max().item() if hi > lo else 0:.2f} "
+                     f"| use in steering: sae:{inp.sae}:{f}")
+        zf = torch.zeros(ix["N"])
+        zf[r] = vals
+        refs = torch.stack([A["text_idx"].long(), A["token_idx"].long()], 1)
+        items = VA.feature_items(zf, refs, grid, files, inp.k if inp.k <= 10 else 10, grids=grids)
+        shown.update({it["name"]: it["grid"] for it in items if "grid" in it})
+        for n_, it in enumerate(items):
+            lines.append(f"  [{it['act']:7.2f}] {it['name']} patch ({it['r']}, {it['c']})")
+            rows.append([f, n_ + 1, round(it["act"], 3), it["name"], it["r"], it["c"]])
+        if items:
+            plots.append(VA.panel_figure(items, grid, f"feature {f}: top {len(items)} images (outlined = strongest patch, colour = activation over the picture)",
+                                         site=A["meta"]["site"]))
+        if hi > lo:
+            plots.append(P.hist(vals.tolist(), f"feature {f}: activation histogram (nonzero, SAE input scale)", "activation", nbins=40))
+        per[f] = {"density": float(d[f]), "examples": [{k_: v for k_, v in it.items() if k_ not in ("img", "heat")} for it in items]}
+    table = P.table(["feature", "rank", "activation", "image", "patch row", "patch col"], rows)
+    if A["meta"].get("dataset"):          # lets the UI add a "show" box to each row that pops the picture up with the patch outlined
+        table["patch_show"] = VA.patch_show(A["meta"]["dataset"], grid or grids[0], 3, 4, 5, grids=shown, site=A["meta"]["site"])
+    return {"text": "\n".join(lines), "table": table, "plots": plots, "data": per}
+
+
 @tool("feature_browser", SAE_GROUP, "Feature browser",
       "Top activating examples (token in [[ ]]), activation histogram and logit-lens tokens for SAE features.",
       BrowseIn, long=True)
@@ -653,6 +754,8 @@ def feature_browser(inp: BrowseIn, ctx):
     _check_match(sae, A["meta"], notes)
     ix = get_index(inp.sae, inp.acts, ctx)
     d = ix["density"]
+    if A["meta"].get("modality") == "vision":
+        return _vision_browser(inp, sae, A, ix, notes)
     if inp.feature.strip():
         feats = [int(x) for x in re.split(r"[,\s]+", inp.feature.strip()) if x]
     else:

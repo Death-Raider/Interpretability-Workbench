@@ -116,26 +116,38 @@ class HookManager:
         self.s = session
         self.stack: list[Intervention] = []
         self.hidden_stack: list[Intervention] | None = None   # the user's stack while condition() swaps self.stack
+        self.on_change = None    # called after add/remove/toggle/clear (core/persist.py saves the Stack)
+        self._own_hooks: set[int] = set()     # ids of the output hooks registered here (torch never reuses an id)
         self._auto_len = False
         self._prompt_len = 0
         self._offset = 0      # absolute index of the first token in the current forward call
+        self._batch = 1       # rows of the current forward call
         self._sink = None     # (B,) absolute index of each row's first real token (left padding); None = 0
+        self._img = None      # (T0,) bool: which tokens of the prompt (first forward call) are image tokens; for positions "image"/"text"
 
     # ---------- stack management ----------
     def add(self, iv: Intervention) -> Intervention:
         self.stack.append(iv)
+        self._changed()
         return iv
 
     def remove(self, iv_id: int):
         self.stack = [i for i in self.stack if i.id != iv_id]
+        self._changed()
 
     def toggle(self, iv_id: int, enabled: bool | None = None):
         for i in self.stack:
             if i.id == iv_id:
                 i.enabled = (not i.enabled) if enabled is None else enabled
+        self._changed()
 
     def clear(self):
         self.stack = []
+        self._changed()
+
+    def _changed(self):
+        if self.on_change:
+            self.on_change()
 
     def describe(self) -> list[dict]:
         return [i.describe() for i in self.stack]
@@ -145,8 +157,23 @@ class HookManager:
         return [i.describe() for i in (self.stack if self.hidden_stack is None else self.hidden_stack)]
 
     # ---------- position mask ----------
-    def _positions(self, spec, T: int, device) -> torch.Tensor:
+    def _role_mask(self, spec: str, absolute: torch.Tensor, site: str) -> torch.Tensor:
+        """positions "image" / "text": image-token positions of the prompt, or everything else (generated tokens are text)."""
+        if site in self.s.PROJ_SITES or site in self.s.VIS_SITES:      # these sites hold only image patches
+            return torch.full(absolute.shape, spec == "image", dtype=torch.bool, device=absolute.device)
+        if self._img is None:
+            raise ValueError(f"positions {spec!r} needs a prompt with image tokens (a vision-language model with an image set)")
+        if spec == "image" and not bool(self._img.any()):
+            raise ValueError("positions 'image' needs a prompt with image tokens: this prompt has none")
+        img = torch.zeros(absolute.shape, dtype=torch.bool, device=absolute.device)
+        inside = absolute < self._img.shape[0]
+        img[inside] = self._img.to(absolute.device)[absolute[inside]]
+        return img if spec == "image" else ~img
+
+    def _positions(self, spec, T: int, device, site: str = "resid_post") -> torch.Tensor:
         absolute = torch.arange(self._offset, self._offset + T, device=device)
+        if spec in ("image", "text"):
+            return self._role_mask(spec, absolute, site)
         if spec == "all":
             return torch.ones(T, dtype=torch.bool, device=device)
         if spec == "last":
@@ -163,8 +190,10 @@ class HookManager:
     # ---------- the edit itself ----------
     def _apply(self, iv: Intervention, h: torch.Tensor) -> torch.Tensor:
         """h: (B, T, d). Returns edited copy."""
+        if h.dim() == 2:                                  # Qwen-VL's vision blocks are unbatched: (patches, d)
+            return self._apply(iv, h[None])[0]
         B, T, d = h.shape
-        mask = self._positions(iv.positions, T, h.device)
+        mask = self._positions(iv.positions, T, h.device, iv.site)
         if not mask.any():
             return h
         h_in, h = h, h.clone()
@@ -241,6 +270,8 @@ class HookManager:
 
     def _apply_tc(self, iv: Intervention, x_in: torch.Tensor, h: torch.Tensor) -> torch.Tensor:
         """Transcoder edits on one MLP: x_in = MLP input, h = MLP output, both (B, T, d)."""
+        if h.dim() == 2:                                  # Qwen-VL's vision blocks are unbatched
+            return self._apply_tc(iv, x_in[None], h[None])[0]
         T = h.shape[1]
         mask = self._positions(iv.positions, T, h.device)
         if not mask.any():
@@ -270,19 +301,23 @@ class HookManager:
         h[:, mask] = y.to(h.dtype)
         return self._restore_sink(iv, h, h_in)
 
-    def _register_mlp_io(self, layer: int, fn) -> torch.utils.hooks.RemovableHandle:
-        mod = self.s.module_for(layer, "mlp_out")
+    def _register_mlp_io(self, layer: int, fn, site: str = "mlp_out") -> torch.utils.hooks.RemovableHandle:
+        mod = self.s.module_for(layer, site)
 
         def hook(module, args, kwargs, out):
             x_in = args[0] if args else kwargs.get("hidden_states", kwargs.get("x"))
             h, rebuild = self._split(out)
             return rebuild(fn(x_in, h))
-        return mod.register_forward_hook(hook, with_kwargs=True)
+        return self._output_hook(mod, hook, with_kwargs=True)
 
     def _register_tc(self, iv: Intervention) -> list:
         li, si, lo, so = tc_sites(iv.params["tc"])
-        if (li, si, lo, so) == (li, "mlp_in", li, "mlp_out"):          # same MLP block: one hook sees both
+        if (li, si, lo, so) == (li, "mlp_in", li, "mlp_out") and self.s.module_for(li, si) is self.s.module_for(li, so):
+            # same MLP block: one hook sees both (not so with a post-MLP norm, or OPT's fc1 -> fc2)
             return [self._register_mlp_io(iv.layer, lambda xi, h: self._apply_tc(iv, xi, h))]
+        if (li, si, lo, so) == (li, "vis_mlp_in", li, "vis_mlp_out") and self.s.module_for(li, si) is self.s.module_for(li, so):
+            # a vision block's MLP (vision-encoder transcoder); Gemma 4 has a post-MLP norm and goes through the two hooks below
+            return [self._register_mlp_io(iv.layer, lambda xi, h: self._apply_tc(iv, xi, h), "vis_mlp_out")]
         if iv.kind == "tc_tap":                                          # read-only: the input point is enough
             return [self._register(li, si, lambda h: self._apply_tc(iv, h, h))]
         cell: dict = {}
@@ -356,11 +391,34 @@ class HookManager:
             return None
         return hook
 
+    def _batched(self, fn):
+        """OPT runs its MLP on (B*T, d): give fn (B, T, d) and hand the result back in the module's own shape."""
+        def wrapped(h):
+            if h.dim() != 2:
+                return fn(h)
+            new = fn(h.view(self._batch, -1, h.shape[-1]))
+            return None if new is None else new.reshape(h.shape)
+        return wrapped
+
     def _register(self, layer: int, site: str, fn) -> torch.utils.hooks.RemovableHandle:
         mod = self.s.module_for(layer, site)
-        if site in ("resid_pre", "attn_heads", "mlp_neurons", "mlp_in"):
+        if site not in self.s.VIS_SITES and site not in self.s.PROJ_SITES:
+            fn = self._batched(fn)
+        if site in ("resid_pre", "attn_heads", "mlp_neurons", "mlp_in", "vis_resid_pre", "vis_mlp_in", "vis_mlp_neurons", "vis_attn_heads"):
             return mod.register_forward_pre_hook(self._pre_hook(fn), with_kwargs=True)
-        return mod.register_forward_hook(self._post_hook(fn))
+        return self._output_hook(mod, self._post_hook(fn))
+
+    def _output_hook(self, mod, hook, **kw) -> torch.utils.hooks.RemovableHandle:
+        """Forward hook that runs before everybody else's but after the ones registered here earlier. Before: transformers' own
+        hidden-state recorders (vision towers feed hidden_states[k] to the projector) are forward hooks too, and an edit must reach
+        what they record. After: edits apply in Stack order and a capture sees them (a plain prepend=True runs ours backwards)."""
+        hs = mod._forward_hooks
+        mine = [i for i in hs if i in self._own_hooks]
+        handle = mod.register_forward_hook(hook, prepend=True, **kw)
+        for i in reversed(mine):
+            hs.move_to_end(i, last=False)
+        self._own_hooks.add(handle.id)
+        return handle
 
     @torch.no_grad()
     def _weight_inplace(self, iv: Intervention):
@@ -400,7 +458,7 @@ class HookManager:
                 add = (x.index_select(-1, cols).float() * dl).sum(-1)
                 out[..., r] = (out[..., r].float() + add).to(out.dtype)
             return out
-        return mod.register_forward_hook(hook)
+        return self._output_hook(mod, hook)
 
     @staticmethod
     def _masked_linear_hook(mod, masks):
@@ -470,7 +528,7 @@ class HookManager:
             out = output.clone()
             out[..., r0:r1] = (out[..., r0:r1].float() - d).to(out.dtype)
             return out
-        return mod.register_forward_hook(hook)
+        return self._output_hook(mod, hook)
 
     BYPASS_SITE = {"block": "resid_post", "attn": "attn_out", "mlp": "mlp_out"}
 
@@ -486,7 +544,7 @@ class HookManager:
                 x = args[0] if args else kwargs.get("hidden_states")
                 return rebuild(x) if x is not None else None
             return rebuild(torch.zeros_like(h))
-        return mod.register_forward_hook(hook, with_kwargs=True)
+        return self._output_hook(mod, hook, with_kwargs=True)
 
     def _expert_mask_hook(self, iv: Intervention):
         """expert_mask: the MoE router of one layer may not pick these experts; the others share the weight. All tokens."""
@@ -525,12 +583,18 @@ class HookManager:
                 except Exception:
                     am, ids = kwargs.get("attention_mask"), kwargs.get("input_ids")
                     self._offset = int(am.shape[-1] - ids.shape[-1]) if am is not None and ids is not None and am.dim() == 2 else 0
+            ids = kwargs.get("input_ids", args[0] if args else None)
+            self._batch = ids.shape[0] if torch.is_tensor(ids) else 1
             # caller gave no prompt length (teacher forcing): the whole first call is the prompt, so -1 = its last token
             if self._auto_len and self._offset == 0:
                 ids = kwargs.get("input_ids")
                 ids = ids if ids is not None else (args[0] if args else kwargs.get("inputs_embeds"))
                 if ids is not None:
                     self._prompt_len = ids.shape[1]
+            if self._offset == 0:                  # first call of a run: remember which tokens are image tokens
+                ids = kwargs.get("input_ids")
+                tid = self.s.image_token_id if self.s.is_vlm else None
+                self._img = (ids[0] == tid).cpu() if (tid is not None and torch.is_tensor(ids) and ids.dim() == 2) else None
             return None
         return hook
 
@@ -552,6 +616,7 @@ class HookManager:
         self._auto_len = prompt_len is None
         self._offset = 0
         self._sink = sink
+        self._img = None
         captured: dict = {}
         undo = []
         masks_by_module = {}
@@ -578,10 +643,14 @@ class HookManager:
                     handles.append(self._expert_mask_hook(iv))
                 else:
                     handles.append(self._register(iv.layer, iv.site, lambda h, iv=iv: self._apply(iv, h)))
-            for (layer, site) in (capture or []):
+            for (layer, site, *tap) in (capture or []):
+                if tap:                                   # (layer, site, fn): fn sees the activation as it passes (after the edits), nothing is kept
+                    handles.append(self._register(layer, site, tap[0]))
+                    continue
                 captured[(layer, site)] = []
 
                 def grab(h, key=(layer, site)):
+                    h = h[None] if h.dim() == 2 else h        # unbatched Qwen-VL vision blocks
                     captured[key].append((h[:, -1:] if capture_last_only else h).detach().float().cpu())
                     return None
                 handles.append(self._register(layer, site, grab))
@@ -590,6 +659,7 @@ class HookManager:
             self._sink = None
             for h in handles:
                 h.remove()
+                self._own_hooks.discard(h.id)
             for u in reversed(undo):
                 u()
 

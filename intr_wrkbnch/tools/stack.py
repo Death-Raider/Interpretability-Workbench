@@ -16,7 +16,9 @@ from ..core.sae import load_artifact
 from ..core.session import SESSION
 from ..core.vectors import parse_numbers, resolve_direction
 
-Site = Literal["resid_post", "resid_pre", "attn_out", "mlp_out", "attn_heads", "mlp_neurons"]
+Site = Literal["resid_post", "resid_pre", "attn_out", "mlp_out", "attn_heads", "mlp_neurons",
+               # vision-language models: the same sites on vision-encoder blocks, and the projector's output
+               "vis_resid_post", "vis_resid_pre", "vis_attn_out", "vis_mlp_in", "vis_mlp_out", "vis_mlp_neurons", "vis_attn_heads", "proj_out"]
 
 
 def _weight_shape(mod_path: str) -> tuple[int, int]:
@@ -27,10 +29,19 @@ def _weight_shape(mod_path: str) -> tuple[int, int]:
     return w.shape[0], w.shape[1]
 
 
-def parse_layers(s: str) -> list[int]:
-    """'20-33' | '3,10,12' | 'all' | '-1' (negative = from the end)."""
+def site_layers(site: str) -> int:
+    """How many layers a site has: the decoder's, the vision encoder's (vis_*), or 1 for the projector."""
+    if site in SESSION.PROJ_SITES or site in SESSION.VIS_SITES:
+        if not SESSION.is_vlm:
+            raise ValueError(f"site {site!r} needs a vision-language model (e.g. LLaVA)")
+        return 1 if site in SESSION.PROJ_SITES else len(SESSION.vision_layers)
+    return SESSION.n_layers
+
+
+def parse_layers(s: str, n: int | None = None) -> list[int]:
+    """'20-33' | '3,10,12' | 'all' | '-1' (negative = from the end). n = layer count (default: the decoder's)."""
     s = (s or "").strip().lower()
-    n = SESSION.n_layers
+    n = n or SESSION.n_layers
     if s in ("", "all"):
         return list(range(n))
     out = []
@@ -48,9 +59,15 @@ def parse_layers(s: str) -> list[int]:
     return out
 
 
-def parse_positions(s: str):
+def parse_positions(s: str, roles: bool = True):
+    """all | last | prompt | gen | image | text | 3,4,-1. image / text (all image-token positions / all the others) are resolved
+    against the prompt when the edit runs; roles=False refuses them (for tools that need real indices up front)."""
     s = (s or "all").strip().lower()
     if s in ("all", "last", "prompt", "gen"):
+        return s
+    if s in ("image", "text"):
+        if not roles:
+            raise ValueError(f"positions {s!r} is not supported here: use all | last | prompt | gen | indices")
         return s
     return [int(x) for x in s.replace(" ", "").split(",") if x]
 
@@ -86,7 +103,7 @@ class AddIn(BaseModel):
                                                                 "sae_clamp", "ablate_heads", "clt_clamp"]}})
     site: Site = Field("resid_post", json_schema_extra={"show_if": {"kind": ["add", "set_proj", "ablate_dir", "scale", "zero", "set_dims",
                                                                              "patch", "sae_clamp", "ablate_heads"]}})
-    positions: str = Field("all", description="all | last | prompt | gen | 3,4,-1")
+    positions: str = Field("all", description="all | last | prompt | gen | image | text | 3,4,-1 (image / text: the image tokens / every other token, vision-language models)")
     direction: str = Field("random", description="vector:<id> | sae:<id>:<feature> (an SAE feature's decoder direction) | random[:seed] | dim:<i> | paste",
                            json_schema_extra={"choices": "directions", "show_if": {"kind": ["add", "set_proj", "ablate_dir"]}})
     pasted: str = Field("", description="numbers when direction = paste",
@@ -114,7 +131,8 @@ class AddIn(BaseModel):
 
 @tool("stack_add", "Stack", "Add intervention", "Push an edit onto the stack; every later run uses it until removed.", AddIn)
 def stack_add(inp: AddIn, ctx):
-    layers = parse_layers(inp.layers)
+    layers = parse_layers(inp.layers, site_layers(inp.site)) if inp.site in SESSION.PROJ_SITES + SESSION.VIS_SITES \
+        else parse_layers(inp.layers)
     pos = parse_positions(inp.positions)
     dims = [int(x) for x in parse_numbers(inp.dims).tolist()] if inp.dims.strip() else None
     coefs = parse_curve(inp.coef, len(layers))
@@ -181,6 +199,7 @@ class WeightEditIn(BaseModel):
       "weights stay untouched and the edit can be toggled, saved, diffed and removed like any other stack item.", WeightEditIn)
 def stack_weight_edit(inp: WeightEditIn, ctx):
     import re
+    inp.param = SESSION.real_name(inp.param.strip())
     if not inp.param.endswith(".weight"):
         raise ValueError("param must end in .weight")
     mod_path = inp.param[:-len(".weight")]
@@ -206,7 +225,7 @@ def stack_weight_edit(inp: WeightEditIn, ctx):
 class HeadCurveIn(BaseModel):
     layer: int = Field(..., description="the layer whose attention heads to scale")
     factors: str = Field(..., description="one factor per head, e.g. '1,1,0.5,0,...' (1 = unchanged, 0 = off, 2 = doubled). Heads left at 1 add nothing.")
-    positions: str = Field("all", description="all | last | prompt | gen | 3,4,-1")
+    positions: str = Field("all", description="all | last | prompt | gen | image | text | 3,4,-1 (image / text: the image tokens / every other token, vision-language models)")
     label: str = ""
 
 
@@ -214,7 +233,7 @@ class HeadCurveIn(BaseModel):
       "The second level of the layer curve: one factor per head of one layer (scales that head's output before o_proj). Each head whose factor is not 1 "
       "becomes one Stack item.", HeadCurveIn)
 def stack_head_curve(inp: HeadCurveIn, ctx):
-    hd, nh = SESSION.head_dim, SESSION.model.config.num_attention_heads
+    hd, nh = SESSION.head_dim, SESSION.n_heads
     f = [float(x) for x in re.split(r"[,\s;]+", inp.factors.strip()) if x]
     if len(f) != nh:
         raise ValueError(f"need {nh} factors (one per head), got {len(f)}")
@@ -254,6 +273,7 @@ def _rng(txt, n):
       "Stored as a stack item. A forward hook applies the mask without changing the stored weights.", WeightMaskIn)
 def stack_weight_mask(inp: WeightMaskIn, ctx):
     import re
+    inp.param = SESSION.real_name(inp.param.strip())
     if not inp.param.endswith(".weight"):
         raise ValueError("param must end in .weight")
     mod_path = inp.param[:-len(".weight")]

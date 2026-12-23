@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from ..core import db
+from ..core import db, persist
 from ..core.gen import generate
 from ..core.registry import tool
 from ..core.session import SESSION
@@ -17,6 +17,7 @@ class LoadIn(BaseModel):
     source: str = Field("Qwen/Qwen3-0.6B", description="HF repo id, huggingface.co link, local folder, or an uploaded .zip name")
     device: Literal["auto", "cuda", "cpu"] = "auto"
     dtype: Literal["bfloat16", "float16", "float32"] = "bfloat16"
+    restore: bool = Field(False, description="bring back the Stack, image and LoRAs you last had on this model")
 
 
 @tool("load_model", "Model", "Load model", "Load any HF causal LM (replaces the current one).", LoadIn, long=True)
@@ -35,11 +36,23 @@ def load_model(inp: LoadIn, ctx):
         cfgs = list(dest.rglob("config.json"))
         src = str(cfgs[0].parent if cfgs else dest)
     ctx.log(f"loading {src} ...")
+    persist.flush()     # the old model's last change, before it is gone
     info = SESSION.load(src, None if inp.device == "auto" else inp.device, inp.dtype)   # raises: the old model stays
-    ctx.stack.clear()   # interventions are layer-indexed; a new model invalidates them
-    from ..core import lora as _lora
-    _lora.remove()      # adapters belonged to the old model's modules
-    return {"text": f"Loaded {info['source']} on {info['device']}", "data": info}
+    persist.drop_for_new_model()   # edits and adapters are tied to the old model's layers and modules
+    text = f"Loaded {info['source']} on {info['device']}"
+    if inp.restore:
+        r = persist.restore()
+        if r is None:
+            text += ("\nNothing is saved for this model yet." if persist.is_on() else
+                     "\nNothing brought back: saving between sessions is off here (it works in the server, unless WB_RESTORE=0).")
+        else:
+            text += (f"\nBrought back {r['n']} Stack item(s), {r['loras']} LoRA(s)"
+                     + (f" and the image {r['image']}" if r["image"] else "") + ".")
+            text += "".join(f"\nSkipped {x}" for x in r["skipped"])
+            info = SESSION.info()
+    elif persist.has_state():
+        text += "\nA saved Stack, image or LoRA from last time is kept for this model (load with restore ticked) until you change something."
+    return {"text": text, "data": info}
 
 
 class NoIn(BaseModel):
@@ -89,10 +102,91 @@ def gen(inp: GenIn, ctx):
             rows.append(["base (no stack, no LoRA)", generate(inp.prompt, use_stack=False, on_token=tick, **kw)])
         state["phase"] = 1
     if ctx.job and ctx.job.cancel:
+        ctx.job.raised = True
         raise Cancelled()
     edited = generate(inp.prompt, use_stack=True, on_token=tick, **kw)
     if ctx.job and ctx.job.cancel:
+        ctx.job.raised = True
         raise Cancelled()
     lor = f" + LoRA {list(LR.ACTIVE)}" if LR.ACTIVE else ""
     rows.append(["with stack (%d active)%s" % (sum(i.enabled for i in ctx.stack.stack), lor), edited])
-    return {"table": {"columns": ["run", "output"], "rows": rows}}
+    note = ""
+    if any(not str(r[1]).strip() for r in rows):          # an empty cell explained, not left blank
+        note = ("The model ended at once (no tokens)." + ("" if inp.chat else " Chat-tuned models (most VLMs, e.g. LLaVA) "
+                "often only answer inside their chat template: tick chat."))
+        rows = [[r[0], r[1] if str(r[1]).strip() else "(empty)"] for r in rows]
+    return {"text": (note + "\n" if note else "") + edited, "table": {"columns": ["run", "output"], "rows": rows}}
+
+
+class ImageIn(BaseModel):
+    file: str = Field("", description="an uploaded image (png, jpg, ...), or a local file path. Empty = clear the image.",
+                      json_schema_extra={"choices": "uploads", "upload": True})
+    max_side: int = Field(1024, description="if the picture's longer side is bigger than this many pixels, shrink it to this size "
+                                            "(keeps the aspect ratio; the uploaded file is not changed). 0 = keep the original size. "
+                                            "Very large pictures can make dynamic-resolution models (e.g. Qwen-VL) run out of memory.")
+
+
+def image_figure(title: str = "") -> dict | None:
+    """The active image as the model sees it (after the processor's resize/crop), with the patch grid drawn on."""
+    if SESSION.image is None:
+        return None
+    import base64
+    import io
+    img = SESSION.image
+    grid = SESSION.image_grid()
+    ip = getattr(SESSION.processor, "image_processor", None)
+    size = getattr(ip, "crop_size", None) or getattr(ip, "size", None)
+    from ..core.visacts import patched_view
+    view = patched_view(img)                            # Gemma 4 / Qwen-VL: the dynamic size the patch grid covers
+    if view is not None:
+        img = view
+    elif isinstance(size, dict) and size.get("height") and size.get("width"):
+        img = img.resize((size["width"], size["height"]))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    w, h = img.size
+    lay = {"title": {"text": title or f"{SESSION.image_name} ({w}x{h})"}, "margin": {"l": 10, "r": 10, "t": 40, "b": 10},
+           "xaxis": {"visible": False, "range": [0, w]}, "yaxis": {"visible": False, "range": [h, 0], "scaleanchor": "x"},
+           "images": [{"source": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode(), "xref": "x",
+                       "yref": "y", "x": 0, "y": 0, "sizex": w, "sizey": h, "layer": "below"}], "height": 460}
+    shapes = []
+    if grid:
+        r, c = grid
+        shapes += [{"type": "line", "x0": w * j / c, "x1": w * j / c, "y0": 0, "y1": h,
+                    "line": {"color": "rgba(255,255,255,0.35)", "width": 1}} for j in range(1, c)]
+        shapes += [{"type": "line", "x0": 0, "x1": w, "y0": h * i / r, "y1": h * i / r,
+                    "line": {"color": "rgba(255,255,255,0.35)", "width": 1}} for i in range(1, r)]
+    lay["shapes"] = shapes
+    return {"data": [{"type": "scatter", "x": [0, w], "y": [0, h], "mode": "markers", "marker": {"opacity": 0},
+                      "hoverinfo": "skip"}], "layout": lay}
+
+
+@tool("set_image", "Model", "Set image",
+      "Vision-language models: set the image that each <image> in a prompt stands for (every tool then sees it).", ImageIn)
+def set_image(inp: ImageIn, ctx):
+    SESSION.require()
+    if not SESSION.is_vlm:
+        raise ValueError(f"{SESSION.source} is a text-only model: images need a vision-language model (e.g. LLaVA).")
+    f = inp.file.strip()
+    if not f:
+        SESSION.set_image(None)
+        persist.changed()
+        return {"text": "image cleared", "data": SESSION.info()}
+    up = db.DATA / "uploads" / f
+    path = up if up.exists() else Path(f)
+    if not path.exists():
+        raise ValueError(f"no uploaded file or local path {f!r}")
+    from PIL import Image
+    img = Image.open(path).convert("RGB")
+    size0, note = img.size, ""
+    if inp.max_side > 0 and max(img.size) > inp.max_side:
+        img.thumbnail((inp.max_side, inp.max_side), Image.LANCZOS)
+        note = f" Resized from {size0[0]}x{size0[1]} to {img.size[0]}x{img.size[1]} (max side {inp.max_side})."
+    SESSION.set_image(img, name=path.name)
+    persist.changed()
+    grid = SESSION.image_grid()
+    n = len(SESSION.encode(SESSION.image_token)["input_ids"][0]) if SESSION.image_token else None
+    text = (f"Image set: {path.name}. Put <image> in a prompt where the image goes, e.g. "
+            f"\"<image>\\nWhat is in this picture?\"."
+            + (f" One image = {n} tokens" if n else "") + (f" ({grid[0]}x{grid[1]} patch grid)." if grid else ".") + note)
+    return {"text": text, "plots": [image_figure()], "data": SESSION.info()}

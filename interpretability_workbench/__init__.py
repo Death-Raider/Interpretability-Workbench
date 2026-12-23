@@ -11,9 +11,9 @@
 If a workbench server is already running (WB_URL, default http://127.0.0.1:8770), every call goes to it instead, so its
 page shows each change as it happens. The implementation lives in the internal `intr_wrkbnch` package (intr_wrkbnch/api.py).
 """
-from intr_wrkbnch.api import (Result, Stack, WorkbenchError, backend, connect, help, list_tools, load, preview_stack, read,
+from intr_wrkbnch.api import (Result, Stack, WorkbenchError, backend, connect, help, list_tools, load, preview_stack, read, set_image,
                               run, serve, session, stack, start_server, status, stop, stop_server, use_local, wait)
 
-__version__ = "0.1.0"
-__all__ = ["Result", "Stack", "WorkbenchError", "backend", "connect", "help", "list_tools", "load", "preview_stack", "read",
+__version__ = "1.0.0"
+__all__ = ["Result", "Stack", "WorkbenchError", "backend", "connect", "help", "list_tools", "load", "preview_stack", "read", "set_image",
            "run", "serve", "session", "stack", "start_server", "status", "stop", "stop_server", "use_local", "wait"]

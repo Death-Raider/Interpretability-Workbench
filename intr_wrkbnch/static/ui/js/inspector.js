@@ -1,7 +1,7 @@
 // Floating inspectors: one window per selected object (UI_SPEC "Inspector"). Talks to the rest of the UI only via store.js.
 import {addToQueue} from './queue.js';
 import {api, post, del, runTool, toggleEdit, removeEdit} from './api.js';
-import {store, parseId, editClass, loadArtifacts, poll} from './store.js';
+import {store, parseId, editClass, stackWhere, loadArtifacts, poll, PLE, layerItems} from './store.js';
 import {esc, toast, confirmDialog} from './ui.js';
 import {md, renderResult, toolForm, collectForm, darkLayout} from './render.js';
 import {mountMatrix, mountSphere} from './rotview.js';
@@ -13,6 +13,7 @@ const MAX_WINDOWS = 3, WIDTH = 440, TENSOR_N = 16, TENSOR_BIG = 48;
 const CLASS_LABEL = {steer: 'steering', modified: 'values replaced', ablate: 'removal / suppression'};
 const wins = [];
 let root, focused = null, zTop = 1;
+let clickedIn = null;                                  // the window the current click happened in: a link there keeps it enlarged
 
 const st = () => store.state;
 const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html !== undefined) e.innerHTML = html; return e; };
@@ -35,6 +36,7 @@ function makeWin() {
   const w = {el: e, head: e.firstElementChild, body: e.lastElementChild, title: e.querySelector('.insp-title'), key: null, pinned: false, token: 0, run: null, spec: {}, tensorReload: []};
   e.addEventListener('pointerdown', () => focusWin(w), true);
   e.addEventListener('focusin', () => focusWin(w));
+  e.addEventListener('click', () => { clickedIn = w; setTimeout(() => { clickedIn = null; }); }, true);
   e.addEventListener('click', ev => {
     const a = ev.target.closest('[data-a]')?.dataset.a;
     if (a === 'close') closeWin(w);
@@ -114,6 +116,17 @@ function place(w) {
   w.el.style.maxHeight = `${Math.max(220, innerHeight - top - 12)}px`;
 }
 
+/** A weight / neuron picture needs height: a window placed low moves up, but not over the object it belongs to. */
+function makeRoom(w) {
+  if (w.el.classList.contains('big') || innerWidth <= 760 || !w.body.querySelector('.insp-tensor, .ov')) return;
+  const sc = document.getElementById('scene')?.getBoundingClientRect() ?? {top: 0, bottom: innerHeight}, l = w.el.offsetLeft, t = w.el.offsetTop, bottom = Math.min(sc.bottom, innerHeight) - 12;
+  const rect = store.anchorOf?.(w.key) ?? null, beside = !rect || l + WIDTH < rect.left || l > rect.right;
+  let top = Math.max(sc.top + 12, bottom - 720);
+  if (!beside && rect.bottom + 12 <= t) top = Math.max(top, rect.bottom + 12);
+  if (top >= t) return;
+  w.el.style.top = `${top}px`; w.el.style.maxHeight = `${bottom - top}px`;
+}
+
 /** Open (or reuse) the window for an object key. spec = {inputs, note} for tool forms. */
 function open(key, spec) {
   let w = wins.find(x => x.key === key);
@@ -121,9 +134,13 @@ function open(key, spec) {
   w = wins.find(x => !x.pinned);
   if (!w) { if (wins.length >= MAX_WINDOWS) closeWin(wins[0]); w = makeWin(); }
   w.key = key; w.spec = spec || {}; w.el.dataset.key = key;
-  w.el.classList.remove('min', 'big');
-  w.el.querySelectorAll('[data-a=min],[data-a=big]').forEach(b => b.setAttribute('aria-pressed', 'false'));
-  place(w); build(w); focusWin(w);
+  const keepBig = clickedIn === w && w.el.classList.contains('big');     // opened from inside this window (not from the scene or the library)
+  w.el.classList.remove('min');
+  w.el.classList.toggle('big', keepBig);
+  w.el.querySelector('[data-a=min]').setAttribute('aria-pressed', 'false');
+  w.el.querySelector('[data-a=big]').setAttribute('aria-pressed', keepBig);
+  w.el.querySelector('[data-a=big]').setAttribute('aria-label', keepBig ? 'Restore inspector size' : 'Expand inspector');
+  place(w); build(w); makeRoom(w); focusWin(w);
   return w;
 }
 
@@ -141,10 +158,11 @@ const section = (w, title, cls = '') => { const s = el('section', `insp-sec ${cl
 
 async function build(w) {
   const t = ++w.token, key = w.key, p = parseId(key) || {};
-  w.run = null; w.refresh = null; w.tensorReload = []; w.body.replaceChildren();
+  w.run = null; w.refresh = null; w.focusNeuron = null; w.tensorReload = []; w.body.replaceChildren();
   const live = () => w.token === t;
   try {
     if (['mod', 'resid', 'embed', 'unembed', 'final_norm'].includes(p.kind)) buildModel(w, p);
+    else if (p.kind === 'vis' || p.kind === 'vproj') buildVision(w, key);
     else if (p.kind === 'iv') buildIv(w, p.id);
     else if (p.kind === 'art') buildArt(w, p.id);
     else if (p.kind === 'tool') buildTool(w, p.name);
@@ -238,7 +256,9 @@ function buildDataset(w, name) {
 // ---- model objects: facts, tensor, actions
 
 function findModule(L, path) {
-  for (const m of st().structure?.layers?.[L]?.modules || []) {
+  const mods = st().structure?.layers?.[L]?.modules || [];
+  if (path === PLE) return layerItems(mods).find(m => m.name === PLE) ?? null;
+  for (const m of mods) {
     if (m.name === path) return m;
     const c = (m.children || []).find(x => x.name === path);
     if (c) return {...c, children: []};
@@ -339,6 +359,25 @@ function routingSection(w, L, mi) {
 
 let viewPref = 'w';                                   // weights | output, kept when another component is opened
 
+/** The stored tensors of module m and, where outSite = [site, unit word, heading] is given, the "Weights | Output" switch with the output view of block L. */
+function weightsOrOutput(w, m, full, L, outSite) {
+  const vis = outSite?.[0].startsWith('vis_') || outSite?.[0] === 'proj_out';
+  const tog = outSite ? section(w, 'View', 'ov-toggle') : null;
+  const tensorSecs = Object.entries(m.params || {}).map(([k, shape]) => { const sec = section(w, `Tensor · ${k}`); sec.append(weightView(`${full}.${k}`, shape, w)); return sec; });
+  if (!outSite) return;
+  const osec = section(w, `Output · ${outSite[2]}`); let ov = null;
+  tog.innerHTML = '<div class="ov-seg" role="group" aria-label="What to show"><button type="button" data-v="w">Weights</button><button type="button" data-v="o">Output</button></div>'
+    + `<span class="faint ov-note"> weights = the stored numbers · output = what it produced for ${vis ? 'the current picture' : 'a prompt'}; pick units there and scale or switch them off</span>`;
+  const show = v => {
+    viewPref = v; tog.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
+    tensorSecs.forEach(x => { x.hidden = v === 'o'; }); osec.hidden = v === 'w';
+    if (v === 'o' && !ov) { ov = outputView(L, outSite[0], outSite[1], w); osec.append(ov); }
+  };
+  tog.querySelectorAll('button').forEach(b => { b.onclick = () => show(b.dataset.v); });
+  if (outSite[0].endsWith('mlp_neurons')) w.focusNeuron = n => { show('o'); ov.focusUnit(n); w.body.scrollTop += osec.getBoundingClientRect().top - w.body.getBoundingClientRect().top - 8; };
+  show(!tensorSecs.length ? 'o' : viewPref);
+}
+
 function buildModel(w, p) {
   const s = st().structure, L = p.layer;
   let m = null, title = '';
@@ -354,10 +393,11 @@ function buildModel(w, p) {
     return actions(w, [{tool: 'logit_lens'}, {tool: 'layer_stats'}, {tool: 'make_direction', inputs: {layer: L}},
       {tool: 'steer_sweep', inputs: {layers: String(L)}}, {tool: 'collect_activations', inputs: {layer: L}},
       {tool: 'stack_add', label: 'Stack: add here', inputs: {layers: String(L), site: 'resid_post'}},
-      {tool: 'stack_bypass', label: 'Stack: skip this layer', inputs: {layers: String(L), part: 'block'}}]);
+      {tool: 'stack_bypass', label: 'Stack: skip this layer', inputs: {layers: String(L), part: 'block'}},
+      ...(st().model?.vlm ? [{tool: 'image_lens', label: 'Image lens (this layer)', inputs: {site: 'resid_post', layer: L}}, {tool: 'image_attention', label: 'Image attention (this layer)', inputs: {layer: L}}] : [])]);
   }
   if (!m) { facts.insertAdjacentHTML('beforeend', `<p class="muted">Module ${esc(p.path)} not found in layer ${L} of the measured structure.</p>`); return; }
-  const full = p.kind === 'mod' ? `model.layers.${L}.${p.path}` : m.name;
+  const full = p.kind !== 'mod' ? m.name : m.kind === 'group' ? `model.layers.${L} · ${m.children.map(c => c.name).join(', ')}` : `model.layers.${L}.${p.path}`;
   const heads = m.kind === 'attn' ? [['heads', `${s.model.n_heads} (${s.model.n_kv_heads} KV), head_dim ${s.head_dim}`]] : [];
   facts.insertAdjacentHTML('beforeend', kv([['module', `<code>${esc(full)}</code>`], ['type', esc(m.type)], ['kind', esc(m.kind)],
     ['ran in forward pass', m.ran === undefined ? undefined : m.ran ? 'yes' : 'no'], ...heads,
@@ -368,28 +408,15 @@ function buildModel(w, p) {
       const b = el('button', 'link', `${esc(c.name.slice(c.name.lastIndexOf('.') + 1))} <span class="faint">${esc(Object.values(c.params || {}).map(shapeOf).join(' '))}</span>`);
       b.type = 'button'; b.onclick = () => store.select(`mod:${L}:${c.name}`); ch.append(b);
     }
-    section(w, 'Children').append(ch);
+    section(w, m.kind === 'group' ? 'Parts (real modules)' : 'Children').append(ch);
   }
   const moeOwner = p.kind === 'mod' ? (s.layers?.[L]?.modules || []).find(x => x.moe && (p.path === x.name || p.path === `${x.name}.${x.moe.router}` || p.path === `${x.name}.${x.moe.experts}`)) : null;
   if (moeOwner && p.path !== `${moeOwner.name}.${moeOwner.moe.experts}`) routingSection(w, L, moeOwner.moe);
   // what this component produced for a prompt can replace its weights here: MLP parts -> the neurons (input of down_proj), attention parts -> head outputs
   const outSite = p.kind !== 'mod' || moeOwner ? null : (m.kind === 'mlp' || /(^|\.)mlp\.(gate|up|down)_proj$/.test(p.path)) ? ['mlp_neurons', 'neuron', 'MLP neurons (the values that go into down_proj)']
     : (m.kind === 'attn' || /(^|\.)o_proj$/.test(p.path)) ? ['attn_heads', 'head dim', 'attention head outputs (the values that go into o_proj)'] : null;
-  const tog = outSite ? section(w, 'View', 'ov-toggle') : null;
-  const tensorSecs = Object.entries(m.params || {}).map(([k, shape]) => { const sec = section(w, `Tensor · ${k}`); sec.append(weightView(`${full}.${k}`, shape, w)); return sec; });
-  if (outSite) {
-    const osec = section(w, `Output · ${outSite[2]}`); let built = false;
-    tog.innerHTML = '<div class="ov-seg" role="group" aria-label="What to show"><button type="button" data-v="w">Weights</button><button type="button" data-v="o">Output</button></div>'
-      + '<span class="faint ov-note"> weights = the stored numbers · output = what it produced for a prompt; pick units there and scale or switch them off</span>';
-    const show = v => {
-      viewPref = v; tog.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
-      tensorSecs.forEach(x => { x.hidden = v === 'o'; }); osec.hidden = v === 'w';
-      if (v === 'o' && !built) { built = true; osec.append(outputView(L, outSite[0], outSite[1], w)); }
-    };
-    tog.querySelectorAll('button').forEach(b => { b.onclick = () => show(b.dataset.v); });
-    show(!tensorSecs.length ? 'o' : viewPref);
-  }
-  if (p.kind !== 'mod') return;
+  weightsOrOutput(w, m, full, L, outSite);
+  if (p.kind !== 'mod' || m.kind === 'group') return;
   if (moeOwner) {                                    // training buttons for the router / the picked expert / the whole MoE block
     const sub = p.path.slice(moeOwner.name.length + 1), e = st().expertHint;
     const train = (label, targets) => ({tool: 'train_moe', label, inputs: {targets}});
@@ -401,6 +428,76 @@ function buildModel(w, p) {
   }
   actions(w, KIND_ACTIONS(L)[m.kind] || (m.kind === 'proj' || m.kind === 'norm'
     ? [{tool: 'weight_direction', inputs: {}}, {tool: 'weight_compare', inputs: {layers: String(L)}}] : []));
+}
+
+/** Vision-language models: a vision-encoder block (or one of its modules) or the projector, by real parameter name. Facts + stored weights; a block's MLP
+ *  and attention parts can also show what they produced for the current picture (output view). */
+function buildVision(w, key) {
+  const v = st().structure?.vision, [kind, a, ...rest] = key.split(':'), proj = kind === 'vproj';
+  const path = proj ? [a, ...rest].filter(x => x !== undefined && x !== '').join(':') : rest.join(':'), vl = proj ? null : +a;
+  if (!v) { setTitle(w, 'Vision'); w.body.innerHTML = '<p class="muted">This model has no vision encoder.</p>'; return; }
+  const kids = proj ? v.projector.children || [] : v.modules;
+  const find = (list, name) => { for (const c of list) { if (c.name === name) return c; const h = (c.children || []).find(x => x.name === name); if (h) return h; } return null; };
+  let m, full;
+  if (proj) { m = path ? find(kids, path) : v.projector; full = path ? `${v.projector.name}.${path}` : v.projector.name; }
+  else { m = path ? find(kids, path) : {type: `${v.type} block`, kind: 'layer', params: {}, children: kids}; full = `${v.layers_path}.${vl}${path ? '.' + path : ''}`; }
+  setTitle(w, proj ? `projector${path ? ' · ' + path : ''}${m ? ' · ' + m.type : ''}` : `vision block ${vl}${path ? ' · ' + path : ''}${m ? ' · ' + m.type : ''}`);
+  const facts = section(w, 'Facts');
+  if (!m) { facts.insertAdjacentHTML('beforeend', `<p class="muted">Module ${esc(path)} not found in the vision structure.</p>`); return; }
+  const img = st().model?.image, fl = v.feature_layers;
+  facts.insertAdjacentHTML('beforeend', kv([['module', `<code>${esc(full)}</code>`], ['type', esc(m.type)],
+    ...(proj && !path ? [['role', 'maps the vision features into the language model\'s embedding space; its output replaces the image tokens']] : []),
+    ...(!proj && !path ? [['role', `block ${vl} of ${v.n_layers} in the ${esc(v.type)} vision encoder (width ${v.d})${fl?.includes(vl + 1) ? ' · its output is read by the projector' : ''}`]] : []),
+    ...(fl && proj && !path ? [['reads encoder output', `after block ${fl.map(f => f - 1).join(', ')} (hidden state ${fl.join(', ')})`]] : []),
+    ...(img ? [['image', esc(img)]] : []),
+    ...Object.entries(m.params || {}).map(([k, sh]) => [k, shapeOf(sh)])]));
+  if (m.children?.length) {
+    const ch = el('div', 'insp-children');
+    for (const c of m.children) {
+      const nm = c.name.slice(c.name.lastIndexOf('.') + 1), id = proj ? `vproj:${c.name}` : `vis:${vl}:${c.name}`;
+      const b = el('button', 'link', `${esc(nm)} <span class="faint">${esc(Object.values(c.params || {}).map(shapeOf).join(' '))}</span>`);
+      b.type = 'button'; b.onclick = () => store.select(id); ch.append(b);
+    }
+    section(w, 'Children').append(ch);
+  }
+  // MLP parts (CLIP / SigLIP / InternVL fc1 fc2, Qwen-VL fc1 fc2 / gate up down / linear_fc1 linear_fc2, Gemma 4 gate up down) -> its neurons; the attention
+  // module and its output projection (out_proj, projection_layer, proj, o_proj) -> its head outputs
+  const outSite = proj ? ['proj_out', 'dim', 'what the projector hands to the language model (one residual vector per image token)'] : /^mlp(\.((gate|up|down)_proj|(linear_)?fc[12]))?$/.test(path) ? ['vis_mlp_neurons', 'neuron', 'MLP neurons (the values that go into the down projection)']
+    : /^(self_attn|attention|attn)(\.(o_proj|out_proj|projection_layer|proj))?$/.test(path) ? ['vis_attn_heads', 'head dim', 'attention head outputs (the values that go into the output projection)'] : null;
+  weightsOrOutput(w, m, full, proj ? 0 : vl, outSite);
+  visionTrainActions(w, proj, vl, path);
+}
+
+/** Train SAE / transcoder buttons for a vision-encoder block (or the projector): the dictionaries are trained on the image PATCHES of an image dataset,
+ *  so the forms are prefilled with the vision site + block index and the first image dataset (the data of 'Add image dataset' appears there). */
+function visionTrainActions(w, proj, vl, path) {
+  const shown = w.body.lastElementChild;                       // gone once this window shows something else: a late answer must not add another block's buttons
+  api('/api/choices/datasets:images').catch(() => []).then(ds => {
+    if (!shown?.isConnected) return;
+    const dataset = ds[0]?.value, base = dataset ? {dataset} : {};
+    const isMlp = /mlp|feed_forward|fc[12]/.test(path), isAttn = /attn|attention/.test(path);
+    const collect = (site, label) => ({tool: 'collect_activations', label, inputs: {...base, site, layer: proj ? 0 : vl},
+      note: `Runs only the vision encoder on every picture and stores its per-patch vectors at ${site}${proj ? '' : `, block ${vl}`}; then Train SAE on that acts artifact.`});
+    const list = [];
+    if (proj) list.push(collect('proj_out', 'Collect patch activations (projector)'));
+    else if (isMlp) list.push(collect('vis_mlp_out', `Collect MLP-out patches (block ${vl}) for an SAE`),
+      {tool: 'train_transcoder', label: `Train transcoder (block ${vl} MLP)`, inputs: {...base, layer: vl, in_site: 'vis_mlp_in', out_site: 'vis_mlp_out', n_texts: 1500},
+        note: 'Reads the MLP input (after the norm) of this vision block and predicts its output, on image patches. Leave confirm off first for an estimate.'});
+    else if (isAttn) list.push(collect('vis_attn_out', `Collect attention-out patches (block ${vl}) for an SAE`));
+    else list.push(collect('vis_resid_post', `Collect residual patches (block ${vl}) for an SAE`),
+      {tool: 'train_transcoder', label: `Train transcoder (block ${vl} MLP)`, inputs: {...base, layer: vl, in_site: 'vis_mlp_in', out_site: 'vis_mlp_out', n_texts: 1500},
+        note: 'Reads the MLP input (after the norm) of this vision block and predicts its output, on image patches. Leave confirm off first for an estimate.'});
+    const vsite = proj ? 'proj_out' : isMlp ? 'vis_mlp_out' : isAttn ? 'vis_attn_out' : 'vis_resid_post';
+    list.push({tool: 'stack_add', label: proj ? 'Stack: edit the projector output' : `Stack: add at vision block ${vl}`, inputs: proj ? {site: 'proj_out', layers: '0', positions: 'all'} : {site: vsite, layers: String(vl), positions: 'all'},
+        note: 'Applies to every image patch (positions all). The edit is added to the Stack and changes later image runs.'},
+      {tool: 'patch_activations', label: proj ? 'Patch activations (projector)' : `Patch activations (block ${vl})`, inputs: proj ? {site: 'proj_out'} : {site: vsite, layer: vl}},
+      ...(proj ? [{tool: 'image_lens', label: 'Image lens (projector output)', inputs: {site: 'proj_out'}}] : []),
+      {tool: 'image_attention', label: 'Image attention (language-model side)', inputs: {}});
+    list.push({tool: 'train_sae', label: 'Train SAE (on the collected patches)', inputs: {}, note: 'Pick the acts artifact collected above (vision acts are listed with the others).'},
+      {tool: 'dataset_images', label: 'Add image dataset', inputs: {}},
+      {tool: 'transcoder_features', label: 'Browse transcoder features (top images)', inputs: base}, {tool: 'feature_browser', label: 'Browse SAE features (top images)', inputs: {}});
+    actions(w, list);
+  });
 }
 
 function buildModelInfo(w) {
@@ -439,7 +536,7 @@ const summary = iv => ['direction', 'coef', 'value', 'factor', 'dims', 'heads', 
 function ivIdentity(iv) {
   const cls = editClass(iv), pos = TXT(iv.positions);
   return `<p class="insp-ident"><span class="tag ${cls}">${esc(iv.kind)} · ${CLASS_LABEL[cls]}</span> ${esc(summary(iv)) || 'no value params'}
-    <br>where: <b>L${iv.layer} · ${esc(iv.site)} · positions ${esc(pos)}</b> · type: <b>in-place</b> ·
+    <br>where: <b>${stackWhere(iv)} · ${esc(iv.site)} · positions ${esc(pos)}</b> · type: <b>in-place</b> ·
     <span class="tag ${iv.enabled ? 'ok' : ''}">${iv.enabled ? 'applied' : 'off'}</span></p>`;
 }
 
@@ -765,7 +862,12 @@ export function initInspector(container) {
   root = container;
   store.on('selection', id => { if (id) open(id); });
   store.on('openTool', ({name, inputs, note}) => open(`tool:${name}`, {inputs, note}));
-  store.on('structure', () => wins.filter(w => /^(mod|resid|embed|unembed|final_norm)/.test(w.key)).forEach(build));
+  store.on('structure', st => {
+    const nVis = st?.vision?.n_layers | 0, nL = st?.layers?.length | 0;
+    for (const w of wins.filter(w => /^(vis|vproj)/.test(w.key) && !nVis)) closeWin(w);                      // the new model has no vision encoder: its vision windows have nothing to show
+    for (const w of wins.filter(w => /^(mod|resid):\d+/.test(w.key) && +w.key.split(':')[1] >= nL)) closeWin(w);     // a layer the new model does not have
+    wins.filter(w => /^(mod|resid|embed|unembed|final_norm|vis|vproj)/.test(w.key)).forEach(build);
+  });
   store.on('stack', () => wins.forEach(w => w.key?.startsWith('iv:') && w.refresh?.()));
   document.addEventListener('keydown', e => {
     if (e.key !== 'Escape' || e.defaultPrevented || !focused || document.querySelector('.dialog-back')) return;

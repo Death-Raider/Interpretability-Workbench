@@ -107,18 +107,19 @@ def _scale(x: torch.Tensor) -> float:
 # transcoder training
 # =====================================================================================
 def train_transcoder(x_in: torch.Tensor, y: torch.Tensor, n_feat: int, k: int, steps: int, lr: float = 1e-3,
-                     batch: int = 1024, device: str = "cuda", ctx=None, val_frac: float = 0.05, skip: bool = False):
+                     batch: int = 1024, device: str = "cuda", ctx=None, val_frac: float = 0.05, skip: bool = False,
+                     seed: int = 0):
     """TopK transcoder x_in -> y. Returns (Transcoder, history, metrics).
     skip=True adds a dense linear term x_in @ W_skip (init 0, trained jointly): the 'skip transcoder' (Paulo et al. 2025)."""
     d_in, d_out = x_in.shape[1], y.shape[1]
     s_in, s_out = _scale(x_in), _scale(y)
     N = len(x_in)
-    perm = torch.randperm(N)
+    g = torch.Generator().manual_seed(seed)                 # every random draw of the training comes from here
+    perm = torch.randperm(N, generator=g)
     n_val = val_split(N, val_frac, ctx)
     vi, ti = perm[:n_val], perm[n_val:]
     X = (x_in.float() * s_in).to(device)
     Y = (y.float() * s_out).to(device)
-    g = torch.Generator().manual_seed(0)
     W_dec = torch.randn(n_feat, d_out, generator=g)
     W_dec /= W_dec.norm(dim=1, keepdim=True)
     W_enc = torch.randn(d_in, n_feat, generator=g) / d_in ** 0.5
@@ -141,7 +142,7 @@ def train_transcoder(x_in: torch.Tensor, y: torch.Tensor, n_feat: int, k: int, s
 
     rng = range(steps)
     for s in (ctx.progress(rng, desc="train transcoder") if ctx else rng):
-        b = ti_dev[torch.randint(len(ti_dev), (batch,), device=device)]
+        b = ti_dev[torch.randint(len(ti_dev), (batch,), generator=g).to(device)]
         yh, z = fwd(X[b])
         loss = (yh - Y[b]).pow(2).sum(-1).mean()
         opt.zero_grad(set_to_none=True)
@@ -240,12 +241,12 @@ _CC_CACHE: dict[int, Crosscoder] = {}
 def load_crosscoder(aid: int, device: str | None = None) -> Crosscoder:
     from . import db
     if aid not in _CC_CACHE:
-        _CC_CACHE[aid] = Crosscoder.load(db.get_artifact(aid)["path"])
+        _CC_CACHE[aid] = Crosscoder.load(db.get_artifact(aid, "crosscoder")["path"])
     return _CC_CACHE[aid].to(device or SESSION.device).eval().requires_grad_(False)
 
 
 def train_crosscoder(X: torch.Tensor, n_feat: int, k: int, steps: int, lr: float = 1e-3, batch: int = 1024,
-                     device: str = "cuda", ctx=None, val_frac: float = 0.05, shared_bias: bool = False):
+                     device: str = "cuda", ctx=None, val_frac: float = 0.05, shared_bias: bool = False, seed: int = 0):
     """X (N, S, d). Returns (Crosscoder, history, metrics).
 
     shared_bias=True freezes b_in / b_dec at ONE model-space mean (source 0's) for every source. Otherwise the per-source
@@ -254,10 +255,10 @@ def train_crosscoder(X: torch.Tensor, n_feat: int, k: int, steps: int, lr: float
     N, S, d = X.shape
     scales = [_scale(X[:, s]) for s in range(S)]
     Xs = (X.float() * torch.tensor(scales)[None, :, None]).to(device)
-    perm = torch.randperm(N)
+    g = torch.Generator().manual_seed(seed)
+    perm = torch.randperm(N, generator=g)
     n_val = val_split(N, val_frac, ctx)
     vi, ti = perm[:n_val].to(device), perm[n_val:].to(device)
-    g = torch.Generator().manual_seed(0)
     W_dec = torch.randn(n_feat, S, d, generator=g)
     W_dec /= W_dec.flatten(1).norm(dim=1)[:, None, None]
     W_enc = W_dec.permute(1, 2, 0).clone() * 0.1 * (d ** 0.5)  # tied-ish init helps TopK start
@@ -284,7 +285,7 @@ def train_crosscoder(X: torch.Tensor, n_feat: int, k: int, steps: int, lr: float
 
     rng = range(steps)
     for s in (ctx.progress(rng, desc="train crosscoder") if ctx else rng):
-        b = ti[torch.randint(len(ti), (batch,), device=device)]
+        b = ti[torch.randint(len(ti), (batch,), generator=g).to(device)]
         xb = Xs[b]
         xh, z = fwd(xb)
         loss = (xh - xb).pow(2).sum((1, 2)).mean()

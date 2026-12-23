@@ -19,6 +19,7 @@ from ..core import plots as P
 from ..core.conditions import condition
 from ..core.gen import forward, format_prompt, generate, target_logprob
 from ..core.hooks import STACK, Intervention
+from ..core.persist import pack_item, unpack_item
 from ..core.registry import tool
 from ..core.session import SESSION
 from ..core.vectors import load_vector, resolve_direction, save_vector
@@ -260,7 +261,7 @@ def _make_ivs(mode, layers, coefs, u, pos, label):
 def steer_curve(inp: CurveIn, ctx):
     u = _unit(resolve_direction(inp.direction, inp.pasted))
     layers = sorted(parse_layers(inp.layers))
-    pos = parse_positions(inp.positions)
+    pos = parse_positions(inp.positions, roles=False)
     req = parse_curve(inp.curve, len(layers))
     text = format_prompt(inp.prompt, inp.chat)
     allL = list(range(SESSION.n_layers))
@@ -357,7 +358,7 @@ class SweepIn(BaseModel):
 def steer_sweep(inp: SweepIn, ctx):
     u = _unit(resolve_direction(inp.direction, inp.pasted))
     layers = sorted(parse_layers(inp.layers))
-    pos = parse_positions(inp.positions)
+    pos = parse_positions(inp.positions, roles=False)
     coefs = [float(x) for x in inp.coefs.replace(" ", "").split(",") if x]
     text = format_prompt(inp.prompt, inp.chat)
     base = _acts(text, layers)
@@ -434,35 +435,7 @@ class SaveIn(BaseModel):
 
 @tool("stack_save", "Steer", "Save stack", "Save the current intervention stack (with tensors) as a replayable artifact.", SaveIn)
 def stack_save(inp: SaveIn, ctx):
-    from ..core import sae as S
-    items = []
-    for iv in STACK.stack:
-        params = {}
-        for k, v in iv.params.items():
-            if k == "sae":
-                aid = next((a for a, o in S._CACHE.items() if o is v), None)
-                if aid is None:
-                    raise ValueError("cannot save an sae_clamp whose SAE is not a loaded artifact")
-                params["sae_artifact"] = aid
-            elif k == "tc":
-                aid = next((a for a, o in S._CACHE.items() if o is v), None)
-                if aid is None:
-                    raise ValueError("cannot save a transcoder edit whose transcoder is not a loaded artifact")
-                params["tc_artifact"] = aid
-            elif k == "clt":
-                from ..core import clt as K
-                aid = next((a for a, o in K._CACHE.items() if o is v), None)
-                if aid is None:
-                    raise ValueError("cannot save a CLT edit whose CLT is not a loaded artifact")
-                params["clt_artifact"] = aid
-            elif k == "buf":
-                params["buf_group"] = id(v)
-            elif isinstance(v, torch.Tensor):
-                params[k] = v.detach().cpu()
-            else:
-                params[k] = v
-        items.append({"kind": iv.kind, "layer": iv.layer, "site": iv.site, "positions": iv.positions,
-                      "params": params, "label": iv.label, "enabled": iv.enabled})
+    items = [pack_item(iv) for iv in STACK.stack]
     if not items:
         return {"text": "stack is empty; nothing saved"}
     aid = db.add_artifact(inp.name, "stack", SESSION.source, {"n": len(items), "ivs": STACK.describe()}, "")
@@ -487,22 +460,11 @@ class LoadIn(BaseModel):
 
 @tool("stack_load", "Steer", "Load stack", "Replay a saved stack onto the current stack.", LoadIn)
 def stack_load(inp: LoadIn, ctx):
-    from ..core.sae import load_artifact
-    a = db.get_artifact(inp.stack)
+    a = db.get_artifact(inp.stack, "stack")
     items = torch.load(a["path"], weights_only=False)
     if inp.replace:
         STACK.clear()
     bufs = {}
     for it in items:
-        p = dict(it["params"])
-        if "sae_artifact" in p:
-            p["sae"] = load_artifact(int(p.pop("sae_artifact")))
-        if "tc_artifact" in p:
-            p["tc"] = load_artifact(int(p.pop("tc_artifact")))
-        if "clt_artifact" in p:
-            from ..core.clt import load_clt
-            p["clt"] = load_clt(int(p.pop("clt_artifact")))
-        if "buf_group" in p:
-            p["buf"] = bufs.setdefault(p.pop("buf_group"), {})
-        STACK.add(Intervention(it["kind"], it["layer"], it["site"], it["positions"], p, it["label"], it.get("enabled", True)))
+        STACK.add(unpack_item(it, bufs))
     return {"text": f"loaded {len(items)} intervention(s) from stack #{inp.stack}", "data": STACK.describe()}

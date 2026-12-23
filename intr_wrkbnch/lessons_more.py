@@ -508,3 +508,78 @@ A judge that only learned "has numbered steps" gets the trick cases wrong.
                  "- Look at results by case, not only the total.\n"
                  "- Choose layers on a validation file, not by d' and not on the test file.",
 })
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# Vision-language lesson. The lesson list has no per-model conditions, so the intro says what it needs; the numbers are not
+# quoted because it was not measured on a particular VLM: the look_for lines say what to check, not what you will get.
+_VQ = "<image>\nWhat color is the circle? Answer in one word."
+LESSONS_MORE.append({
+    "id": "vision",
+    "title": "Look inside a vision-language model",
+    "time": "~4 min",
+    "intro": r"""
+**Needs a vision-language model** (e.g. a LLaVA or Qwen-VL checkpoint loaded in the Model tab); with a text-only model these steps
+stop with an error that says so, and nothing else in the app is affected.
+
+**Goal:** follow one picture through the model, then break part of the vision encoder and see the answer change.
+
+```
+set_image         → the picture every <image> in a prompt stands for
+image_attention   → which patches does the answering token look at?
+patch_activations → how big are the vision encoder's per-patch vectors?
+stack_add (zero)  → switch the vision attention outputs off
+generate          → ask again: is the answer still right?
+```
+
+The example file `shapes.png` ships with the app (pick it in the upload list, or upload your own picture of a coloured circle and
+use its name; the question assumes there is a circle).
+""",
+    "steps": [
+        {"tool": "set_image", "title": "Set the picture",
+         "inputs": {"file": "shapes.png"},
+         "why": "Every tool that sees an <image> token now uses this picture.",
+         "look_for": "The picture is drawn, with the number of image tokens and the patch grid (rows x columns).",
+         "fields": {"file": "An uploaded image or a local path. Empty clears the image."}},
+        {"tool": "image_attention", "title": "Which patches does the answer look at?",
+         "inputs": {"prompt": _VQ, "chat": True, "layer": -1, "heads": "mean", "query": -1, "use_stack": False},
+         "why": "The last token is where the answer is produced; its attention over the image patches shows where it reads from.",
+         "look_for": "A heat map over the picture and the % of attention per patch. Check whether the bright patches sit on the circle. "
+                     "Try another layer: attention is often diffuse early and more focused later.",
+         "fields": {"prompt": "The question, with <image> where the picture goes. Short answers keep the last token meaningful.",
+                    "chat": "On: wrap in the chat template, as the model is normally used.",
+                    "layer": "-1 = the last decoder layer. Try a middle layer too.",
+                    "heads": "mean = average over all heads.",
+                    "query": "-1 = the last token of the formatted prompt, the one that predicts the first answer word.",
+                    "use_stack": "Off: the plain model."}},
+        {"tool": "patch_activations", "title": "How large are the patch vectors?",
+         "inputs": {"prompt": _VQ, "chat": True, "site": "vis_resid_post", "layer": -1, "unit": -1, "use_stack": False},
+         "why": "A look at the vision encoder itself, before the language model reads anything.",
+         "look_for": "A map of the size (norm) of each patch's vector in the last vision block. A few patches are often much larger "
+                     "than the rest: note whether they are on the circle or on the background.",
+         "fields": {"prompt": "The same prompt as before.", "chat": "On, as before.",
+                    "site": "vis_resid_post: the residual stream after a vision-encoder block.",
+                    "layer": "-1 = the last vision block.",
+                    "unit": "-1 = the norm of the whole vector; a number draws that one coordinate.",
+                    "use_stack": "Off: the plain model."}},
+        {"tool": "stack_add", "title": "Switch off the vision attention outputs",
+         "inputs": {"kind": "zero", "layers": "0-5", "site": "vis_attn_out", "positions": "all", "dims": "", "label": "no vision attn 0-5"},
+         "why": "Zeroing the attention output of the first vision blocks removes what patches learn from each other there.",
+         "look_for": "The edit appears in the stack panel. It stays on until you remove it, so remove it afterwards.",
+         "fields": {"kind": "zero: replace the activations by zeros (all dims when 'dims' is blank).",
+                    "layers": "0-5: the first six vision-encoder blocks (vision site layers count vision blocks, not decoder layers).",
+                    "site": "vis_attn_out: the attention output inside a vision block.",
+                    "positions": "all.", "dims": "Blank = every dimension.",
+                    "label": "A name for the stack item."}},
+        {"tool": "generate", "title": "Ask again with the edit on",
+         "inputs": {"prompt": _VQ, "max_new_tokens": 8, "chat": True, "compare_base": True},
+         "why": "compare_base also runs the plain model, so you see the answer with and without the edit side by side.",
+         "look_for": "Does the edited answer differ from the plain one (a wrong colour, or no sensible answer)? If it does not, "
+                     "try more blocks (e.g. 0-11), or zero vis_mlp_out instead.",
+         "fields": {"prompt": "The same question.", "max_new_tokens": "Short: the answer is one word.",
+                    "chat": "On, as before.", "compare_base": "On: also generate with the stack switched off."}},
+    ],
+    "takeaways": "- image_attention shows where the language model reads the picture; patch_activations shows the vision encoder's own state.\n"
+                 "- Vision sites (vis_*) use vision-block numbers for 'layers', not decoder layers.\n"
+                 "- Remove the stack item when you are done: it changes every later run, including other lessons.",
+})

@@ -95,7 +95,7 @@ class LoRA:
 
     @classmethod
     def load(cls, aid: int) -> "LoRA":
-        a = db.get_artifact(aid)
+        a = db.get_artifact(aid, "lora")
         t = load_file(a["path"])
         named = dict(SESSION.model.named_modules())
         mods = {k: named[k] for k in a["meta"]["modules"]}
@@ -106,9 +106,14 @@ class LoRA:
 ACTIVE: dict[int, LoRA] = {}     # artifact id -> attached adapter on the live model
 
 
+on_change = None      # called after an adapter is applied or removed (core/persist.py)
+
+
 def apply(aid: int):
     if aid not in ACTIVE:
         ACTIVE[aid] = LoRA.load(aid).attach()
+        if on_change:
+            on_change()
     return ACTIVE[aid]
 
 
@@ -116,6 +121,8 @@ def remove(aid: int | None = None):
     for k in ([aid] if aid is not None else list(ACTIVE)):
         if k in ACTIVE:
             ACTIVE.pop(k).detach()
+            if on_change:
+                on_change()
 
 
 def wdir_from_lora(lora: LoRA) -> dict[int, dict[str, torch.Tensor]]:
