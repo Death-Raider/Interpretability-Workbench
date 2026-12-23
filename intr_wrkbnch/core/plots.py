@@ -28,6 +28,12 @@ def heatmap(z, x=None, y=None, title="", xlabel=None, ylabel=None, text=None, co
         tr["text"] = text
         tr["texttemplate"] = "%{text}"
         tr["hovertemplate"] = "%{y} | %{x}<br>%{text} (%{z:.3f})<extra></extra>"
+    if (zmin is None) != (zmax is None):                         # plotly ignores one limit without the other
+        vals = [float(v) for row in z for v in row if v is not None and v == v]
+        if vals and zmin is None and min(vals) < zmax:
+            zmin = min(vals)
+        elif vals and zmax is None and max(vals) > zmin:
+            zmax = max(vals)
     if zmin is not None:
         tr["zmin"] = zmin
     if zmax is not None:

@@ -865,11 +865,14 @@ export function initScene(el) {
   // ---------- light: fibres through the plates (model view) and sparks along the stream (layer / component view)
   const lerpMix = (a, b, t) => new THREE.Color(a).lerp(new THREE.Color(b), t);
   // ---------- the model as measured: residual stream, activations of the prompt, strongest units, layer-to-layer agreement (one prompt, last token)
-  let trace = {key: '', busy: false, data: null, err: ''};
+  let trace = {key: '', busy: false, data: null, err: '', dataKey: '', dataBase: '', moved: false};     // dataKey / dataBase: the state / the model and prompt that `data` was read for
+  const traceBase = () => JSON.stringify([st.structure?.model?.source, st.moe.prompt]);
+  const traceDrawable = () => !!trace.data && trace.dataBase === traceBase() && trace.data.n === nL();    // same model, layers and prompt: may be drawn, if out of date only faded
+  const traceFresh = () => traceDrawable() && !trace.busy && trace.key === traceKey() && trace.dataKey === trace.key;   // only then may its numbers be read as current
   const traceKey = () => `${st.structure?.model?.source}|${st.moe.prompt}|${(st.stack || []).map(i => i.id + ':' + i.enabled).join()}|${JSON.stringify(st.loraState)}`;
   function residInfo(L) {                               // what the trace says about layer L, read at the moment of asking; [] while it is missing or out of date
     const T = trace.data;
-    if (trace.busy || trace.key !== traceKey() || T?.n !== nL()) return [];
+    if (!traceFresh()) return [];
     return [L ? `turned the residual by ${(T.rew[L] * 100).toFixed(0)}% (1 − cosine, last token)` : 'layer 0: nothing before it to compare with',
       `size ${T.norm[L].toFixed(1)}`, ...(T.outliers.length ? [`ignoring huge dims ${T.outliers.join(', ')}`] : [])];
   }
@@ -877,16 +880,22 @@ export function initScene(el) {
   const TRACE_WAIT = 'waiting for the running job to finish…';
   let traceTimer = 0, traceDelay = 3000;
   function ensureTrace(again = false) {
-    const key = traceKey();
+    const key = traceKey(), base = traceBase();
+    if (trace.busy && trace.key !== key) trace.moved = true;    // the answer on its way may be for another state
     if (trace.busy || (trace.key === key && !again)) return;
     clearTimeout(traceTimer); traceTimer = 0;            // a retry that was waiting is replaced by this request
     if (trace.key !== key) { trace.err = ''; traceDelay = 3000; }
-    trace.busy = true; trace.key = key;
+    trace.busy = true; trace.key = key; trace.moved = false;
     const q = encodeURIComponent(st.moe.prompt);
     Promise.all([api('/api/model/act_img?prompt=' + q), api('/api/model/resid_img?prompt=' + q)])
-      .then(([act, res]) => { trace.data = analyse(act, res); trace.busy = false; trace.err = ''; build(); })
+      .then(([act, res]) => {
+        trace.data = analyse(act, res); trace.busy = false; trace.err = ''; trace.dataBase = base; trace.dataKey = trace.moved ? '' : key;
+        if (trace.moved) trace.key = '';                   // changed while it was being read: out of date, ask again
+        build();
+      })
       .catch(e => {
-        trace.busy = false; trace.data = null;
+        trace.busy = false;
+        if (e.status !== 503 || !traceDrawable()) trace.data = null;     // busy: the last beam stays, faded
         if (e.status !== 503) { trace.err = 'could not read the activations: ' + e.message; toast(trace.err, 'err'); build(); return; }
         const told = trace.err === TRACE_WAIT; trace.err = TRACE_WAIT;
         traceTimer = setTimeout(() => ensureTrace(true), traceDelay); traceDelay = Math.min(15000, traceDelay * 2);
@@ -930,7 +939,14 @@ export function initScene(el) {
     });
     for (let q = 0; q < segs; q++) { const i = base + q * 2; out.idx.push(i, i + 1, i + 2, i + 1, i + 3, i + 2); }
   }
-  function buildTrace(T, n) {
+  function fadeBeam(obj) {                              // an out-of-date beam: same shapes, dim (under the bloom threshold), no travelling pulses
+    obj.traverse(o => {
+      const m = o.material; if (!m?.fragmentShader) return;
+      if (m.uniforms.uTime) m.uniforms.uTime = {value: 0};       // at time 0 the pulse sits before layer 0
+      m.fragmentShader = m.fragmentShader.replace(/\}\s*$/, ' gl_FragColor.rgb *= .35; }');
+    });
+  }
+  function buildTrace(T, n, old) {
     const grp = new THREE.Group(), cy = SLAB.h / 2, px = L => slabs[L].position.x, xs0 = px(0), xs1 = px(n - 1), x0 = -4, x1 = xEnd() + 4.5;
     const lo = Math.log(Math.min(...T.norm)), hi = Math.log(Math.max(...T.norm)), rad = L => .28 + .9 * (hi > lo ? (Math.log(T.norm[L]) - lo) / (hi - lo) : .5);
     // (1) the residual stream: a tube through the middle of every plate. thickness = size (log), brightness = how much the layer before that stretch turned it
@@ -960,7 +976,7 @@ export function initScene(el) {
             float i = mix(.02, .55, pow(max(vR, 0.), 1.6)) * (.5 + fr) * (1. + .5 * pulse); gl_FragColor = vec4(uC * min(i, .7), 1.); }`}));   // the pulse scales, so dim stays dim; the cap keeps both faces under the bloom threshold
       tube.frustumCulled = false; tube.renderOrder = 2; target.add(tube);
     };
-    const tg = new THREE.Group(); tg.userData.warp = true; makeTube(tg, cy, cy, 1); world.add(tg);      // the stream stays in every view
+    const tg = new THREE.Group(); tg.userData.warp = true; makeTube(tg, cy, cy, 1); if (old) fadeBeam(tg); world.add(tg);      // the stream stays in every view
     // (2) the plates carry the prompt's activations: a dot per bin (top half attention heads, bottom half MLP neurons), green = +, pink = -
     const texs = [], texOf = L => (texs[L] ??= faceTexture(T.attn[L], T.mlp[L], T.pa, T.pm));
     const faceMat = (tex, v0, vs, cells, solid = 0) => new THREE.ShaderMaterial({uniforms: {uSolid: {value: solid}, uTex: {value: tex}, uPos: {value: TRACE_POS}, uNeg: {value: TRACE_NEG}, uV: {value: new THREE.Vector2(v0, vs)}, uCells: {value: new THREE.Vector2(...cells)}}, transparent: true, depthWrite: false, blending: solid ? THREE.NormalBlending : THREE.AdditiveBlending, side: THREE.DoubleSide,
@@ -1027,13 +1043,15 @@ export function initScene(el) {
           fragmentShader: 'varying vec3 vC; void main(){ float a = smoothstep(.5, .12, length(gl_PointCoord - .5)); gl_FragColor = vec4(vC * a, 1.); }'}));
         dots.frustumCulled = false; dots.renderOrder = 4; gd.add(dots);
       }
+      if (old) fadeBeam(gd);
       world.add(gd); detail.push(gd);
       legendShow.push({title: 'In Layer view', rows: [[SW.dots, 'Dots on a plate', 'attention heads (bigger = stronger output) or the strongest MLP neurons'], [SW.stream, 'Strands', 'what they hand to the ring, where the result is added to the stream'],
         [SW.resid, 'Tile', 'the residual vector between two layers']]});
     }
     troughOff = true;
+    if (old) fadeBeam(grp);
     grp.renderOrder = 2; grp.userData.warp = true; world.add(grp); fibres = grp;
-    legendShow.push({title: 'The stream', rows: [[TUBE_SW, 'Tube', 'the residual stream at the last token: thicker = larger, brighter = the layer just before that stretch turned its direction more (hover a layer for the number)'],
+    legendShow.push({title: old ? 'The stream (from before the last change)' : 'The stream', rows: [[TUBE_SW, 'Tube', `the residual stream at the last token: thicker = larger, brighter = the layer just before that stretch turned its direction more${old ? '' : ' (hover a layer for the number)'}`],
       [SW.dots, 'Dots along it', `what fires at the last token ${JSON.stringify(T.tokens[T.tokens.length - 1])}: heads on top, MLP neurons below; green = positive, pink = negative`],
       [SW.mlp, 'Fine lines', 'the 20 strongest of those in each layer'], [SW.arcs, 'Arcs above', 'two layers whose changes agree (green) or cancel out (pink)']]});
   }
@@ -1074,7 +1092,10 @@ export function initScene(el) {
       })});
     }
     ensureTrace();
-    if (trace.data && trace.data.n === n) buildTrace(trace.data, n); else notes.push(trace.err || 'reading the residual stream and the activations of the prompt…');
+    if (traceDrawable()) {
+      const old = !traceFresh(); buildTrace(trace.data, n, old);
+      if (old) notes.push(`beam from before the last change · ${trace.err || 'reading the new one…'}`);
+    } else notes.push(trace.err || 'reading the residual stream and the activations of the prompt…');
     // expert nodes: one glowing dot per expert on its plate; size = router probability for the chosen token, bright = picked
     if (data) {
       const np = [], ns = [], nc2 = [];
@@ -1323,7 +1344,7 @@ export function initScene(el) {
       const tail = off ? ' · off' : s && s.strength !== 1 ? ` ×${+s.strength.toPrecision(3)}` : '';
       for (const L of m.layers || []) {
         if (!layout[L]) continue;
-        at(L).badges.push({text: `LoRA #${a.id}${tail}`, cls: 'modified', off, oid: `art:${a.id}`});
+        at(L).badges.push({text: `LoRA #${a.id}${tail}`, cls: 'modified', off, oid: `art:${a.id}`, lora: true});
         for (const mod of layers()[L].modules) for (const c of [mod, ...(mod.children || [])])
           // `want` holds full module paths ("model.layers.3.mlp.down_proj") or, without them, leaf names
           if (want.some(w => c.name === w || c.name.split('.').pop() === w || w.endsWith(`.${L}.${c.name}`))) { hl(L, mod.kind, 'modified', off); hl(L, c.name, 'modified', off); }
@@ -1360,7 +1381,14 @@ export function initScene(el) {
         if (!h.off) mesh.material.emissive.set(C[h.cls]).multiplyScalar(.28);
       }
       if (e.heads.length) { const a = modOf(L, 'attn'); if (a) label(new THREE.Vector3((a.x0 + a.x1) / 2, STREAM.y + a.dim.h, 0), [...new Set(e.heads)].join(' '), {cls: 'heads cl-ablate', dy: -22, when: lv => lv !== 'model' && !(bay?.L === +L && bay.mod === a.m.name)}); }
-      e.badges.forEach((b, i) => label(new THREE.Vector3((lay.x0 + lay.x1) / 2, STREAM.y + 7.4, 0), b.text, {oid: b.oid, cls: `badge cl-${b.cls}${b.off ? ' off' : ''}`, dy: -i * 28, when: lv => lv !== 'model'}));
+      // Stack items always; LoRAs: switched-off ones only on the opened layer, several switched-on ones counted in one badge elsewhere
+      const items = e.badges.filter(b => !b.lora), on = e.badges.filter(b => b.lora && !b.off), offs = e.badges.filter(b => b.lora && b.off);
+      const opened = lv => lv === 'component' && st.view.focus?.layer === +L, shown = lv => lv !== 'model';   // asked every frame, so it follows the focus
+      const badge = (b, i, when) => label(new THREE.Vector3((lay.x0 + lay.x1) / 2, STREAM.y + 7.4, 0), b.text, {oid: b.oid, cls: `badge cl-${b.cls}${b.off ? ' off' : ''}`, dy: -i * 28, when});
+      items.forEach((b, i) => badge(b, i, shown));
+      on.forEach((b, i) => badge(b, items.length + i, on.length > 1 ? opened : shown));
+      if (on.length > 1) badge({text: `${on.length} LoRAs`, cls: 'modified'}, items.length, lv => shown(lv) && !opened(lv));
+      offs.forEach((b, i) => badge(b, items.length + on.length + i, opened));
     }
   }
 
@@ -2095,7 +2123,7 @@ export function initScene(el) {
   }
   function buildParts(f, m, at, lab, title) {                       // attention / dense MLP / any module with children
     const flow = [], tint = new THREE.Color(C[m.kind] || C.attn).multiplyScalar(1.6), mine = (edits[f.layer]?.heads || []).map(String);
-    const hd = bay.heads, hn = hd && trace.data?.n === nL() ? headNorms(f.layer, hd.n) : null;
+    const hd = bay.heads, hn = hd && traceFresh() ? headNorms(f.layer, hd.n) : null;
     const qp = bay.nodes.find(n => n.role === 'proj' && /q_proj$|qkv|c_attn$|query/.test(n.key))?.key ?? bay.nodes.find(n => n.role === 'proj')?.key ?? `${f.mod}.q_proj`;
     for (const n of bay.nodes) {
       const p = at[n.key];
@@ -2124,7 +2152,7 @@ export function initScene(el) {
     }
     title(hd ? `L${f.layer} · ${f.mod} opened · ${hd.n} heads · click a part or a head for its weights` : `L${f.layer} · ${f.mod} opened · ${nParts} parts · click one for its weights`,
       {oid: `mod:${f.layer}:${f.mod}`, aria: `L${f.layer} ${f.mod} (the whole block)`});
-    legendShow.push(hd ? `the attention block opened: stream → q / k / v projections (→ q_norm / k_norm) → the ${hd.n} heads (width of a head strand = the norm of its output) → o_proj → back into the stream at the ring`
+    legendShow.push(hd ? `the attention block opened: stream → q / k / v projections (→ q_norm / k_norm) → the ${hd.n} heads ${hn ? '(width of a head strand = the norm of its output) ' : ''}→ o_proj → back into the stream at the ring`
       : 'the block opened: stream → its projections (→ activation) → output projection → back into the stream at the ring');
     return {flow, width: .16};
   }

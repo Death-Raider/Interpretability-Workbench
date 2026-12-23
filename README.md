@@ -173,7 +173,7 @@ iwb.lora.off(a); iwb.lora.on(a); iwb.lora.strength(a, 0.5)
 print(iwb.run("generate", prompt="Explain how a vaccine works.").df())
 ```
 
-`iwb.lora.list()` shows what is attached and `iwb.lora.remove(a)` detaches it. Several LoRAs can be on at once; their changes add up.
+`iwb.lora.list()` shows what is attached and `iwb.lora.remove(a)` detaches it. Several LoRAs can be on at once; their changes add up. **Compare LoRAs** (`lora_compare`, leave `stack` at 0) shows their answers next to the plain model's, how much each changes the predictions, where it changes the weights and how alike the changes are.
 
 To compare base and LoRA inside one tool, use a tool with a version (condition) field, such as `circuit_diff`: put `base` for one side and `lora:<id>` for the other. `lora:<id>` is always that LoRA alone at strength 1.
 

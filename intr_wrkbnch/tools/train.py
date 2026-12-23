@@ -24,14 +24,16 @@ from typing import Literal
 import torch
 import torch.nn.functional as F
 from pydantic import BaseModel, Field
+from safetensors.torch import load_file
 
 from ..core import datasets as D
 from ..core import db
 from ..core import lora as LR
 from ..core import plots as P
+from ..core.conditions import condition
 from ..core.gen import generate
 from ..core.hooks import STACK, Intervention
-from ..core.registry import tool
+from ..core.registry import check_cancel, tool
 from ..core.session import SESSION
 from .stack import parse_layers
 
@@ -609,17 +611,213 @@ def lora_import(inp: ImportIn, ctx):
 
 
 # =====================================================================================
+# show_if: "x*" = starts with x, so these two mean "a stack is picked" / "none is".
+WITH_STACK = {"show_if": {"stack": [f"{d}*" for d in range(1, 10)]}}
+NO_STACK = {"show_if": {"stack": ["0", ""]}}
+PROMPTS = ("Explain how a vaccine works.\n"
+           "What is 17 * 24? Show your steps.\n"
+           "Write a short email asking a colleague for help.\n"
+           "What should I cook tonight with eggs and rice?")
+
+
 class CompareIn(BaseModel):
-    stack: int = Field(0, description="the stack the LoRAs were trained to reproduce",
-                       json_schema_extra={"choices": "artifacts:stack"})
-    loras: str = Field("", description="comma-separated LoRA artifact ids, e.g. 31,33,65")
-    train_dataset: str = Field("corpus_mix", json_schema_extra={"choices": "datasets"})
-    anchor_dataset: str = Field("alpaca_small", json_schema_extra={"choices": "datasets"})
-    n_train: int = Field(400, description="same as in training, so the held-out split is the same")
-    max_length: int = 48
-    new_tokens: int = Field(24, description="continuation length for the generation-side metric")
-    n_prompts: int = Field(24, description="held-out prompts used for the continuation metric")
-    safety: bool = Field(False, description="also run safety_eval per LoRA (~70 s each)")
+    stack: int = Field(0, description="0 = compare the LoRAs with the plain model. A saved stack = score how well LoRAs "
+                                      "trained to copy that stack do it",
+                       json_schema_extra={"optional": True, "choices": "artifacts:stack"})
+    loras: str = Field("", description="comma-separated LoRA artifact ids, e.g. 31,33,65. Without a stack, blank = all "
+                                       "attached LoRAs")
+    prompts: str = Field(PROMPTS, description="one prompt per line; for prompts of several lines, separate them with a "
+                                              "line holding only ---", json_schema_extra={"multiline": True, **NO_STACK})
+    chat: bool = Field(True, description="put each prompt in the chat template", json_schema_extra=NO_STACK)
+    n_texts: int = Field(16, description="texts from anchor_dataset used to measure how much the predictions change "
+                                         "(0 = skip)", json_schema_extra=NO_STACK)
+    train_dataset: str = Field("corpus_mix", json_schema_extra={"choices": "datasets", **WITH_STACK})
+    anchor_dataset: str = Field("alpaca_small", description="unrelated texts: with a stack the anchor set used in "
+                                "training, without one the texts the predictions are compared on",
+                                json_schema_extra={"choices": "datasets"})
+    n_train: int = Field(400, description="same as in training, so the held-out split is the same",
+                         json_schema_extra=WITH_STACK)
+    max_length: int = Field(48, description="tokens read per text")
+    new_tokens: int = Field(24, description="answer length (with a stack: continuation length for the generation-side metric)")
+    n_prompts: int = Field(24, description="held-out prompts used for the continuation metric", json_schema_extra=WITH_STACK)
+    safety: bool = Field(False, description="also run safety_eval per LoRA (~70 s each)", json_schema_extra=WITH_STACK)
+
+
+# ---------------- comparison without a stack ----------------
+def _lora_ids(text: str) -> list[int]:
+    parts = [p.lstrip("#") for p in text.replace(",", " ").split()]
+    if not all(p.isdigit() for p in parts):
+        raise ValueError(f"loras must be artifact ids separated by commas (e.g. 31,33), got {text!r}")
+    ids = list(dict.fromkeys(int(p) for p in parts)) or list(LR.ACTIVE)
+    if not ids:
+        raise ValueError("no LoRAs to compare: put their ids in 'loras' (e.g. 31,33), or attach some with lora_apply "
+                         "and leave it blank")
+    return ids
+
+
+def _split_prompts(text: str) -> list[str]:
+    lines = text.replace("\r\n", "\n").split("\n")
+    if any(l.strip() == "---" for l in lines):
+        blocks = [[]]
+        for l in lines:
+            if l.strip() == "---":
+                blocks.append([])
+            else:
+                blocks[-1].append(l)
+        lines = ["\n".join(b) for b in blocks]
+    return [l.strip() for l in lines if l.strip()]
+
+
+def _read_adapter(aid: int) -> dict:
+    """One LoRA's factors from its file (nothing is attached), checked against the loaded model."""
+    a = db.get_artifact(aid, "lora")
+    who = f"LoRA #{aid} ({a['name']})"
+    wrong = f"{who} was made for {a['model']}, not for the loaded model {SESSION.source}"
+    if aid not in LR.ACTIVE and a["model"] != SESSION.source:
+        raise ValueError(wrong)
+    t = load_file(a["path"])
+    named = dict(SESSION.model.named_modules())
+    mods = {}
+    for k in a["meta"]["modules"]:
+        m = named.get(k)
+        A, B = t[f"{k}.A"], t[f"{k}.B"]
+        if not isinstance(m, torch.nn.Linear) or A.shape[1] != m.in_features or B.shape[0] != m.out_features:
+            raise ValueError(f"{who} does not fit the loaded model at {k}. {wrong}")
+        mods[k] = (A.double(), B.double())
+    return {"label": f"#{aid} {a['name']}", "scale": a["meta"]["alpha"] / a["meta"]["r"], "mods": mods}
+
+
+def _dw_dot(x: dict, y: dict, k: str) -> float:
+    """<dW_x, dW_y> of one module without forming either: trace((B1^T B2)(A2 A1^T)), times both scales."""
+    (a1, b1), (a2, b2) = x["mods"][k], y["mods"][k]
+    return float(((b1.T @ b2) * (a2 @ a1.T).T).sum()) * x["scale"] * y["scale"]
+
+
+@torch.no_grad()
+def _weight_change(ads: dict, ctx) -> tuple[dict, list]:
+    """Per LoRA: ||dW|| / ||W|| over all / each layer's / each module kind's touched modules. Plus the cosine matrix."""
+    named = dict(SESSION.model.named_modules())
+    pre = len(SESSION._paths[0]) + 1
+    w2, sq, out = {}, {}, {}
+    for aid, ad in ctx.progress(list(ads.items()), desc="weight changes"):
+        total, layers, kinds = [0.0, 0.0], {}, {}
+        for k in ad["mods"]:
+            if k not in w2:
+                w2[k] = float(named[k].weight.detach().float().norm()) ** 2
+            sq[aid, k] = max(_dw_dot(ad, ad, k), 0.0)
+            for acc in (total, layers.setdefault(int(k[pre:].split(".")[0]), [0.0, 0.0]),
+                        kinds.setdefault(k.split(".")[-1], [0.0, 0.0])):
+                acc[0] += sq[aid, k]
+                acc[1] += w2[k]
+        ratio = lambda p: (p[0] / p[1]) ** 0.5 if p[1] > 0 else 0.0
+        out[aid] = {"rel_change": ratio(total), "by_layer": {L: ratio(v) for L, v in sorted(layers.items())},
+                    "by_kind": {n: ratio(v) for n, v in kinds.items()}}
+    norm = {i: sum(sq[i, k] for k in ad["mods"]) ** 0.5 for i, ad in ads.items()}
+    cos = []
+    for i, x in ads.items():
+        check_cancel()
+        cos.append([sum(_dw_dot(x, y, k) for k in x["mods"] if k in y["mods"]) / (norm[i] * norm[j])
+                    if norm[i] and norm[j] else 0.0 for j, y in ads.items()])
+    return out, cos
+
+
+@torch.no_grad()
+def _prediction_change(ids: list[int], texts: list[str], max_length: int, ctx):
+    """Next-token predictions on the texts: KL and top-1 agreement of each LoRA with base, and KL between LoRAs.
+    One text at a time, so only K + 1 sets of predictions for one text are ever held."""
+    K = len(ids)
+    kl, agree, between, n = [0.0] * K, [0.0] * K, [[0.0] * K for _ in range(K)], 0
+
+    def lp():
+        with STACK.run(use_stack=False):
+            return torch.log_softmax(SESSION.model(**enc).logits[0].float(), -1).cpu()
+
+    with condition("+".join(f"lora:{i}" for i in ids)):          # restores what was attached, on / off and strength
+        for text in ctx.progress(texts, desc="prediction changes"):
+            enc = {k: v[:, :max_length] if k in ("input_ids", "attention_mask") else v
+                   for k, v in SESSION.encode(text).items()}
+            if not enc["input_ids"].shape[1]:
+                continue
+            for i in ids:
+                LR.ACTIVE[i].enabled = False          # condition() left every other adapter off
+            base = lp()
+            each = []
+            for i in ids:
+                check_cancel()
+                LR.ACTIVE[i].enabled, LR.ACTIVE[i].strength = True, 1.0
+                each.append(lp())
+                LR.ACTIVE[i].enabled = False
+            n += base.shape[0]
+            probs = [x.exp() for x in each]
+            p0 = base.exp()
+            for a, x in enumerate(each):
+                kl[a] += float((p0 * (base - x)).sum())
+                agree[a] += float((base.argmax(-1) == x.argmax(-1)).sum())
+                for b, y in enumerate(each):
+                    if a != b:
+                        between[a][b] += float((probs[a] * (x - y)).sum())
+    n = max(n, 1)
+    return [v / n for v in kl], [v / n for v in agree], [[v / n for v in row] for row in between]
+
+
+def _compare_general(inp: CompareIn, ctx):
+    ids = _lora_ids(inp.loras)
+    ads = {i: _read_adapter(i) for i in ids}                     # every LoRA is checked before any slow work
+    names = [ads[i]["label"] for i in ids]
+    prompts = _split_prompts(inp.prompts)
+    texts = []
+    if inp.n_texts > 0:
+        texts = [t for t in D.texts(inp.anchor_dataset, max(400, inp.n_texts)) if t.strip()][:inp.n_texts]
+    weights, cos = _weight_change(ads, ctx)
+
+    answers = []
+    if prompts:
+        specs = ["base"] + [f"lora:{i}" for i in ids]
+        for n, (spec, who) in enumerate(zip(specs, ["base"] + names), 1):
+            with condition(spec):
+                answers.append([generate(p, inp.new_tokens, use_stack=False, chat=inp.chat) for p in
+                                ctx.progress(prompts, desc=f"answers {n}/{len(specs)}: {who}")])
+
+    pred = _prediction_change(ids, texts, inp.max_length, ctx) if texts else None
+
+    data = {i: {"name": ads[i]["label"], **weights[i]} for i in ids}
+    lines = [f"{len(ids)} LoRA(s) against the plain model (no Stack; each LoRA alone at strength 1)."]
+    for a, i in enumerate(ids):
+        d = data[i]
+        top = sorted(d["by_layer"], key=d["by_layer"].get, reverse=True)[:3]
+        line = f"{names[a]}: weight change {d['rel_change']:.2%} of the touched modules' size"
+        if pred:
+            d["kl_from_base"], d["top1_agree"] = pred[0][a], pred[1][a]
+            line += f"; same top next token as base {pred[1][a]:.0%} (KL {pred[0][a]:.4f})"
+        lines.append(line + f"; most changed layers {', '.join(map(str, top))}.")
+    lines.append("Weight size is only a hint: a small change in the right place can alter the answers a lot, and a large "
+                 "one may do little. Read the answers.")
+    if pred:
+        lines.append(f"Predictions were compared on {len(texts)} texts of {inp.anchor_dataset}.")
+
+    layers = sorted({L for i in ids for L in data[i]["by_layer"]})
+    plots = [P.heatmap([[data[i]["by_layer"].get(L) for L in layers] for i in ids], [f"L{L}" for L in layers], names,
+                       "where each LoRA changes the weights: ||dW|| / ||W||", "layer", zmin=0)]
+    out = {"loras": data, "ids": ids}
+    if len(ids) > 1:
+        out["cosine"] = cos
+        plots.append(P.heatmap(cos, names, names, "cosine between the weight changes", zmin=-1, zmax=1,
+                               colorscale="RdBu", text=[[f"{v:.2f}" for v in r] for r in cos]))
+        if pred:
+            out["kl_between"] = pred[2]
+            plots.append(P.heatmap(pred[2], names, names, "KL(row LoRA || column LoRA) of next-token predictions", zmin=0,
+                                   text=[[f"{v:.3f}" for v in r] for r in pred[2]]))
+    kinds = sorted({k for i in ids for k in data[i]["by_kind"]})
+    by_kind = [[names[a]] + [f"{data[i]['by_kind'][k]:.2%}" if k in data[i]["by_kind"] else "-" for k in kinds]
+               for a, i in enumerate(ids)]
+    res = {"text": "\n".join(lines), "plots": plots, "data": out}
+    change = P.table(["weight change by module"] + kinds, by_kind)
+    if prompts:
+        res["table"] = P.table(["prompt", "base"] + names, [[p] + [col[j] for col in answers] for j, p in enumerate(prompts)])
+        res["table2"] = change
+    else:
+        res["table"] = change
+    return res
 
 
 @torch.no_grad()
@@ -644,14 +842,15 @@ def _cont_kl(fulls, prompts, ivs, max_length):
 
 
 @tool("lora_compare", G, "Compare LoRAs",
-      "Score several LoRAs trained from the same stack on the same held-out data: teacher-forced KL on corpus text, "
-      "KL on the edited model's own continuations, held-out anchor drift, benign-probe drift.", CompareIn, long=True)
+      "Compare LoRAs with the plain model and with each other: answers side by side (the slow part), how much the "
+      "predictions change, which weights change and how alike the changes are. With a saved stack picked: score LoRAs "
+      "trained to copy it.", CompareIn, long=True)
 def lora_compare(inp: CompareIn, ctx):
     SESSION.require()
+    if not inp.stack:
+        return _compare_general(inp, ctx)
     if LR.ACTIVE:
         raise ValueError(f"detach active LoRAs first: {list(LR.ACTIVE)}")
-    if not inp.stack:
-        raise ValueError("pick the saved stack the LoRAs were trained to reproduce")
     ids = [int(x) for x in inp.loras.replace(" ", "").split(",") if x]
     ivs = _load_stack_ivs(inp.stack)
     texts = [t for t in D.texts(inp.train_dataset, inp.n_train) if t.strip()]

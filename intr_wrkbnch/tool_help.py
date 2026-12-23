@@ -1275,7 +1275,7 @@ HELP["lora_apply"] = r"""
 - `lora`: which saved LoRA.
 - `strength`: multiplies the LoRA's weight change. 1 = as trained, 0.5 = half, 2 = double, negative = the opposite direction.
 
-**How to read the output.** The attached LoRA ids, with "(off)" or the strength where it is not 1. Off or removed gives exactly the base model. `distil_stack` and `lora_compare` refuse to run while any LoRA is attached. `generate` still shows a "base" row with LoRAs off. In a tool's condition field, `lora:<id>` always means strength 1.
+**How to read the output.** The attached LoRA ids, with "(off)" or the strength where it is not 1. Off or removed gives exactly the base model. `distil_stack`, and `lora_compare` with a stack picked, refuse to run while any LoRA is attached. `generate` still shows a "base" row with LoRAs off. In a tool's condition field, `lora:<id>` always means strength 1.
 
 **Next step.** `generate`, `safety_eval`.
 """
@@ -1298,17 +1298,26 @@ HELP["lora_import"] = r"""
 """
 
 HELP["lora_compare"] = r"""
-**What it does.** Scores several LoRAs that were trained to copy the same stack, all on the same held-out data, so different training methods or settings can be compared fairly.
+**What it does.** Puts LoRAs next to the plain model and next to each other. It works for any LoRA in the library, imported or trained here. If you pick a saved stack, it instead scores how well LoRAs trained to copy that stack do it.
 
 **When to use it**
-- After training two or more LoRAs from one stack (e.g. `kl_distil` vs `sft` vs `dpo`).
+- You have one or more LoRAs and want to see what they change.
+- You trained several LoRAs from one stack (e.g. `kl_distil` vs `sft` vs `dpo`) and want to know which copies it best.
 
 **Inputs that matter**
-- `stack`: the stack they copy. `loras`: comma-separated ids.
-- `train_dataset`, `anchor_dataset`, `n_train`: **use the same values as in training** so the held-out split matches.
-- `n_prompts` and `new_tokens`: continuation-based metrics. `safety`: also runs `safety_eval` per LoRA (about 70 s each).
+- `loras`: comma-separated ids. Blank = all LoRAs attached now (without a stack).
+- `stack`: leave at 0 for the general comparison.
+- Without a stack: `prompts` (one per line, or separated by a `---` line), `chat`, `new_tokens`, `n_texts` and `anchor_dataset` (the texts the predictions are compared on; `n_texts` 0 skips this).
+- With a stack: `train_dataset`, `anchor_dataset`, `n_train`: **use the same values as in training** so the held-out split matches. `n_prompts`, and `safety` to also run `safety_eval` per LoRA (about 70 s each).
 
-**How to read the output (per LoRA)**
+**How to read the output (without a stack).** Each LoRA is measured alone, at strength 1, with the Stack off. What you had attached comes back afterwards.
+- **Answers side by side**: one row per prompt, the plain model first. This is the part that tells you what changed.
+- **Same top next token as base** and **KL**: 100 percent and 0 mean the predictions on those texts did not change. Lower agreement and higher KL mean a bigger change.
+- **KL between LoRAs**: small = two LoRAs predict much the same.
+- **Weight change by layer and by module**: how big the change is compared with the weights it touches. A hint about where to look, not proof of where the behaviour is.
+- **Cosine**: 1 = two LoRAs push the weights the same way, 0 = unrelated, -1 = opposite. A module only one of them changes counts as 0.
+
+**How to read the output (with a stack, per LoRA)**
 - **Edit reproduced, corpus text**: teacher-forced, as in `distil_stack`.
 - **Edit reproduced, on the edited model's own continuations**: closer to how SFT/DPO are trained; SFT and DPO can look poor on one and not on the other.
 - **Top-1 agreement** with the edited model. The base model already agrees at 74 percent, so only the gain above that is learned behaviour.
@@ -1316,7 +1325,9 @@ HELP["lora_compare"] = r"""
 - Side-by-side generations; optional refusal numbers.
 - A negative "reproduced" means the LoRA went somewhere else entirely.
 
-**Pitfall.** A LoRA trained on prompts that overlap the held-out set contaminates the numbers (the old SFT #33 reported 91 percent agreement for this reason).
+**Cost.** Writing the answers is the slow part: (1 + number of LoRAs) x number of prompts x `new_tokens`. On CPU keep these small.
+
+**Pitfall.** With a stack, a LoRA trained on prompts that overlap the held-out set contaminates the numbers (the old SFT #33 reported 91 percent agreement for this reason).
 
 **Next step.** `weight_compare` between the LoRAs, `circuit_diff`.
 """
