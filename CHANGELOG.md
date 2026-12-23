@@ -26,6 +26,8 @@ All notable changes to this project are written here. The format follows [Keep a
 
 - While the model is busy, the residual beam stays on screen, faded and marked as from before the last change, instead of disappearing.
 - A switched-off LoRA shows its label only on the opened layer, and several switched-on LoRAs share one "N LoRAs" label on the other layers.
+- On a phone the "Above the model" list no longer covers the toolbar.
+- Heatmaps with only a lower colour limit now keep it.
 
 ## [1.0.1] - 2026-12-23
 

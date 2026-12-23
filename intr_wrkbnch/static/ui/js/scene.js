@@ -171,6 +171,8 @@ export function initScene(el) {
   const stage = el.querySelector('.sc-stage'), canvas = stage.querySelector('canvas'), labelsEl = stage.querySelector('.sc-labels');
   const tip = stage.querySelector('.sc-tip'), note = el.querySelector('.sc-note'), overEl = el.querySelector('.sc-over');
   const legend = legendPanel(el, el.querySelector('[data-act=legend]'));
+  const ctlEl = el.querySelector('.sc-ctl');            // on a narrow screen the toolbar wraps: keep the list below its last row
+  try { new ResizeObserver(() => { overEl.style.top = `${Math.max(56, ctlEl.offsetTop + ctlEl.offsetHeight + 4)}px`; }).observe(ctlEl); } catch (e) { /* no ResizeObserver: the CSS position */ }
   const playEl = el.querySelector('.sc-play'), spCard = playEl.querySelector('.sp-card'), spScrub = playEl.querySelector('.sp-scrub'), spRead = playEl.querySelector('.sp-read');
   const ctl = el.querySelector('.sc-ctl'), slider = ctl.querySelector('input'), read = ctl.querySelector('.sc-read');
   const fresh = st.view.span === 4;                           // the store's untouched default: open on the whole model instead
