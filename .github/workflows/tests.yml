@@ -1,0 +1,66 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HF_HUB_OFFLINE: "1"
+      CUDA_VISIBLE_DEVICES: "-1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install CPU torch
+        run: pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Install the package and test needs
+        run: pip install -e . pytest httpx
+
+      - name: Cache Hugging Face files
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface/hub
+          key: hf-small-files-${{ hashFiles('.github/workflows/tests.yml') }}
+
+      # tokenizer / processor / config files only, never weights; both repos are public and ungated
+      - name: Download tokenizer and processor files
+        env:
+          HF_HUB_OFFLINE: "0"
+        run: |
+          python - <<'EOF'
+          from huggingface_hub import snapshot_download
+          for repo in ("Qwen/Qwen3-0.6B", "google/gemma-4-E2B-it"):
+              snapshot_download(repo, allow_patterns=["*.json", "*.txt", "*.model", "*.jinja", "tokenizer*", "preprocessor*"],
+                                ignore_patterns=["*.safetensors", "*.bin"])
+          EOF
+
+      - name: Run the tests
+        # one process per file: the files load different models into the one workbench session
+        run: |
+          status=0
+          for f in tests/test_*.py; do
+            python -m pytest -q -rs "$f" || status=1
+          done
+          exit $status
+
+      - name: Check the UI JavaScript parses
+        run: |
+          tmp="$(mktemp -d)"
+          for f in intr_wrkbnch/static/ui/js/*.js; do
+            out="$tmp/$(basename "$f" .js).mjs"
+            cp "$f" "$out"
+            node --check "$out"
+          done

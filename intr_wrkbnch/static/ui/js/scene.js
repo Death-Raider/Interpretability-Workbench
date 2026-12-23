@@ -862,14 +862,25 @@ export function initScene(el) {
     return [L ? `turned the residual by ${(T.rew[L] * 100).toFixed(0)}% (1 − cosine, last token)` : 'layer 0: nothing before it to compare with',
       `size ${T.norm[L].toFixed(1)}`, ...(T.outliers.length ? [`ignoring huge dims ${T.outliers.join(', ')}`] : [])];
   }
-  function ensureTrace() {
+  // 503 = a job holds the model: not an error. One timer asks again (3 s doubling to 15 s), and the jobs poll asks at once when the job ends.
+  const TRACE_WAIT = 'waiting for the running job to finish…';
+  let traceTimer = 0, traceDelay = 3000;
+  function ensureTrace(again = false) {
     const key = traceKey();
-    if (trace.key === key || trace.busy) return;
-    trace.busy = true; trace.key = key; trace.err = '';
+    if (trace.busy || (trace.key === key && !again)) return;
+    clearTimeout(traceTimer); traceTimer = 0;            // a retry that was waiting is replaced by this request
+    if (trace.key !== key) { trace.err = ''; traceDelay = 3000; }
+    trace.busy = true; trace.key = key;
     const q = encodeURIComponent(st.moe.prompt);
     Promise.all([api('/api/model/act_img?prompt=' + q), api('/api/model/resid_img?prompt=' + q)])
-      .then(([act, res]) => { trace.data = analyse(act, res); trace.busy = false; build(); })
-      .catch(e => { trace.busy = false; trace.data = null; trace.err = 'could not read the activations: ' + e.message; toast(trace.err, 'err'); build(); });
+      .then(([act, res]) => { trace.data = analyse(act, res); trace.busy = false; trace.err = ''; build(); })
+      .catch(e => {
+        trace.busy = false; trace.data = null;
+        if (e.status !== 503) { trace.err = 'could not read the activations: ' + e.message; toast(trace.err, 'err'); build(); return; }
+        const told = trace.err === TRACE_WAIT; trace.err = TRACE_WAIT;
+        traceTimer = setTimeout(() => ensureTrace(true), traceDelay); traceDelay = Math.min(15000, traceDelay * 2);
+        if (!told || trace.key !== traceKey()) build();  // (no rebuild for every further "still busy")
+      });
   }
   function analyse(act, res) {
     const n = res.layers.length, d = res.layers[0].n, R = res.layers.map(l => unb64(l.b64, l.n));
@@ -1524,20 +1535,22 @@ export function initScene(el) {
   // trajectories: each prompt is a path: x = the layer, height = PC1, depth = PC2 of the run's joint PCA; points carry the logit-lens top tokens.
   // logit lens: one line per run: height = P(target) (or the top-1 probability), points carry the top tokens of that layer.
   let focusSel = null, overTop = 0;         // focusSel: key of the focused line/path; overTop: highest y drawn (framing)
-  const TRAJ_Y = 9, TRAJ_S = 3, LENS_H = 6;
+  const TRAJ_Y = 9, TRAJ_S = 3, LENS_H = 6, BAND_GAP = 1;
+  let trajY = TRAJ_Y;                       // centre of the trajectory band in this build: clear of the layer plates and of an opened block
   const artCache = {};                      // saved trajectory set / rotation id -> json | 'loading' | {error}
   let lastItems = [];                       // what the last build drew: [{ov, kind, color, ...}] (overlay list chips)
   function fetchArt(id, path) {
-    if (artCache[id] === undefined) { artCache[id] = 'loading'; api(`/api/artifacts/${id}/${path}`).then(j => { artCache[id] = j; build(); }).catch(e => { artCache[id] = {error: e.message}; build(); }); }
+    if (artCache[id] === undefined) { artCache[id] = 'loading'; api(`/api/artifacts/${id}/${path}`).then(j => { artCache[id] = j; arrived(); }).catch(e => { artCache[id] = {error: e.message}; build(); }); }
     return artCache[id];
   }
+  const arrived = () => { const before = overTop; build(); if (overTop !== before) keepHome(); };      // drawn data came in: the home framing grows with the bands
   const otherModel = d => d?.model && st.model?.source && d.model !== st.model.source ? d.model : '';      // the model a run was made on, when it is not the loaded one
   function overlayItems() {
     const out = [];
     for (const ov of st.overlays) {
       if (ov.kind === 'run') {
         const d = runCache[ov.id];
-        if (d === undefined) { runCache[ov.id] = 'loading'; api(`/api/runs/${ov.id}`).then(x => { runCache[ov.id] = x; build(); }).catch(e => { runCache[ov.id] = {}; if (/404|not found|KeyError/i.test(String(e.message))) store.overlayRemove('run', ov.id); else build(); }); continue; }
+        if (d === undefined) { runCache[ov.id] = 'loading'; api(`/api/runs/${ov.id}`).then(x => { runCache[ov.id] = x; arrived(); }).catch(e => { runCache[ov.id] = {}; if (/404|not found|KeyError/i.test(String(e.message))) store.overlayRemove('run', ov.id); else build(); }); continue; }
         if (d === 'loading' || !d.tool) continue;
         if (otherModel(d)) { if (ov.offFor !== st.model.source) { ov.offFor = st.model.source; ov.hidden = true; } }      // runs of another model start hidden; the eye button shows them (to compare two models)
         else if (ov.offFor) { delete ov.offFor; ov.hidden = false; }                                                 // its own model is back
@@ -1561,12 +1574,12 @@ export function initScene(el) {
     const rel = data.paths.map(p => p.pcs.slice(0, L).map((c, l) => [c[0] - mean[l][0], c[1] - mean[l][1]]));
     // the spread between prompts grows ~100x from early to late layers, so each layer is scaled to its own spread
     const spread = Array.from({length: L}, (_, l) => Math.max(1e-9, ...rel.map(r => Math.max(Math.abs(r[l][0]), Math.abs(r[l][1])))));
-    const at = (l, c) => new THREE.Vector3(sitePoint(l, 'resid_post').x, TRAJ_Y + c[0] / spread[l] * TRAJ_S, c[1] / spread[l] * TRAJ_S);
+    const at = (l, c) => new THREE.Vector3(sitePoint(l, 'resid_post').x, trajY + c[0] / spread[l] * TRAJ_S, c[1] / spread[l] * TRAJ_S);
     it.color = data.colors?.[0] ?? C.accent;
     const ev = (data.explained_variance || []).map(x => `${(x * 100).toFixed(0)}%`);
     it.lines = [];
     data.paths.forEach((p, k) => {
-      const fk = `${it.key}#${k}`, col = data.colors?.[p.prompt] ?? C.accent, dim = focusSel != null && focusSel !== fk, lit = focusSel === fk;
+      const fk = `${it.key}#${k}`, col = data.colors?.[p.prompt % data.colors.length] ?? C.accent, dim = focusSel != null && focusSel !== fk, lit = focusSel === fk;
       const pts = rel[k].map((c, l) => at(l, c)), name = data.prompts[p.prompt] + (p.stack ? ' [stack]' : '');
       const t = tube(pts, col, lit ? .16 : p.stack ? .05 : .09, {opacity: dim ? .12 : p.stack ? .55 : .95});
       const hitT = tube(pts, col, .45, {opacity: 0});              // invisible fat twin: thin lines are hard to click
@@ -1621,8 +1634,10 @@ export function initScene(el) {
     lastItems = overlayItems();
     const trajs = lastItems.filter(i => i.kind === 'traj'), lenses = lastItems.filter(i => i.kind === 'lens');
     overTop = 0;
-    if (trajs.length) { trajs.forEach(buildTraj); overTop = TRAJ_Y + TRAJ_S; }
-    if (lenses.length) { const base = trajs.length ? TRAJ_Y + TRAJ_S + 3 : 7.5; lenses.forEach((it, li) => buildLens(it, li, lenses.length, base)); overTop = base + LENS_H; }
+    const floor = Math.max(SLAB.h, bay ? STREAM.y + bay.hi : 0) + BAND_GAP;      // the plates and an opened block (the residual tiles stay round the stream, well below)
+    trajY = Math.max(TRAJ_Y, floor + TRAJ_S);
+    if (trajs.length) { trajs.forEach(buildTraj); overTop = trajY + TRAJ_S; }
+    if (lenses.length) { const base = trajs.length ? trajY + TRAJ_S + 3 : Math.max(7.5, floor); lenses.forEach((it, li) => buildLens(it, li, lenses.length, base)); overTop = base + LENS_H; }
   }
   // the overlay list: one row per thing drawn above the model
   const overName = ov => {
@@ -2090,7 +2105,7 @@ export function initScene(el) {
   // what the model view has to show: the language model, and (VLM) the vision column behind it with the picture standing at its left end
   function modelBoxes() {
     const B = (x0, y0, z0, x1, y1, z1) => new THREE.Box3(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x1, y1, z1));
-    const lm = B(-7, -1, -SLAB.d / 2, xEnd() + 7, SLAB.h + 1, SLAB.d / 2);
+    const lm = B(-7, -1, -SLAB.d / 2, xEnd() + 7, Math.max(SLAB.h, overTop) + 1, SLAB.d / 2);       // overTop: the bands above the model
     if (!visBlocks()) return [lm];
     const x0 = VIS.endX - (visBlocks() - 1) * VIS.pitch - 1;
     return [lm, B(x0, -1, VIS.z - VIS.d / 2, VIS.projX + 2, VIS.y + VIS.h / 2 + 4, VIS.z + VIS.d / 2 + 2), imgBox ?? B(visX0() + 7 - IMG, 0, VIS.z, visX0() + 7, IMG, VIS.z)];
@@ -2489,10 +2504,17 @@ export function initScene(el) {
     }
     if (seeMode === 1 && actData) loadVisAct(true);
   }
+  // model view -> Layer view: stay on the layers the user is at (under the camera if they moved it, else the selected one, else the last range), never back to L0
+  function lookedAtFirst() {
+    const half = spanOf() >> 1, moved = !homePose || (tween ? tween.b.p : camera.position).distanceTo(homePose) >= 1;
+    if (!moved || !slabs.length) { const L = layersOfSel(st.selection)[0]; return L != null ? L - half : st.view.first; }
+    const x = (tween ? tween.b.t : controls.target).x;
+    return slabs.reduce((best, m, L) => Math.abs(m.position.x - x) < Math.abs(slabs[best].position.x - x) ? L : best, 0) - half;
+  }
   seeBtn?.addEventListener('click', () => {
     seeMode = (seeMode + 1) % 3; if (seeMode === 1) { actData = null; visNoImg = false; if (!visAct?.data) visAct = null; }
     const atVision = visOpenK != null || ['vis', 'vproj'].includes(parseId(st.selection)?.kind);      // the vision blocks are drawn alike in both levels
-    if (seeMode && st.view.level === 'model' && !atVision) { setView({level: 'layer'}); toast('see through works on the detailed blocks: switched to Layer view'); }
+    if (seeMode && st.view.level === 'model' && !atVision) { setView({level: 'layer', first: lookedAtFirst()}); toast('see through works on the detailed blocks: switched to Layer view'); }
     build();
   });
 
@@ -2819,6 +2841,7 @@ export function initScene(el) {
     if (!busy && glowTimer) { clearInterval(glowTimer); glowTimer = null; act = null; imgSweep = null; if (glowRaf) cancelAnimationFrame(glowRaf); glowRaf = null; drawGlow(); }
   }
   store.on('jobs', glowSync);
+  store.on('jobs', () => { if (traceTimer && !(st.jobs || []).some(j => j.status === 'running')) { traceDelay = 3000; ensureTrace(true); } });
 
   // ---------- reveal: bring the selected object into view (layer level), widening the span for multi-layer objects
   const visOfIv = id => { for (const [k, e] of Object.entries(visEdits)) if (e.badges.some(b => b.oid === `iv:${id}`)) return k === 'proj' ? 'proj' : +k; return null; };   // vision block K | 'proj' | null

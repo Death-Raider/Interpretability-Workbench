@@ -4,7 +4,7 @@ export async function api(url, opts = {}) {
   const r = await fetch(url, opts);
   let j = null;
   try { j = await r.json(); } catch { /* non-JSON */ }
-  if (!r.ok) throw new Error((j && (j.error || j.detail)) || `${r.status} ${r.statusText}`);
+  if (!r.ok) throw Object.assign(new Error((j && (j.error || j.detail)) || `${r.status} ${r.statusText}`), {status: r.status});
   return j;
 }
 
