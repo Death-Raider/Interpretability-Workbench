@@ -219,7 +219,7 @@ class _Local:
     def status(self) -> dict:
         from .core import lora
         return {"model": self.SESSION.info(), "stack": self.STACK.user_view(), "active_loras": list(lora.ACTIVE),
-                "jobs": [j.view() for j in self.R.JOBS.values() if j.status == "running"]}
+                "lora_state": lora.state(), "jobs": [j.view() for j in self.R.JOBS.values() if j.status == "running"]}
 
     def _autoload(self, name: str):
         """Like the server's start-up: the first run that needs a model loads WB_MODEL (unless WB_AUTOLOAD=0)."""
@@ -519,6 +519,46 @@ class Stack:
 
 
 stack = Stack()
+
+
+# ---------------------------------------------------------------- LoRAs
+class Loras:
+    """Saved LoRAs on the live model, shared with the web app. `item` is an artifact id or a dict from list()."""
+
+    def add(self, source, subfolder="", name: str | None = None, attach: bool = True):
+        """Import a Hugging Face PEFT LoRA (folder or repo id) for the loaded model and attach it. Returns its id, or a
+        list of ids when `subfolder` names several ("a, b", a list, or "all")."""
+        r = run("lora_import", source=str(source), subfolder=subfolder, name=name or "", attach=attach)
+        ids = r["artifacts"]
+        return ids[0] if len(ids) == 1 else ids
+
+    def _do(self, action: str, item, **kw):
+        return run("lora_apply", action=action, lora=int(item["id"] if isinstance(item, dict) else item), **kw)
+
+    def on(self, item):
+        """Switch on (attaches it first if needed); its strength is kept."""
+        self._do("apply", item)
+
+    def off(self, item):
+        """Switch off: exactly the base model, the LoRA stays attached."""
+        self._do("disable", item)
+
+    def strength(self, item, x: float):
+        self._do("strength", item, strength=float(x))
+
+    def remove(self, item):
+        self._do("remove", item)
+
+    def list(self) -> list[dict]:
+        """Attached LoRAs: [{"id", "name", "enabled", "strength"}]."""
+        return status()["lora_state"]
+
+    def __repr__(self):
+        rows = [f"  #{x['id']} {'on ' if x['enabled'] else 'off'} strength {x['strength']:g}  {x['name']}" for x in self.list()]
+        return "<LoRAs\n" + "\n".join(rows) + "\n>" if rows else "<LoRAs: none attached>"
+
+
+lora = Loras()
 
 
 # ---------------------------------------------------------------- web app

@@ -8,6 +8,8 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ### Added
 
+- Bring your own LoRA: the new `lora_import` tool (library button **Import a LoRA**) reads a Hugging Face PEFT adapter from a folder or a repo, and `lora_apply` can switch it on or off and set its strength. Python: `iwb.lora.add / on / off / strength / remove / list`. 86 tools.
+- Attached LoRAs have an on/off switch and a strength box in the Stack panel; restarts bring both back.
 - `patch_trajectory` (Vision, "Patch trajectories"): follows image patches, or a box of them, through every vision block and then the language model at their image tokens. Drawn above the model with the patches outlined on the picture, optionally without and with the Stack, and can be saved as a trajectory set.
 - `scale` takes `factors`, one multiplier per entry of `dims`, as an alternative to `factor` (form field, `iwb.stack.push("scale", ..., factors=[0, 0.5])`). One Stack item, one switch.
 - Mixture-of-experts experts have an Output view (one expert's neurons per prompt token, with the tokens the router sent to it marked), and the new Stack kind `expert_scale` multiplies chosen neurons of one expert. 1.0.x does not know this kind.
@@ -16,6 +18,7 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ### Compatibility
 
+- A LoRA's modules now light up in the 3D view (before, only its badge showed).
 - Saved Stacks and saved stack artifacts from 1.0.x load unchanged. **1.0.x cannot read Stacks saved with `factors`.**
 
 ## [1.0.1] - 2026-12-23

@@ -72,6 +72,6 @@ input[type=number] { font-family: var(--mono); font-variant-numeric: tabular-num
 .tag.ablate { color: var(--ablate); border-color: var(--ablate); background: var(--ablate-soft); }
 .tag.ok { color: var(--ok); border-color: var(--ok); background: var(--ok-soft); }
 .tag.accent { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
-.err { color: var(--danger); }
+.err { color: var(--danger); overflow-wrap: anywhere; }
 .scroll { overflow: auto; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }

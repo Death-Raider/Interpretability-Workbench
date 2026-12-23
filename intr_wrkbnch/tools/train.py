@@ -5,7 +5,8 @@ distil_stack   train a LoRA so the model WITHOUT the stack behaves like the mode
                anchor prompts). mode "sft" = ordinary fine-tuning on the edited model's own
                generations; mode "dpo" = preference training with chosen = edited model's
                generation, rejected = base model's generation, reference = base model. confirm=False only ESTIMATES time + memory (3 real steps).
-lora_apply     attach / detach saved LoRAs on the live model (every tool then sees them)
+lora_apply     attach / detach saved LoRAs on the live model (every tool then sees them), switch them on / off, set strength
+lora_import    bring a Hugging Face PEFT LoRA (folder or repo) in as a saved LoRA
 safety_eval    refusal + side-effect check: base vs current (stack + active LoRAs); runs
                automatically after distil_stack and stack_save.
 
@@ -541,22 +542,70 @@ def distil_stack(inp: DistilIn, ctx):
 
 # =====================================================================================
 class ApplyIn(BaseModel):
-    action: Literal["apply", "remove", "remove_all", "list"] = "apply"
-    lora: int = Field(0, json_schema_extra={"choices": "artifacts:lora", "show_if": {"action": ["apply", "remove"]}})
+    action: Literal["apply", "remove", "remove_all", "list", "enable", "disable", "strength"] = "apply"
+    lora: int = Field(0, json_schema_extra={"choices": "artifacts:lora",
+                                            "show_if": {"action": ["apply", "remove", "enable", "disable", "strength"]}})
+    strength: float = Field(1.0, allow_inf_nan=False, description="multiplies the LoRA's weight change; 1 = as trained, 0 = none",
+                            json_schema_extra={"show_if": {"action": ["apply", "strength"]}})
 
 
 @tool("lora_apply", G, "Apply / remove LoRA",
-      "Attach a saved LoRA to the live model (all tools then use it) or detach it. Detaching restores the model exactly.",
+      "Attach a saved LoRA to the live model (all tools then use it), switch it on or off, change its strength, or detach it. "
+      "Off or detached gives exactly the base model.",
       ApplyIn)
 def lora_apply(inp: ApplyIn, ctx):
     if inp.action == "apply":
         LR.apply(inp.lora)
+        LR.set_state(inp.lora, True, inp.strength if "strength" in inp.model_fields_set else None)
     elif inp.action == "remove":
         LR.remove(inp.lora)
     elif inp.action == "remove_all":
         LR.remove()
-    act = [{"id": k, "name": db.get_artifact(k)["name"], "params": v.n_params()} for k, v in LR.ACTIVE.items()]
-    return {"text": f"active LoRAs: {[a['id'] for a in act] or 'none'}", "data": act}
+    elif inp.action == "enable":
+        LR.set_state(inp.lora, enabled=True)
+    elif inp.action == "disable":
+        LR.set_state(inp.lora, enabled=False)
+    elif inp.action == "strength":
+        LR.set_state(inp.lora, strength=inp.strength)
+    act = [dict(s, params=LR.ACTIVE[s["id"]].n_params()) for s in LR.state()]
+    said = [f"{a['id']}" + ("" if a["enabled"] else " (off)") + ("" if a["strength"] == 1 else f" (strength {a['strength']:g})")
+            for a in act]
+    return {"text": f"active LoRAs: {'[' + ', '.join(said) + ']' if said else 'none'}", "data": act}
+
+
+# =====================================================================================
+class ImportIn(BaseModel):
+    source: str = Field("", description="folder with adapter_config.json + adapter_model.safetensors, or a Hugging Face repo id")
+    subfolder: str = Field("", description="blank = the root; a name, a comma list (1-Rq-only, 2-Mt-only) or 'all'")
+    name: str = Field("", description="name in the library (blank = folder name)")
+    attach: bool = Field(False, description="attach to the live model right after importing")
+
+
+@tool("lora_import", G, "Import a LoRA",
+      "Bring a Hugging Face PEFT LoRA (a folder or a repo) into the library for the loaded model. Then switch it on, off or "
+      "change its strength like any saved LoRA.", ImportIn, long=True)
+def lora_import(inp: ImportIn, ctx):
+    SESSION.require()
+    items, warns = LR.resolve_peft(inp.source, inp.subfolder)
+    done = LR.import_many(items, inp.name.strip() or None)
+    rows = []
+    for aid, reused in done:
+        a = db.get_artifact(aid)
+        m = a["meta"]
+        if m.get("warning") and m["warning"] not in warns:
+            warns.append(m["warning"])
+        if inp.attach:
+            LR.apply(aid)
+            LR.set_state(aid, enabled=True)
+        rows.append([aid, a["name"], m["rank"], len(m["modules"]), "already imported" if reused else "imported"])
+    text = "\n".join(f"LoRA #{r[0]} '{r[1]}': {r[4]}, rank {r[2]}, {r[3]} modules" + (", attached" if inp.attach else "")
+                     for r in rows)
+    text += "".join(f"\nWarning: {w}" for w in warns)
+    if not inp.attach:
+        text += "\nSwitch it on with lora_apply."
+    ids = [a for a, _ in done]
+    return {"text": text, "table": P.table(["id", "name", "rank", "modules", "status"], rows),
+            "data": {"loras": ids, "warnings": warns}, "artifacts": ids}
 
 
 # =====================================================================================

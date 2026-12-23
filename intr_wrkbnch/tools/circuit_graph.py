@@ -85,7 +85,7 @@ def _effective_weight(mod) -> torch.Tensor:
         if l.enabled:
             for k, m in l.modules.items():
                 if m is mod:
-                    W = W + (l.B[k] @ l.A[k]).detach().float().cpu() * l.scale
+                    W = W + (l.B[k] @ l.A[k]).detach().float().cpu() * (l.scale * l.strength)
     return W
 
 

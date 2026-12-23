@@ -202,7 +202,8 @@ def _write(source: str):
             _saved_image = key
         image = {"name": str(SESSION.image_name), "png": png.name}
     tmp = path.with_name(path.name + ".tmp")
-    torch.save({"source": source, "items": items, "image": image, "loras": [int(a) for a in LR.ACTIVE]}, str(tmp))
+    torch.save({"source": source, "items": items, "image": image, "loras": [int(a) for a in LR.ACTIVE],
+                "lora_state": {int(a): [bool(v.enabled), float(v.strength)] for a, v in LR.ACTIVE.items()}}, str(tmp))
     os.replace(tmp, path)
     if image is None:
         png.unlink(missing_ok=True)
@@ -263,7 +264,8 @@ def restore() -> dict | None:
                     skipped.append(f"image {s['image'].get('name')!r}: {e}")
             for aid in s["loras"]:
                 try:
-                    LR.apply(aid)
+                    lora = LR.apply(aid)
+                    lora.enabled, lora.strength = (s.get("lora_state") or {}).get(aid, (True, 1.0))   # files before 1.1 have ids only
                     loras += 1
                 except Exception as e:
                     skipped.append(f"LoRA #{aid}: {e}")

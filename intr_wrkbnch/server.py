@@ -117,7 +117,7 @@ def _locked(fn):
 
 def _model_state():
     """What a cached forward pass depends on, besides its own arguments."""
-    return (SESSION.source, id(SESSION.model), tuple(_lora.ACTIVE), str(STACK.describe()))
+    return (SESSION.source, id(SESSION.model), _lora.state_key(), str(STACK.describe()))
 
 
 @app.get("/api/model/structure")
@@ -973,7 +973,7 @@ def model_moe_expert_act(layer: int, prompt: str = "The capital of France is", t
 @app.get("/api/status")
 def status():
     return {"model": SESSION.info(), "stack": STACK.user_view(), "tool_load_errors": _tools.LOAD_ERRORS,
-            "active_loras": list(_lora.ACTIVE), "restored": persist.RESTORED,
+            "active_loras": list(_lora.ACTIVE), "lora_state": _lora.state(), "restored": persist.RESTORED,
             "jobs": [j.view() for j in JOBS.values() if j.status == "running"]}
 
 
@@ -995,7 +995,7 @@ def _vis_resid_norm(layer: int, site: str):
         return na("n/a for vision sites until an image is set (upload one first)")
     try:
         visacts.check_layer(site, layer)
-        key = ("vis", SESSION.source, id(SESSION.model), tuple(_lora.ACTIVE), getattr(SESSION, "image_version", 0), site)
+        key = ("vis", SESSION.source, id(SESSION.model), _lora.state_key(), getattr(SESSION, "image_version", 0), site)
         if key not in _NORM_CACHE:
             n = 1 if site in SESSION.PROJ_SITES else len(SESSION.vision_layers)
             keys = [(l, site) for l in range(n)]
@@ -1024,7 +1024,7 @@ def resid_norm(layer: int, site: str = "resid_post"):
     SESSION.require()
     if site.startswith("vis_") or site in SESSION.PROJ_SITES:     # vision sites: per-patch norm on the ACTIVE image (not the text sentences)
         return _vis_resid_norm(layer, site)
-    key = (SESSION.source, id(SESSION.model), tuple(_lora.ACTIVE), site)
+    key = (SESSION.source, id(SESSION.model), _lora.state_key(), site)
     if key not in _NORM_CACHE:
         cap_keys = [(l, site) for l in range(SESSION.n_layers)]
         sums = [0.0] * SESSION.n_layers

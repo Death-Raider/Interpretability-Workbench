@@ -50,6 +50,11 @@
 .eye[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 .sw[aria-pressed="true"] { color: var(--ok); border-color: var(--ok); }
 .sw[aria-pressed="false"] { color: var(--text-3); }
+.lora-row { flex-wrap: wrap; justify-content: flex-end; }
+.lora-row .main { flex-basis: 100%; }
+.lora-strl { margin-right: auto; padding-left: var(--sp-2); font-size: var(--fs-xs); color: var(--text-3); }
+.lora-str { width: 5em; font-size: var(--fs-xs); padding: 1px 4px; }
+.row.off .lora-str { opacity: .6; }
 .rm:hover { color: var(--danger); border-color: var(--danger); }
 .has-chk { padding-left: var(--sp-2); }
 .has-chk input { margin: 0; accent-color: var(--accent); flex: none; }
@@ -63,6 +68,7 @@
 .modelbtn[data-sel].sel { background: var(--accent-soft) !important; box-shadow: inset 2px 0 var(--accent); }
 .clear { display: block; margin: var(--sp-1) var(--sp-2); font-size: var(--fs-xs); padding: 2px 8px; color: var(--text-2); }
 .clear:hover { color: var(--danger); border-color: var(--danger); }
+.clear.add:hover { color: var(--accent); border-color: var(--accent); }
 .diffbtn { margin: var(--sp-1) var(--sp-2); font-size: var(--fs-xs); padding: 1px 8px; background: var(--accent-soft); border-color: var(--accent); color: var(--accent); text-transform: none; letter-spacing: 0; }
 
 .job { padding: 4px var(--sp-2); border-left: 2px solid transparent; }

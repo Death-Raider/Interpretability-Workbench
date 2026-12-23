@@ -26,7 +26,7 @@ A mixture-of-experts block opens into its router and every expert; the lines are
 
 ![A mixture-of-experts block opened: router and four experts](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.0.1/docs/img/ui-moe-bay.jpg)
 
-**2. Pick a tool and run it.** There are 85 tools (logit lens, attention maps, activation patching, head ablation, SAEs, transcoders, crosscoders, steering, LoRA, rotations, mixture-of-experts, and more). Tool runs can also be queued: queued transcoders with the same settings collect their activations in one pass, and queued MoE trainings train jointly. Each has a form with a short "how do I read the result" note. Long ones run as background jobs with progress and cancel.
+**2. Pick a tool and run it.** There are 86 tools (logit lens, attention maps, activation patching, head ablation, SAEs, transcoders, crosscoders, steering, LoRA, rotations, mixture-of-experts, and more). Tool runs can also be queued: queued transcoders with the same settings collect their activations in one pass, and queued MoE trainings train jointly. Each has a form with a short "how do I read the result" note. Long ones run as background jobs with progress and cancel.
 
 **3. Read the result on the model.** Results render as tables and plots in the inspector and, where it makes sense, directly above the model. This is the logit lens: a playhead sweeps the layers, and its card shows what the model would predict at that layer for "The capital of France is". Here the answer is " Paris" at 97% by layer 25; the full table and the probability-and-rank curves are in the inspector. While a tool is running, the layer being computed lights up and a pulse travels along the stream.
 
@@ -152,6 +152,32 @@ r.df(), r.figures(), r.data            # its table as a DataFrame, its plots as 
 - If no server is running, the model loads in your process. `iwb.start_server()` then serves the web app from that same process, so the page and your code share one model, one Stack and one job list: edits made on either side show on the other.
 
 Runs and artifacts go to the same data folder either way. `WB_MODE=local` or `remote`, `iwb.connect(url)` and `iwb.use_local()` choose the mode yourself. A server started from Python stops when Python exits; end a script with `iwb.serve(block=True)` to keep it open. A longer example is in [`examples/pipeline.py`](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.0.1/examples/pipeline.py).
+
+## Use your own LoRA
+
+A normal Hugging Face PEFT LoRA (from your own training) can be attached to the loaded model and switched on and off.
+
+In the web app:
+
+1. Load the base model the LoRA was trained on.
+2. Right panel, **LoRAs**, **Import a LoRA**. Give a folder or a repo id. If the repo keeps several adapters in subfolders, fill `subfolder` (one name, a comma list, or `all`). Tick `attach`, then Run.
+3. The LoRA now shows in the left panel under **Stack**, with an on/off switch, a strength box (1 = as trained) and **detach**.
+
+In Python:
+
+```python
+import interpretability_workbench as iwb
+iwb.load("allenai/Olmo-3-7B-Instruct-SFT")
+a = iwb.lora.add("your-name/your-loras", subfolder="1-Rq-only")   # imports, attaches, returns its id
+iwb.lora.off(a); iwb.lora.on(a); iwb.lora.strength(a, 0.5)
+print(iwb.run("generate", prompt="Explain how a vaccine works.").df())
+```
+
+`iwb.lora.list()` shows what is attached and `iwb.lora.remove(a)` detaches it. Several LoRAs can be on at once; their changes add up.
+
+To compare base and LoRA inside one tool, use a tool with a version (condition) field, such as `circuit_diff`: put `base` for one side and `lora:<id>` for the other. `lora:<id>` is always that LoRA alone at strength 1.
+
+Only plain LoRA on the decoder layers is supported. DoRA, bias terms, `modules_to_save`, embedding or output-head LoRA, vision-encoder modules and `.bin` files are refused with the reason.
 
 ## Supported models
 

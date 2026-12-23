@@ -4,7 +4,7 @@ A condition is a short spec string:
   base              no stack, every LoRA switched off
   current           whatever is live now (current stack + active LoRAs)
   stack:<id>        a saved stack, LoRAs off
-  lora:<id>         one saved LoRA, no stack
+  lora:<id>         one saved LoRA at strength 1, no stack
   stack:30+lora:31  combinations joined with '+'
   model:<hf id>     another checkpoint of the same architecture (e.g. model:Qwen/Qwen3-0.6B-Base): its weights are
                     copied into the live model for the duration and the originals copied back (exact, bf16 copies
@@ -121,7 +121,7 @@ def condition(spec: str):
     from ..tools.train import _load_stack_ivs
     old_stack = STACK.stack
     old_hidden = STACK.hidden_stack
-    old_enabled = {k: l.enabled for k, l in LR.ACTIVE.items()}
+    old_state = {k: (l.enabled, l.strength) for k, l in LR.ACTIVE.items()}
     attached = []
     try:
         ivs = []
@@ -134,7 +134,7 @@ def condition(spec: str):
             l.enabled = False
         for lid in c["loras"]:
             if lid in LR.ACTIVE:
-                LR.ACTIVE[lid].enabled = True
+                LR.ACTIVE[lid].enabled, LR.ACTIVE[lid].strength = True, 1.0
             else:
                 LR.apply(lid)
                 attached.append(lid)
@@ -144,5 +144,5 @@ def condition(spec: str):
         for lid in attached:
             LR.remove(lid)
         for k, l in LR.ACTIVE.items():
-            l.enabled = old_enabled.get(k, True)
+            l.enabled, l.strength = old_state.get(k, (True, 1.0))
         STACK.stack = old_stack

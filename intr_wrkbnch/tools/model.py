@@ -108,7 +108,8 @@ def gen(inp: GenIn, ctx):
     if ctx.job and ctx.job.cancel:
         ctx.job.raised = True
         raise Cancelled()
-    lor = f" + LoRA {list(LR.ACTIVE)}" if LR.ACTIVE else ""
+    on = [f"{k}" if v.strength == 1 else f"{k} x{v.strength:g}" for k, v in LR.ACTIVE.items() if v.enabled]
+    lor = f" + LoRA [{', '.join(on)}]" if on else ""
     rows.append(["with stack (%d active)%s" % (sum(i.enabled for i in ctx.stack.stack), lor), edited])
     note = ""
     if any(not str(r[1]).strip() for r in rows):          # an empty cell explained, not left blank

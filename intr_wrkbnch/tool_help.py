@@ -1265,16 +1265,36 @@ HELP["distil_stack"] = r"""
 """
 
 HELP["lora_apply"] = r"""
-**What it does.** Attaches a saved LoRA to the live model (as forward hooks), detaches it, detaches all, or lists what is attached.
+**What it does.** Attaches a saved LoRA to the live model, switches it on or off, changes its strength, or detaches it.
 
 **When to use it**
-- Trying a trained LoRA with any other tool: once applied, **every tool sees it** (`generate`, `token_probs`, `activation_patching`...). Detaching restores the model exactly, since base weights are never modified.
+- Trying a LoRA with any other tool: once attached, **every tool sees it** (`generate`, `token_probs`, `activation_patching`...). The base weights are never changed.
 
-**Inputs that matter.** `action` (`apply`, `remove`, `remove_all`, `list`) and `lora`.
+**Inputs that matter**
+- `action`: `apply` (attach and switch on), `disable` / `enable` (off / on, stays attached), `strength`, `remove`, `remove_all`, `list`.
+- `lora`: which saved LoRA.
+- `strength`: multiplies the LoRA's weight change. 1 = as trained, 0.5 = half, 2 = double, negative = the opposite direction.
 
-**How to read the output.** The list of active LoRA ids. Note that `distil_stack` and `lora_compare` refuse to run while any LoRA is attached. `generate` still shows a "base" row with LoRAs off.
+**How to read the output.** The attached LoRA ids, with "(off)" or the strength where it is not 1. Off or removed gives exactly the base model. `distil_stack` and `lora_compare` refuse to run while any LoRA is attached. `generate` still shows a "base" row with LoRAs off. In a tool's condition field, `lora:<id>` always means strength 1.
 
 **Next step.** `generate`, `safety_eval`.
+"""
+
+HELP["lora_import"] = r"""
+**What it does.** Brings a Hugging Face PEFT LoRA into the library for the loaded model, so it works like a LoRA trained here: switch it on and off, change its strength, compare it.
+
+**Inputs that matter**
+- `source`: a folder with `adapter_config.json` and `adapter_model.safetensors`, or a repo id. For a repo only those two files are downloaded. With a remote server, a folder is read on the server's machine.
+- `subfolder`: blank = the root. A name, a comma list (`1-Rq-only, 2-Mt-only`) or `all` for repos that keep several adapters.
+- `attach`: tick to switch it on right away.
+
+**How to read the output.** One row per adapter: library id, rank, number of changed layers' modules. "already imported" means the same files were imported before and that entry is reused. A warning appears when the adapter names another base model but the shapes fit.
+
+**Cost.** Seconds, plus the download. Memory: the adapter only.
+
+**Refused (with the reason).** Not LoRA, DoRA, bias terms, `modules_to_save`, embedding LoRA, `adapter_model.bin`, anything outside the decoder layers (vision encoder, output head), wrong shapes. Nothing is ever imported in part.
+
+**Next step.** `lora_apply`, then `generate` or `circuit_diff` with `base` against `lora:<id>`.
 """
 
 HELP["lora_compare"] = r"""
@@ -1577,7 +1597,7 @@ The workbench is a toolbox, not a pipeline. Every tool stands alone, but they sh
 
 **The stack** is a list of live edits (add a vector at layer 14, clamp an SAE feature, ablate a head, an SAE edge...). It is applied, as hooks, to every forward pass of every tool that uses it. Nothing is written into the weights; edits can be disabled or removed in the stack panel. Tools that ask for `use_stack` let you analyse the edited or the unedited model. Check each tool's default: `logit_lens`, `attention`, `generate` use it by default; circuit tools, `feature_search`, `snapshot` and `collect_activations` do not.
 
-**LoRAs** are small trained weight adapters (low-rank updates on some layers). `lora_apply` attaches one and, like the stack, it then applies to every tool. Detaching restores the model exactly. A LoRA is how you bake a stack into weights (`distil_stack`).
+**LoRAs** are small trained weight adapters (low-rank updates on some layers). `lora_apply` attaches one and, like the stack, it then applies to every tool. It can be switched off or made weaker or stronger, and detaching restores the model exactly. `lora_import` brings in a Hugging Face PEFT LoRA. A LoRA is how you bake a stack into weights (`distil_stack`).
 
 **Conditions** are named versions of the model used by comparison tools (`circuit_diff`, `circuit_graph`, `train_crosscoder`, `train_transcoder`): `base` (no stack, no LoRA), `current` (what is live), `stack:<id>`, `lora:<id>`, and combinations joined with `+`. A tool swaps in that version, runs, and restores everything afterwards. The first line is usually the reference.
 

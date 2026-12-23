@@ -866,7 +866,7 @@ export function initScene(el) {
   const lerpMix = (a, b, t) => new THREE.Color(a).lerp(new THREE.Color(b), t);
   // ---------- the model as measured: residual stream, activations of the prompt, strongest units, layer-to-layer agreement (one prompt, last token)
   let trace = {key: '', busy: false, data: null, err: ''};
-  const traceKey = () => `${st.structure?.model?.source}|${st.moe.prompt}|${(st.stack || []).map(i => i.id + ':' + i.enabled).join()}`;
+  const traceKey = () => `${st.structure?.model?.source}|${st.moe.prompt}|${(st.stack || []).map(i => i.id + ':' + i.enabled).join()}|${JSON.stringify(st.loraState)}`;
   function residInfo(L) {                               // what the trace says about layer L, read at the moment of asking; [] while it is missing or out of date
     const T = trace.data;
     if (trace.busy || trace.key !== traceKey() || T?.n !== nL()) return [];
@@ -1319,11 +1319,14 @@ export function initScene(el) {
     for (const lo of st.activeLoras || []) {
       const a = artById(typeof lo === 'object' ? lo.id : lo); if (!a) continue;
       const m = a.meta || {}, want = (m.modules?.length ? m.modules : (m.kinds || []).map(k => LORA_KIND[k] || k)).map(String);
+      const s = (st.loraState || []).find(x => x.id === a.id), off = s?.enabled === false;
+      const tail = off ? ' · off' : s && s.strength !== 1 ? ` ×${+s.strength.toPrecision(3)}` : '';
       for (const L of m.layers || []) {
         if (!layout[L]) continue;
-        at(L).badges.push({text: `LoRA #${a.id}`, cls: 'modified', off: false, oid: `art:${a.id}`});
+        at(L).badges.push({text: `LoRA #${a.id}${tail}`, cls: 'modified', off, oid: `art:${a.id}`});
         for (const mod of layers()[L].modules) for (const c of [mod, ...(mod.children || [])])
-          if (want.some(w => c.name === w || c.name.split('.').pop() === w)) { hl(L, mod.kind, 'modified', false); hl(L, c.name, 'modified', false); }
+          // `want` holds full module paths ("model.layers.3.mlp.down_proj") or, without them, leaf names
+          if (want.some(w => c.name === w || c.name.split('.').pop() === w || w.endsWith(`.${L}.${c.name}`))) { hl(L, mod.kind, 'modified', off); hl(L, c.name, 'modified', off); }
       }
     }
   }
@@ -1986,7 +1989,7 @@ export function initScene(el) {
   // Which experts the prompt's tokens actually went to is read from the routers during a real forward pass (/api/model/moe_routing).
   let moeKey = '', moeBusy = false;
   function ensureMoe() {
-    const mv = st.moe, key = `${st.structure?.model?.source}|${mv.prompt}|${(st.stack || []).map(i => i.id + ':' + i.enabled).join()}`;
+    const mv = st.moe, key = `${st.structure?.model?.source}|${mv.prompt}|${(st.stack || []).map(i => i.id + ':' + i.enabled).join()}|${JSON.stringify(st.loraState)}`;
     if (moeKey === key || moeBusy) return;
     moeBusy = true; moeKey = key;
     api(`/api/model/moe_routing?prompt=${encodeURIComponent(mv.prompt)}`).then(d => { mv.data = d; moeBusy = false; mv.tok = Math.min(mv.tok < 0 ? 1e9 : mv.tok, d.tokens.length - 1); store.emit('moe', mv); })
@@ -2527,7 +2530,7 @@ export function initScene(el) {
   }
   // the vision blocks' neuron images (mode 1): one tower run for the active image, asked for once the text images are on screen
   let visAct = null, visNoImg = false;                      // {key, data, tex: texture per part}
-  const visActKey = () => `${st.model?.source}|${st.model?.image_version}|${JSON.stringify(st.activeLoras || [])}|${(st.stack || []).map(i => `${i.id}${i.enabled}`).join()}`;
+  const visActKey = () => `${st.model?.source}|${st.model?.image_version}|${JSON.stringify(st.loraState || [])}|${(st.stack || []).map(i => `${i.id}${i.enabled}`).join()}`;
   function visActTex(A, m) {             // a closed block / MLP part: the neurons; an attention part: the head inputs (a head box: its own head); vproj: its output
     const o = m.userData.oid || '';
     let key = 'proj', d = A.data.proj, head = null;
@@ -2799,7 +2802,7 @@ export function initScene(el) {
     if (!residOn || !visBlocks() || !st.model?.image || !st.structure) return hideVisPanel();
     const ctx = `${st.model?.image_version ?? st.structure?.vision?.image_version ?? 0}|${st.structure?.model?.source ?? ''}`;
     if (visResid.ctx !== ctx) { visResid = {ctx, key: '', data: null, patch: null, busy: false, errKey: ''}; if (visPan) { visPan.d = null; visPan.focus = null; } }       // another image / model: the old patch and maps go
-    const V = visResid, base = `${ctx}|${(st.stack || []).map(i => `${i.id}${i.enabled}`).join()}`, key = `${base}|${V.patch ? V.patch.join(',') : ''}`;
+    const V = visResid, base = `${ctx}|${(st.stack || []).map(i => `${i.id}${i.enabled}`).join()}|${JSON.stringify(st.loraState)}`, key = `${base}|${V.patch ? V.patch.join(',') : ''}`;
     if (V.data && V.key === key) return visPanelUpdate();
     if (V.data && V.key.startsWith(base + '|')) visPanelUpdate();                // only the patch changed: keep the old maps on screen until the new answer comes
     if (V.busy || V.errKey === key) return;
@@ -2817,7 +2820,7 @@ export function initScene(el) {
     if (!residOn) { stopResid(); residBar.hidden = true; hideVisPanel(); return; }
     if (!st.structure || !nL()) { hideVisPanel(); return; }
     applyVisResid();                                                         // the vision encoder's own residuals (own fetch: never holds up the language-model tiles)
-    const myBuild = world, key = `${doneId()}|${(st.stack || []).map(i => `${i.id}${i.enabled}`).join()}`;
+    const myBuild = world, key = `${doneId()}|${(st.stack || []).map(i => `${i.id}${i.enabled}`).join()}|${JSON.stringify(st.loraState)}`;
     if (!residData || key !== residKey) {
       if (residBusy) return; residBusy = true;
       try {

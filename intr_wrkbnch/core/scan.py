@@ -353,12 +353,12 @@ def lora_layers_off(cfg: Config):
     mine = l is None
     if mine:
         l = LR.apply(cfg.cand.lora)
-    old_en, old_off = l.enabled, l.off_layers
-    l.enabled, l.off_layers = True, set(cfg.cand.off)
+    old_en, old_off, old_strength = l.enabled, l.off_layers, l.strength
+    l.enabled, l.off_layers, l.strength = True, set(cfg.cand.off), 1.0
     try:
         yield
     finally:
-        l.enabled, l.off_layers = old_en, old_off
+        l.enabled, l.off_layers, l.strength = old_en, old_off, old_strength
         if mine:
             LR.remove(cfg.cand.lora)
 

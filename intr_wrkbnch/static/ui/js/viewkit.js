@@ -47,7 +47,7 @@ export const colorKey = (lo, hi, note = '') => `<span class="vk-end">${esc(lo)}<
 
 const UT = new Map();                                        // one request per model + neuron
 function unitTokens(layer, unit) {
-  const key = `${store.state.model?.source}|${JSON.stringify(store.state.activeLoras || [])}|${layer}|${unit}`;
+  const key = `${store.state.model?.source}|${JSON.stringify(store.state.loraState || [])}|${layer}|${unit}`;
   if (!UT.has(key)) {
     if (UT.size > 500) UT.clear();
     UT.set(key, api(`/api/model/unit_tokens?layer=${layer}&site=mlp_neurons&unit=${unit}&k=8`).catch(e => { UT.delete(key); throw e; }));

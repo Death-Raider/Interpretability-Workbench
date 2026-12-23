@@ -468,6 +468,7 @@ export function outputView(layer, site, unit, w) {
     });
   }
   const off = store.on('stack', () => { if (!box.isConnected) return off(); refresh(); });
+  const offLora = store.on('activeLoras', () => { if (!box.isConnected) return offLora(); refresh(); });
   const relayout = () => { if (view) { draw(); fitSide(w, main, side); draw(); } };
   w.tensorReload.push(relayout);
   onResize(box, w, relayout);

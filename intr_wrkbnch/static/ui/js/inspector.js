@@ -630,6 +630,9 @@ const ART_ACTIONS = a => {
       return [{tool: 'clt_features', inputs: {clt: id}}, {tool: 'clt_feature_report', inputs: {clt: id}}, {tool: 'clt_graph', inputs: {clt: id, ...(ls.length > 1 ? {src_layer: ls[0], dst_layer: ls.at(-1)} : {})}}]; }
     case 'crosscoder': return [{tool: 'crosscoder_features', inputs: {crosscoder: id}}];
     case 'lora': return [{tool: 'lora_apply', label: 'Apply LoRA', inputs: {action: 'apply', lora: id}},
+                         ...(store.state.activeLoras.includes(id) ? [{tool: 'lora_apply', label: 'Switch on', inputs: {action: 'enable', lora: id}},
+                                                                     {tool: 'lora_apply', label: 'Switch off', inputs: {action: 'disable', lora: id}},
+                                                                     {tool: 'lora_apply', label: 'Set strength', inputs: {action: 'strength', lora: id}}] : []),
                          {tool: 'lora_apply', label: 'Remove LoRA', inputs: {action: 'remove', lora: id}},
                          {tool: 'lora_compare', inputs: {loras: ref}},
                          {tool: 'weight_compare', inputs: {directions: `lora:${id}\nrandom:0`}}];

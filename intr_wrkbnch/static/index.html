@@ -755,7 +755,8 @@ async function refresh() {
        <button type="button" class="link" data-remove="${esc(i.id)}">remove</button></div>`).join('') : '<div class="small">empty — runs use the plain model</div>');
     const loras = s.active_loras || [];
     if (loras.join() !== loraKey) { loraKey = loras.join(); loraArts = loras.length ? await api('/api/artifacts').catch(() => []) : []; }
-    setHtml($('loras'), loras.length ? '<h3>Attached LoRAs</h3>' + loras.map(id => `<div class="card">#${esc(id)} ${esc(loraArts.find(a => a.id === +id)?.name || '')} · <button type="button" class="link" data-lora="${esc(id)}">detach</button></div>`).join('') : '');
+    const loraSt = Object.fromEntries((s.lora_state || []).map(x => [x.id, x]));
+    setHtml($('loras'), loras.length ? '<h3>Attached LoRAs</h3>' + loras.map(id => `<div class="card ${loraSt[id]?.enabled === false ? 'off' : ''}">#${esc(id)} ${esc(loraArts.find(a => a.id === +id)?.name || '')}${loraSt[id]?.enabled === false ? ' · off' : ''}${loraSt[id] && loraSt[id].strength !== 1 ? ` · strength ${esc(loraSt[id].strength)}` : ''} · <button type="button" class="link" data-lora="${esc(id)}">detach</button></div>`).join('') : '');
     const [jobs, runs] = await Promise.all([api('/api/jobs'), api('/api/runs?limit=40')]);
     setHtml($('jobs'), jobs.slice(0, 6).map(j => {
       const run = j.status === 'running', pct = Math.round((j.progress || 0) * 100), err = j.status === 'error' ? runs.find(x => x.id === j.run_id)?.summary || j.log.at(-1) : '';

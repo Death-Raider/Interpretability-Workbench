@@ -12,7 +12,7 @@ function loadOverlays() {                  // the "Above the model" list survive
 }
 export const store = {
   state: {
-    model: null, structure: null, stack: [], activeLoras: [], artifacts: {}, tools: {}, help: {tools: {}, guide: '', lessons: []},
+    model: null, structure: null, stack: [], activeLoras: [], loraState: [], artifacts: {}, tools: {}, help: {tools: {}, guide: '', lessons: []},
     jobs: [], runs: [], selection: null, view: {level: 'layer', first: 0, span: 4}, shown: new Set(), paused: [],
     overlays: loadOverlays(),            // drawn above the model: [{kind: 'run' | 'art', id, hidden, view?}] (runs: trajectories / logit lens; art: saved trajectory sets, rotations)
     moe: {prompt: 'The capital of France is', tok: -1, data: null},   // mixture-of-experts routing view: prompt, chosen token, last /moe_routing result (shared by the scene and the router's inspector)
@@ -168,7 +168,9 @@ export async function poll() {
     store.set('model', s.model);
     if (s.restored) broughtBack(s.restored);
     if (JSON.stringify(s.stack) !== JSON.stringify(store.state.stack)) store.set('stack', s.stack);
-    if (JSON.stringify(s.active_loras) !== JSON.stringify(store.state.activeLoras)) store.set('activeLoras', s.active_loras);
+    // on / off / strength changes count as a change of the attached LoRAs: whatever follows 'activeLoras' refreshes
+    const ls = s.lora_state || [];
+    if (JSON.stringify([s.active_loras, ls]) !== JSON.stringify([store.state.activeLoras, store.state.loraState])) { store.state.loraState = ls; store.set('activeLoras', s.active_loras); }
     if (key !== lastModelKey) { lastModelKey = key; if (s.model.loaded) await loadStructure(); }
     const [jobs, runs] = await Promise.all([api('/api/jobs'), api('/api/runs?limit=40')]);
     if (JSON.stringify(jobs) !== JSON.stringify(store.state.jobs)) {

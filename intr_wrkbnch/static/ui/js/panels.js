@@ -106,6 +106,7 @@ function renderLib(el) {
       const all = st.artifacts[key] || [], rows = all.filter(a => matches(a.name, a.id, artMeta(a)));
       count = rows.length; total = all.length; body = rows.map(artRow).join('');
     }
+    if (key === 'lora') body = '<button class="clear add" data-act="go" data-id="tool:lora_import" title="Bring in a Hugging Face PEFT LoRA (folder or repo)">Import a LoRA</button>' + (body || '<p class="empty">none</p>');
     icons.push(`<button class="ico" data-act="ico" data-key="${key}" title="${esc(title)} (${total})"><b>${short}</b><span class="num">${total}</span></button>`);
     if (!filter || count) secs.push(section(openLib, key, title, count, total, body));
   }
@@ -141,9 +142,13 @@ function modelBody(m) {
 
 function loraRow(l) {
   const id = l?.id ?? l, a = (store.state.artifacts.lora || []).find(x => x.id === +id), sel = `art:${id}`;
-  return `<div class="row has-act" data-sel="${sel}"><button class="main" data-act="go" data-id="${sel}">
+  const s = store.state.loraState.find(x => x.id === +id) || {enabled: true, strength: 1}, on = s.enabled;
+  return `<div class="row lora-row${on ? '' : ' off'}" data-sel="${sel}"><button class="main" data-act="go" data-id="${sel}">
     <span class="l1"><span class="rid num">#${id}</span><span class="rname">${esc(a?.name || 'unknown artifact')}</span></span>
-    <span class="l2 num">${esc(a ? artMeta(a) : '')}</span></button>
+    <span class="l2 num">${esc(a ? artMeta(a) : '')}${on ? '' : ' · off'}</span></button>
+    <label class="lora-strl" title="Strength: multiplies the LoRA's change (1 = as trained)">strength <input type="number" class="lora-str num" step="0.1" value="${s.strength}" data-lid="${id}" aria-label="Strength of LoRA ${id}"></label>
+    <button class="icon sw" data-act="loratoggle" data-lid="${id}" aria-pressed="${on}" aria-label="LoRA ${id}: ${on ? 'on, click to switch off' : 'off, click to switch on'}"
+      title="${on ? 'On: click to switch off' : 'Off: click to switch on'}">${on ? 'on' : 'off'}</button>
     <button class="icon" data-act="lorarem" data-lid="${id}" aria-label="Detach LoRA ${id}" title="Detach from the live model">detach</button></div>`;
 }
 
@@ -183,12 +188,18 @@ function renderLive(el) {
     `<button class="ico" data-act="rico" data-key="stack" title="Stack: ${st.stack.length} edit(s)${nl ? `, ${nl} LoRA(s) attached` : ''}"><b>Stack</b><span class="num">${nAll}</span></button>
      <button class="ico" data-act="rico" data-key="jobs" title="Jobs: ${running} running, ${st.jobs.length} total"><b>Jobs</b><span class="num">${running}</span></button>`);
   const loraPart = nl ? `<p class="empty">attached LoRAs (every tool sees them)</p>${st.activeLoras.map(loraRow).join('')}` : '';
+  const typing = el.contains(document.activeElement) && document.activeElement.classList.contains('lora-str') ? document.activeElement : null;
+  const draft = typing && {lid: typing.dataset.lid, value: typing.value, live: typing.defaultValue};
   setHtml(el.querySelector('.live-body'),
     rsec('stack', 'Stack', nAll, (st.stack.length ? st.stack.map(stackRow).join('') + '<button class="clear" data-act="stackclear">clear stack</button>'
       : `<p class="empty">no edits${nl ? '' : ' — every tool sees the plain model'}</p>`) + loraPart) +
     rsec('model', 'Model', null, modelBody(st.model)) +
     rsec('jobs', 'Jobs', running ? `${running} running` : st.jobs.length,
       (st.jobs.length ? st.jobs.map(jobRow).join('') : '<p class="empty">no jobs</p>') + (finished ? '<button class="clear" data-act="jobsclear">clear finished</button>' : '')));
+  if (draft && !typing.isConnected) {                       // a redraw (job progress) must not eat a half-typed strength
+    const now = el.querySelector(`.lora-str[data-lid="${draft.lid}"]`);
+    if (now) { if (draft.value !== draft.live) now.value = draft.value; now.focus(); }
+  }
 }
 // The status poll fires every second or so; rewriting unchanged HTML replaced the buttons under the pointer, so a click whose
 // mousedown and mouseup straddled a redraw was lost (Stack × / on-off often needed several tries). Only write real changes.
@@ -211,6 +222,11 @@ function renderHistory(btn, pop) {
 }
 
 // ---------------------------------------------------------------- actions (only reached from user clicks)
+async function loraApply(inputs) {
+  const r = await post('/api/run/lora_apply', inputs);
+  if (r?.error) throw new Error(r.error);
+}
+
 async function guarded(fn, okMsg) {
   try { await fn(); if (okMsg) toast(okMsg, 'ok'); } catch (e) { toast(e.message, 'error'); }
   await poll();
@@ -228,6 +244,10 @@ const actions = {
     const n = store.state.stack.length;
     if (await confirmDialog('Clear the whole stack?', `All ${n} edit(s) will be removed; every tool will see the plain model.`, 'Clear stack')) guarded(() => del('/api/stack'), 'Stack cleared');
   },
+  loratoggle: d => guarded(async () => {
+    const on = store.state.loraState.find(x => x.id === +d.lid)?.enabled ?? true;
+    await loraApply({action: on ? 'disable' : 'enable', lora: +d.lid});
+  }),
   lorarem: d => guarded(async () => {
     const r = await post('/api/run/lora_apply', {action: 'remove', lora: +d.lid});
     if (r?.error) throw new Error(r.error);
@@ -287,6 +307,12 @@ export function initPanels(liveEl, libEl) {
     else if (actions[a]) actions[a](t.dataset);
   };
   [liveEl, libEl, pop].forEach(el => el.addEventListener('click', click));
+  liveEl.addEventListener('change', e => {
+    if (!e.target.classList.contains('lora-str')) return;
+    const x = e.target.value.trim() === '' ? NaN : +e.target.value;
+    if (!Number.isFinite(x)) { toast('strength must be a number', 'error'); e.target.value = e.target.defaultValue; return; }
+    guarded(() => loraApply({action: 'strength', lora: +e.target.dataset.lid, strength: x}));
+  });
   pop.addEventListener('change', e => {
     if (e.target.dataset.act !== 'pick') return;
     const id = +e.target.dataset.rid;
