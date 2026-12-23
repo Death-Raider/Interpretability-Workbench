@@ -27,7 +27,7 @@ jobs:
         run: pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 
       - name: Install the package and test needs
-        run: pip install -e . pytest httpx
+        run: pip install -e . pytest httpx peft
 
       - name: Cache Hugging Face files
         uses: actions/cache@v4
