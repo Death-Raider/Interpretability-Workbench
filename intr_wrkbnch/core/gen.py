@@ -1,6 +1,8 @@
 """Shared generation / scoring helpers that respect the intervention stack."""
 from __future__ import annotations
 
+import inspect
+
 import torch
 
 from .hooks import STACK, Intervention
@@ -66,17 +68,56 @@ def forward(text: str, use_stack: bool = True, extra=None, capture=None, chat: b
     return logits, {k: v[0][0] for k, v in cap.items()}, toks   # captures: (T, d)
 
 
+def _score_steps(ids: torch.Tensor, prompt_len: int, targets: list[int]) -> list[float]:
+    """Feed the known continuation one step at a time so 'last' follows generation."""
+    use_cache = SESSION.model.generation_config.use_cache is not False
+    # As in generation, avoid projecting the entire prefix onto the vocabulary when possible.
+    params = inspect.signature(SESSION.model.forward).parameters
+    keep = {"logits_to_keep": 1} if "logits_to_keep" in params else {}
+    mask = torch.ones_like(ids)
+    cache = {}
+    scores = []
+    for end, token in enumerate(targets, start=prompt_len):
+        # With a KV cache earlier edits persist. Without one, generation recomputes the prefix.
+        step = ids[:, end - 1:end] if cache else ids[:, :end]
+        out = SESSION.model(input_ids=step, attention_mask=mask[:, :end], use_cache=use_cache, **cache, **keep)
+        if use_cache:
+            # Transformers versions differ in how they name the cache.
+            key = "cache" if hasattr(out, "cache") else "past_key_values"
+            past = getattr(out, key, None)
+            cache = {key: past} if past is not None else {}
+        scores.append(torch.log_softmax(out.logits[0, -1].float(), -1)[token].item())
+        del out
+    return scores
+
+
 @torch.no_grad()
-def target_logprob(prompt: str, target: str, use_stack: bool = True, extra=None) -> dict:
-    """log P(target | prompt): first-token prob and full-sequence prob (sum of token logprobs)."""
+def target_logprob(prompt: str, target: str, use_stack: bool = True, extra=None, *,
+                   match_stack: bool = False, first_only: bool = False) -> dict:
+    """Score the continuation, truncated to one token if first_only.
+
+    For an unedited comparison, match_stack uses the edited run's forward shapes
+    without applying its interventions.
+    """
     tok = SESSION.tok
     p_ids = SESSION.ids(prompt)
     t_ids = tok(target, add_special_tokens=False)["input_ids"]
-    ids = torch.tensor([p_ids + t_ids], device=SESSION.device)
+    if first_only:
+        t_ids = t_ids[:1]
+    if not p_ids:
+        raise ValueError("Scoring a target requires at least one prompt token")
+    # Each target is predicted by its predecessor. The final target is never an input.
+    ids = torch.tensor([p_ids + t_ids[:-1]], device=SESSION.device)
+    extra = list(extra or [])
+    has_last = any(iv.positions == "last" for iv in extra) or (
+        (use_stack or match_stack) and any(iv.enabled and iv.positions == "last" for iv in STACK.stack))
     with STACK.run(use_stack=use_stack, extra=extra, prompt_len=len(p_ids)):
-        logits = SESSION.model(input_ids=ids).logits[0].float()
-    lp = torch.log_softmax(logits, -1)
-    tok_lp = [lp[len(p_ids) - 1 + i, t].item() for i, t in enumerate(t_ids)]
+        if has_last and len(t_ids) > 1:
+            tok_lp = _score_steps(ids, len(p_ids), t_ids)
+        else:
+            logits = SESSION.model(input_ids=ids).logits[0, len(p_ids) - 1:].float()
+            lp = torch.log_softmax(logits, -1)
+            tok_lp = [lp[i, t].item() for i, t in enumerate(t_ids)]
     return {"first_token_prob": float(torch.tensor(tok_lp[0]).exp()) if tok_lp else 0.0,
             "seq_logprob": float(sum(tok_lp)), "seq_prob": float(torch.tensor(sum(tok_lp)).exp()),
             "n_target_tokens": len(t_ids)}

@@ -245,7 +245,8 @@ def token_probs(inp: ProbIn, ctx):
     out_rows, by_cat = [], {}
     for r in ctx.progress(rows_in, desc="probabilities"):
         cat = r.get("category", "default")
-        base = target_logprob(r["input"], r["target"], use_stack=False) if base_on else None
+        # Different forward shapes can produce a visible delta even for an identity edit in bfloat16.
+        base = target_logprob(r["input"], r["target"], use_stack=False, match_stack=inp.use_stack) if base_on else None
         edit = target_logprob(r["input"], r["target"], use_stack=True) if inp.use_stack else None
         b1, b2 = (base["first_token_prob"], base["seq_prob"]) if base else (None, None)
         e1, e2 = (edit["first_token_prob"], edit["seq_prob"]) if edit else (None, None)

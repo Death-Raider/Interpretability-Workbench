@@ -371,10 +371,7 @@ def steer_sweep(inp: SweepIn, ctx):
         g = generate(inp.prompt, inp.max_new_tokens, use_stack=inp.include_stack, chat=inp.chat, extra=ivs)
         row = [c, g]
         if inp.target:
-            # 'last' means the last token of every forward call; in the scoring pass that would be the
-            # target's last token, so pin it to the last prompt token ([-1] is relative to prompt_len).
-            tivs = [Intervention("add", iv.layer, SITE, [-1] if pos == "last" else pos, iv.params, iv.label) for iv in ivs]
-            p = target_logprob(text, inp.target, use_stack=inp.include_stack, extra=tivs)["first_token_prob"]
+            p = target_logprob(text, inp.target, use_stack=inp.include_stack, extra=ivs, first_only=True)["first_token_prob"]
             probs.append(p)
             row.append(round(p, 5))
         rows.append(row)
