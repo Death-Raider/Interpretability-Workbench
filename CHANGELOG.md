@@ -24,6 +24,8 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ### Fixed
 
+- `token_probs` and the steering sweep now apply "last position" edits while each target token is being predicted. Before, a one-token target showed no change at all. Thanks to [@WillPastor](https://github.com/WillPastor) ([#1](https://github.com/Death-Raider/Interpretability-Workbench/pull/1)).
+- Overlapping pruning masks now remove each weight once. On BF16 and FP16 linear layers, pruning runs before rounding and preserves separate weight edits in either Stack order. Thanks to [@WillPastor](https://github.com/WillPastor) ([#2](https://github.com/Death-Raider/Interpretability-Workbench/pull/2)).
 - While the model is busy, the residual beam stays on screen, faded and marked as from before the last change, instead of disappearing.
 - A switched-off LoRA shows its label only on the opened layer, and several switched-on LoRAs share one "N LoRAs" label on the other layers.
 - On a phone the "Above the model" list no longer covers the toolbar.
