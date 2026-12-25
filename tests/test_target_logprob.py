@@ -104,6 +104,14 @@ class TargetLogprobTests(unittest.TestCase):
         second = base["seq_logprob"] - math.log(base["first_token_prob"])
         self.assertAlmostEqual(result["seq_logprob"], second - math.log(self.model.config.vocab_size), places=6)
 
+    def test_cached_steps_pass_no_attention_mask(self):
+        # Qwen-VL builds one position per mask entry, so a full-length mask breaks its one-token cached steps.
+        self.stack.add(Intervention("zero", 1, positions="last"))
+        with patch.object(self.model, "forward", wraps=self.model.forward) as forward:
+            gen.target_logprob("1 2 3", "4 5 6")
+        self.assertEqual([c.kwargs["input_ids"].shape[1] for c in forward.call_args_list], [3, 1, 1])
+        self.assertTrue(all(c.kwargs.get("attention_mask") is None for c in forward.call_args_list))
+
     def test_empty_inputs(self):
         self.stack.add(Intervention("zero", 0, positions="last"))
         self.assertEqual(gen.target_logprob("1", ""), {

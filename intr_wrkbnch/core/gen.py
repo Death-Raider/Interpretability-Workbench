@@ -74,13 +74,13 @@ def _score_steps(ids: torch.Tensor, prompt_len: int, targets: list[int]) -> list
     # As in generation, avoid projecting the entire prefix onto the vocabulary when possible.
     params = inspect.signature(SESSION.model.forward).parameters
     keep = {"logits_to_keep": 1} if "logits_to_keep" in params else {}
-    mask = torch.ones_like(ids)
+    # No attention mask: one unpadded prompt needs none, and Qwen-VL derives wrong cached positions from a full-length one.
     cache = {}
     scores = []
     for end, token in enumerate(targets, start=prompt_len):
         # With a KV cache earlier edits persist. Without one, generation recomputes the prefix.
         step = ids[:, end - 1:end] if cache else ids[:, :end]
-        out = SESSION.model(input_ids=step, attention_mask=mask[:, :end], use_cache=use_cache, **cache, **keep)
+        out = SESSION.model(input_ids=step, use_cache=use_cache, **cache, **keep)
         if use_cache:
             # Transformers versions differ in how they name the cache.
             key = "cache" if hasattr(out, "cache") else "past_key_values"
