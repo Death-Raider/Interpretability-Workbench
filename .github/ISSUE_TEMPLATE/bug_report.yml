@@ -38,7 +38,7 @@ body:
     attributes:
       label: Workbench version
       description: "`pip show interpretability-workbench`, or the commit if you run a clone."
-      placeholder: 1.0.1
+      placeholder: 1.1.0
     validations:
       required: true
   - type: input

@@ -4,7 +4,7 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
-## [1.1.0] - Unreleased
+## [1.1.0] - 2026-12-25
 
 ### Added
 
@@ -108,7 +108,8 @@ First release, on PyPI as `interpretability-workbench`.
 - Verification against TransformerLens on Qwen3-0.6B: 48 of 48 comparisons within tolerance ([docs/VERIFICATION.md](docs/VERIFICATION.md)).
 - The in-app Learning tab with lessons, and guides for every tool.
 
-[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v0.1.0...v1.0.0
 [0.1.0]: https://github.com/Death-Raider/Interpretability-Workbench/releases/tag/v0.1.0
