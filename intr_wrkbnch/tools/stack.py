@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, field_validator
 from ..core.clt import load_clt
 from ..core.experts import check_dims, expert_unit
 from ..core.gen import forward
-from ..core.hooks import Intervention
+from ..core.hooks import DIT_KINDS, Intervention
 from ..core.registry import tool
 from ..core.sae import load_artifact
 from ..core.session import SESSION, UNET_SITES
@@ -283,11 +283,18 @@ def _unet_add(inp: AddIn, ctx) -> dict:
 
 
 @tool("stack_add", "Stack", "Add intervention", "Push an edit onto the stack; every later run uses it until removed.", AddIn,
-      kinds=("lm", "unet", "image_vae"))
+      kinds=("lm", "unet", "image_vae", "dit"))
 def stack_add(inp: AddIn, ctx):
     if SESSION.has_units:
         return _unet_add(inp, ctx)
-    if inp.steps.strip():
+    dit = SESSION.kind == "dit"
+    steps = parse_steps(inp.steps) if dit else None
+    if dit:
+        if inp.kind not in DIT_KINDS:
+            raise ValueError(f"{inp.kind} does not work on a text-to-image transformer: use {', '.join(DIT_KINDS[:8])}")
+        if inp.positions.strip().lower() in ("last", "prompt", "gen"):
+            raise ValueError(f"positions {inp.positions!r} is for language models: use all, text, image or token numbers")
+    if inp.steps.strip() and not dit:
         raise ValueError("steps only applies to image UNets (denoising steps)")
     if inp.site not in get_args(Site):
         raise ValueError(f"site {inp.site!r} is a site of an image UNet or VAE")
@@ -346,7 +353,7 @@ def stack_add(inp: AddIn, ctx):
             if inp.site != "attn_heads":
                 raise ValueError("ablate_heads needs site attn_heads")
             p = {"heads": [int(x) for x in parse_numbers(inp.heads).tolist()], "mode": "zero"}
-        iv = ctx.stack.add(Intervention(inp.kind, L, inp.site, pos, p, inp.label or f"{inp.kind}@{L}"))
+        iv = ctx.stack.add(Intervention(inp.kind, L, inp.site, pos, p, inp.label or f"{inp.kind}@{L}", steps=steps))
         added.append(iv.describe())
     return {"text": f"added {len(added)} intervention(s)", "data": added}
 
@@ -360,7 +367,7 @@ class WeightEditIn(BaseModel):
 @tool("stack_weight_edit", "Stack", "Edit weights (as a stack item)",
       "Change individual weights of one Linear layer. Stored as a stack item (a hook adds delta * input[col] to output[row]), so the model's "
       "weights stay untouched and the edit can be toggled, saved, diffed and removed like any other stack item.", WeightEditIn,
-      kinds=("lm", "unet", "image_vae"))
+      kinds=("lm", "unet", "image_vae", "dit"))
 def stack_weight_edit(inp: WeightEditIn, ctx):
     import re
     inp.param = SESSION.real_name(inp.param.strip())
@@ -379,7 +386,7 @@ def stack_weight_edit(inp: WeightEditIn, ctx):
         edits.append([r, c, d])
     if not edits:
         raise ValueError("no edits given")
-    m = re.search(r"\.layers?\.(\d+)\.|\.h\.(\d+)\.", inp.param)
+    m = re.search(r"(?:\.layers?|transformer_blocks)\.(\d+)\.|\.h\.(\d+)\.", inp.param)
     L = int(next(g for g in m.groups() if g)) if m else 0
     if SESSION.has_units:
         L = SESSION.unit_of(mod_path)
@@ -437,7 +444,7 @@ def _rng(txt, n):
 @tool("stack_weight_mask", "Stack", "Prune weights by size (as a stack item)",
       "Zero every weight of one Linear (or one block of it, e.g. one attention head) below a size threshold, or only keep the small ones. "
       "Stored as a stack item. A forward hook applies the mask without changing the stored weights.", WeightMaskIn,
-      kinds=("lm", "unet", "image_vae"))
+      kinds=("lm", "unet", "image_vae", "dit"))
 def stack_weight_mask(inp: WeightMaskIn, ctx):
     import re
     inp.param = SESSION.real_name(inp.param.strip())
@@ -452,7 +459,7 @@ def stack_weight_mask(inp: WeightMaskIn, ctx):
     a = (w.flatten(1) if w.dim() == 4 else w)[r0:r1, c0:c1].float().abs()
     z = (a >= inp.threshold) if inp.invert else (a < inp.threshold)
     n, tot = int(z.sum()), int(a.numel())
-    m = re.search(r"\.layers?\.(\d+)\.|\.h\.(\d+)\.", inp.param)
+    m = re.search(r"(?:\.layers?|transformer_blocks)\.(\d+)\.|\.h\.(\d+)\.", inp.param)
     L = int(next(g for g in m.groups() if g)) if m else 0
     if SESSION.has_units:
         L = SESSION.unit_of(mod_path)
@@ -471,7 +478,7 @@ class BypassIn(BaseModel):
 
 
 @tool("stack_bypass", "Stack", "Skip a block (identity)", "Switch a layer (or just its attention / MLP / MoE block) off so it acts as an identity. "
-      "Stored as a stack item: toggle, diff and remove it like any other.", BypassIn, kinds=("lm", "unet", "image_vae"))
+      "Stored as a stack item: toggle, diff and remove it like any other.", BypassIn, kinds=("lm", "unet", "image_vae", "dit"))
 def stack_bypass(inp: BypassIn, ctx):
     SESSION.require()
     ls = parse_layers(inp.layers)

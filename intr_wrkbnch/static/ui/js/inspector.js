@@ -1,7 +1,7 @@
 // Floating inspectors: one window per selected object (UI_SPEC "Inspector"). Talks to the rest of the UI only via store.js.
 import {addToQueue} from './queue.js';
 import {api, post, del, runTool, toggleEdit, removeEdit} from './api.js';
-import {store, parseId, editClass, stackWhere, stackSite, loadArtifacts, poll, PLE, layerItems, kindOk, stepsText, hasUnits} from './store.js';
+import {store, parseId, editClass, stackWhere, stackSite, loadArtifacts, poll, PLE, layerItems, kindOk, stepsText, hasUnits, isDit} from './store.js';
 import {esc, toast, confirmDialog} from './ui.js';
 import {md, renderResult, toolForm, collectForm, darkLayout} from './render.js';
 import {mountMatrix, mountSphere} from './rotview.js';
@@ -338,10 +338,11 @@ const trainVae = (inputs, label) => ({tool: 'train_vae', label, inputs: {out_sit
 const KIND_ACTIONS = L => ({
   attn: [{tool: 'attention', inputs: {layer: L}}, {tool: 'head_ablation_scan', inputs: {layers: String(L)}},
          {tool: 'stack_add', label: 'Stack: ablate heads', inputs: {kind: 'ablate_heads', layers: String(L), site: 'attn_heads'}},
-         {tool: 'stack_bypass', label: 'Stack: skip attention', inputs: {layers: String(L), part: 'attn'}}, trainVae({layer: L, in_site: 'attn_out'})],
+         {tool: 'stack_bypass', label: 'Stack: skip attention', inputs: {layers: String(L), part: 'attn'}}, trainVae({layer: L, in_site: 'attn_out'}),
+         {tool: 'word_maps', inputs: {layers: String(L)}}, {tool: 'dit_block_scan'}],
   mlp: [{tool: 'neuron_attribution', inputs: {layers: String(L)}}, {tool: 'train_transcoder', inputs: {layer: L}}, trainVae({layer: L, in_site: 'mlp_out'}),
         {tool: 'stack_add', label: 'Stack: zero neurons', inputs: {kind: 'zero', layers: String(L), site: 'mlp_neurons'}},
-        {tool: 'stack_bypass', label: 'Stack: skip MLP / MoE', inputs: {layers: String(L), part: 'mlp'}}],
+        {tool: 'stack_bypass', label: 'Stack: skip MLP / MoE', inputs: {layers: String(L), part: 'mlp'}}, {tool: 'dit_block_scan'}],
 });
 
 // router scores (tokens x experts) for the MoE block of layer L: prompt, token picker, and the score matrix. Shown only in the router's / MoE block's own inspector.
@@ -406,20 +407,21 @@ function buildModel(w, p) {
     return actions(w, [{tool: 'logit_lens'}, {tool: 'layer_stats'}, {tool: 'make_direction', inputs: {layer: L}},
       {tool: 'steer_sweep', inputs: {layers: String(L)}}, {tool: 'collect_activations', inputs: {layer: L}},
       trainVae({layer: L, in_site: 'resid_post'}),
+      {tool: 'dit_step_lens'}, {tool: 'word_maps', inputs: {layers: String(L)}}, {tool: 'dit_block_scan'},
       {tool: 'stack_add', label: 'Stack: add here', inputs: {layers: String(L), site: 'resid_post'}},
       {tool: 'stack_bypass', label: 'Stack: skip this layer', inputs: {layers: String(L), part: 'block'}},
       ...(st().model?.vlm ? [{tool: 'image_lens', label: 'Image lens (this layer)', inputs: {site: 'resid_post', layer: L}}, {tool: 'image_attention', label: 'Image attention (this layer)', inputs: {layer: L}}] : [])]);
   }
   if (!m) { facts.insertAdjacentHTML('beforeend', `<p class="muted">Module ${esc(p.path)} not found in layer ${L} of the measured structure.</p>`); return; }
   const full = p.kind !== 'mod' ? m.name : m.kind === 'group' ? `model.layers.${L} · ${m.children.map(c => c.name).join(', ')}` : `model.layers.${L}.${p.path}`;
-  const heads = m.kind === 'attn' ? [['heads', `${s.model.n_heads} (${s.model.n_kv_heads} KV), head_dim ${s.head_dim}`]] : [];
+  const heads = m.kind === 'attn' ? [['heads', `${s.model.n_heads}${s.model.n_kv_heads ? ` (${s.model.n_kv_heads} KV)` : ''}, head_dim ${s.head_dim}`]] : [];
   facts.insertAdjacentHTML('beforeend', kv([['module', `<code>${esc(full)}</code>`], ['type', esc(m.type)], ['kind', esc(m.kind)],
     ['ran in forward pass', m.ran === undefined ? undefined : m.ran ? 'yes' : 'no'], ...heads,
     ...Object.entries(m.params || {}).map(([k, v]) => [k, shapeOf(v)])]));
   if (m.children?.length) {
     const ch = el('div', 'insp-children');
     for (const c of m.children) {
-      const b = el('button', 'link', `${esc(c.name.slice(c.name.lastIndexOf('.') + 1))} <span class="faint">${esc(Object.values(c.params || {}).map(shapeOf).join(' '))}</span>`);
+      const b = el('button', 'link', `${esc(c.name.slice(isDit(s) ? c.name.indexOf('.') + 1 : c.name.lastIndexOf('.') + 1))} <span class="faint">${esc(Object.values(c.params || {}).map(shapeOf).join(' '))}</span>`);
       b.type = 'button'; b.onclick = () => store.select(`mod:${L}:${c.name}`); ch.append(b);
     }
     section(w, m.kind === 'group' ? 'Parts (real modules)' : 'Children').append(ch);
@@ -430,7 +432,7 @@ function buildModel(w, p) {
   const outSite = moeOwner && p.path === `${moeOwner.name}.${moeOwner.moe.experts}` ? ['expert_neurons', 'neuron', "one expert's neurons (the values that go into its down projection)"]
     : p.kind !== 'mod' || moeOwner ? null : (m.kind === 'mlp' || /(^|\.)mlp\.(gate|up|down)_proj$/.test(p.path)) ? ['mlp_neurons', 'neuron', 'MLP neurons (the values that go into down_proj)']
     : (m.kind === 'attn' || /(^|\.)o_proj$/.test(p.path)) ? ['attn_heads', 'head dim', 'attention head outputs (the values that go into o_proj)'] : null;
-  weightsOrOutput(w, m, full, L, outSite);
+  weightsOrOutput(w, m, full, L, isDit(s) ? null : outSite);       // the output view runs a text prompt
   if (p.kind !== 'mod' || m.kind === 'group') return;
   if (moeOwner) {                                    // training buttons for the router / the picked expert / the whole MoE block
     const sub = p.path.slice(moeOwner.name.length + 1), e = st().expertHint;
@@ -523,9 +525,9 @@ function buildModelInfo(w) {
   const f = section(w, 'Facts');
   f.insertAdjacentHTML('beforeend', m?.loaded
     ? kv([['source', esc(m.source)], ['class', esc(m.class)], ['device', esc(m.device)], ['dtype', esc(m.dtype)], ['layers', m.n_layers], ['d_model', m.d_model],
-          ['heads', ['unet', 'image_vae'].includes(m.kind) ? null : `${m.n_heads} (${m.n_kv_heads} KV)`], ['vocab', m.vocab], ['parameters', `${m.params_M} M`]])
+          ['heads', ['unet', 'image_vae'].includes(m.kind) ? null : m.kind === 'dit' ? m.n_heads : `${m.n_heads} (${m.n_kv_heads} KV)`], ['vocab', m.vocab], ['text encoder', m.text_encoder ? esc(m.text_encoder) : null], ['VAE', m.vae ? esc(m.vae) : null], ['parameters', m.params_M == null && m.kind === 'dit' ? null : `${m.params_M} M`]])
     : '<p class="muted">No model loaded. Use load_model below.</p>');
-  actions(w, [{tool: 'model_info'}, {tool: 'load_model'}, {tool: 'generate'}, {tool: 'safety_eval'}]);
+  actions(w, [{tool: 'model_info'}, {tool: 'load_model'}, {tool: 'generate'}, {tool: 'safety_eval'}, {tool: 'text_to_image'}]);
 }
 
 // ---- stack edits
@@ -534,7 +536,7 @@ const TXT = v => Array.isArray(v) ? v.join(',') : v === null || v === undefined 
 /** Editable fields per kind, mapped onto stack_add's schema. null = this kind cannot be re-created faithfully. */
 function draftFields(iv) {
   const p = iv.params || {}, dir = p.direction, okDir = typeof dir === 'string' && dir && dir !== 'random' && dir !== 'paste';
-  const common = [['layers', String(iv.layer)], ['positions', TXT(iv.positions)], ['label', iv.label || ''], ...(st().structure?.kind === 'unet' ? [['steps', stepsText(iv.steps)]] : [])];
+  const common = [['layers', String(iv.layer)], ['positions', TXT(iv.positions)], ['label', iv.label || ''], ...(st().structure?.kind === 'unet' || isDit(st().structure) ? [['steps', stepsText(iv.steps)]] : [])];
   const by = {
     add: okDir && [['direction', dir], ['coef', TXT(p.coef)]],
     set_proj: okDir && [['direction', dir], ['value', TXT(p.value)]],

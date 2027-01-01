@@ -61,8 +61,9 @@ class ToolSpec:
         if self.kinds is None or SESSION.model is None or ("lm" if kind == "vlm" else kind) in self.kinds:
             return
         on = "language models" if "lm" in self.kinds else "image UNets" if "unet" in self.kinds else \
-            "image VAEs" if "image_vae" in self.kinds else "open model files"
-        got = {"unet": "an image UNet", "image_vae": "an image VAE"}.get(kind, "a language model")
+            "image VAEs" if "image_vae" in self.kinds else \
+            "text-to-image transformers" if "dit" in self.kinds else "open model files"
+        got = {"unet": "an image UNet", "image_vae": "an image VAE", "dit": "a text-to-image transformer"}.get(kind, "a language model")
         raise ValueError(f"{self.title} works on {on}; the loaded model is {got}")
 
 

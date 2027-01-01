@@ -95,7 +95,8 @@ def _to_diffusers(sd: dict) -> tuple[str, dict]:
         return "AutoencoderKL", _from_ldm(sd)
     if "decoder.mid_block.resnets.0.conv1.weight" in sd:
         return "AutoencoderKL", sd
-    raise ValueError("not a known image VAE layout (Flux2, Flux2-small, Qwen-Image 2.1 or AutoencoderKL)")
+    raise ValueError("not a known image VAE layout (Flux2, Flux2-small, Qwen-Image 2.1 or AutoencoderKL); only such a VAE "
+                     "file or a Qwen-Image 2.1 image model file can be run")
 
 
 def _from_ldm(sd: dict) -> dict:

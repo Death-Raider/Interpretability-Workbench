@@ -13,6 +13,9 @@ Positions (absolute token indices, so they stay correct with a KV cache):
 Image UNets (docs/PLAN_1.2.md): a feature map (B, C, H, W) is edited as (B, H*W, C), positions are flat indices
 (row * W + col) or "all", and Intervention.steps limits an item to some denoising steps.
 Image VAEs (docs/PLAN_1.3.1.md) use the same, without steps; a one-frame map (B, C, 1, H, W) is treated as (B, C, H, W).
+Text-to-image transformers (docs/PLAN_1.4.md): tokens are [prompt | picture]; positions are "all", "text", "image" or
+numbers in the joined sequence of the cond call (in the uncond call a picture number means the same picture token and
+prompt numbers are skipped). Intervention.steps applies.
 
 Kinds and params:
   add        vector (d,), coef          h += coef * vector
@@ -72,12 +75,16 @@ from typing import Any
 import torch
 
 from .session import SESSION, ModelSession
+from .stream import StreamLinear
 
 _ids = itertools.count(1)
 TC_KINDS = ("tc_replace", "tc_clamp", "tc_tap", "tc_edge", "vae_replace", "vae_steer")
 CLT_KINDS = ("clt_replace", "clt_clamp")
 UNET_KINDS = ("add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "patch", "set_vec", "ablate_heads",
               "weight_edit", "weight_mask", "bypass", "vae_replace")
+# text-to-image transformers (docs/PLAN_1.4.md)
+DIT_KINDS = ("add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "set_vec", "ablate_heads", "weight_edit",
+             "weight_mask", "bypass")
 # where each site sits inside a layer (mlp_in = between attn_out and mlp_out)
 SITE_ORDER = {"resid_pre": 0, "attn_out": 2, "mlp_in": 3, "mlp_out": 4, "resid_post": 5}
 
@@ -141,6 +148,8 @@ class HookManager:
         self._offset = 0      # absolute index of the first token in the current forward call
         self._batch = 1       # rows of the current forward call
         self._sink = None     # (B,) absolute index of each row's first real token (left padding); None = 0
+        self._text = 0        # text-to-image transformers: prompt tokens of the current call
+        self._cond_len = None # and, in an uncond call, those of the cond call
         self._img = None      # (T0,) bool: which tokens of the prompt (first forward call) are image tokens; for positions "image"/"text"
 
     # ---------- stack management ----------
@@ -199,6 +208,8 @@ class HookManager:
                                      "positions (row * width + col)")
                 return torch.ones(T, dtype=torch.bool, device=device)
             return torch.isin(absolute, torch.tensor([p if p >= 0 else T + p for p in spec], device=device))
+        if self.s.kind == "dit":
+            return self._dit_positions(spec, T, device)
         if spec in ("image", "text"):
             return self._role_mask(spec, absolute, site)
         if spec == "all":
@@ -213,6 +224,20 @@ class HookManager:
             return absolute >= self._prompt_len
         idx = [p if p >= 0 else self._prompt_len + p for p in spec]
         return torch.isin(absolute, torch.tensor(idx, device=device))
+
+    def _dit_positions(self, spec, T: int, device) -> torch.Tensor:
+        text = self._text
+        if isinstance(spec, str):
+            if spec not in ("all", "text", "image"):
+                raise ValueError(f"positions {spec!r} is for language models: on a text-to-image transformer use all, "
+                                 "text, image or token numbers")
+            at = torch.arange(T, device=device)
+            return torch.ones(T, dtype=torch.bool, device=device) if spec == "all" else (at < text if spec == "text" else at >= text)
+        cond = text if self._cond_len is None else self._cond_len
+        idx = [p if p >= 0 else cond + (T - text) + p for p in spec]          # numbers of the cond call
+        if self._cond_len is not None:
+            idx = [text + p - cond for p in idx if p >= cond]
+        return torch.isin(torch.arange(T, device=device), torch.tensor(idx, device=device, dtype=torch.long))
 
     # ---------- the edit itself ----------
     def _apply(self, iv: Intervention, h: torch.Tensor) -> torch.Tensor:
@@ -585,7 +610,7 @@ class HookManager:
         previous = masks_by_module.setdefault(mod, [])
         # Subtracting from an already rounded output can lose the entire retained signal.
         # For a standard low-precision Linear, apply all masks before rounding once.
-        if (mod.weight.dtype in (torch.bfloat16, torch.float16)
+        if isinstance(mod, StreamLinear) or (mod.weight.dtype in (torch.bfloat16, torch.float16)
                 and getattr(mod.forward, "__func__", None) is torch.nn.Linear.forward):
             previous.append((r0, r1, c0, c1, thr, inv))
             return self._masked_linear_hook(mod, previous) if len(previous) == 1 else None
@@ -732,6 +757,13 @@ class HookManager:
         return self._output_hook(experts_of(layer)[0], hook, with_kwargs=True)
 
     def _offset_hook(self):
+        if self.s.kind == "dit":                           # hidden_states are picture latents, not token ids
+            def dit_hook(module, args, kwargs):
+                emb = kwargs.get("encoder_hidden_states")
+                self._offset, self._batch, self._img = 0, 1, None
+                self._text = (emb if emb is not None else args[1]).shape[1]
+                return None
+            return dit_hook
         if self.s.has_units:                               # args[0] is a picture or latent, not token ids
             def unet_hook(module, args, kwargs):
                 x = args[0] if args else kwargs["sample"]
@@ -769,13 +801,14 @@ class HookManager:
     @contextmanager
     def run(self, use_stack: bool = True, extra: list[Intervention] | None = None,
             capture: list[tuple[int, str]] | None = None, prompt_len: int | None = None,
-            capture_last_only: bool = False, sink=None, step: int | None = None):
+            capture_last_only: bool = False, sink=None, step: int | None = None, cond_len: int | None = None):
         """Apply the stack (+extra) and optionally capture activations.
 
         Yields a dict {(layer, site): [tensor per forward call]}; captures are taken
         AFTER the interventions at the same site (i.e. what the model actually saw).
         sink: (B,) index of each row's first real token, for left-padded batches (edits with keep_sink skip it).
         step: the denoising step; items limited to other steps are left out.
+        cond_len: this is the uncond call of a text-to-image transformer; the cond call had this many prompt tokens.
         """
         self.s.require()
         ivs = [i for i in (self.stack if use_stack else []) if i.enabled] + list(extra or [])
@@ -785,6 +818,11 @@ class HookManager:
             if other:
                 what = "VAE" if self.s.kind == "image_vae" else "UNet"
                 raise ValueError(f"{', '.join(other)} works on language models; the loaded model is an image {what}")
+        if self.s.kind == "dit":
+            other = sorted({i.kind for i in ivs if i.kind not in DIT_KINDS})
+            if other:
+                raise ValueError(f"{', '.join(other)} does not work on a text-to-image transformer")
+        self._cond_len = cond_len
         handles = [self.s.model.register_forward_pre_hook(self._offset_hook(), with_kwargs=True)]
         self._prompt_len = prompt_len if prompt_len is not None else 10 ** 9
         self._auto_len = prompt_len is None
@@ -836,6 +874,7 @@ class HookManager:
             yield captured
         finally:
             self._sink = None
+            self._cond_len = None
             for h in handles:
                 h.remove()
                 self._own_hooks.discard(h.id)

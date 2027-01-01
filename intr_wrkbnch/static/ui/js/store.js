@@ -92,9 +92,11 @@ export function parseId(id) {
 /** Where a stack edit sits, as a short label: "L5" (language-model layer), "V5" (vision block), "proj" (the projector). Text-only models always get "L<n>". */
 export const modelKind = () => store.state.model?.kind || (store.state.model?.vlm ? 'vlm' : 'lm');
 /** Does this tool work on the loaded kind of model? ('lm' covers text and vision-language models) */
-export const kindOk = t => !t?.kinds || t.kinds.includes(['unet', 'file', 'image_vae'].includes(modelKind()) ? modelKind() : 'lm');
+export const kindOk = t => !t?.kinds || t.kinds.includes(['unet', 'file', 'image_vae', 'dit'].includes(modelKind()) ? modelKind() : 'lm');
 /** The "layers" are named units (image UNet, image VAE). */
 export const hasUnits = s => ['unet', 'image_vae'].includes(s?.kind);
+/** A text-to-image transformer: drawn like a text model, but nothing in it reads or writes words. */
+export const isDit = s => (s?.kind ?? s?.model?.kind) === 'dit';
 export const unitOf = i => store.state.structure?.layers?.[i]?.unit;
 /** [0,1,2,5] -> '0-2,5' */
 export function stepsText(steps) {
@@ -181,7 +183,7 @@ let lastModelKey = null;
 export async function poll() {
   try {
     const s = await api('/api/status');
-    const key = s.model.loaded ? `${s.model.source}|${s.model.n_layers}${s.model.part ? `|${s.model.part}` : ''}` : 'none';
+    const key = s.model.loaded ? `${s.model.source}|${s.model.n_layers}${s.model.kind ? `|${s.model.kind}` : ''}${s.model.part ? `|${s.model.part}` : ''}` : 'none';
     store.set('model', s.model);
     if (s.restored) broughtBack(s.restored);
     if (JSON.stringify(s.stack) !== JSON.stringify(store.state.stack)) store.set('stack', s.stack);

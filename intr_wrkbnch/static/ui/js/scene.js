@@ -5,7 +5,7 @@
 // in as a ghosted second architecture behind the first. Text + keyboard targets are DOM labels projected each frame.
 import * as THREE from '../vendor/three.module.js';
 import {OrbitControls} from '../vendor/OrbitControls.js';
-import {hasUnits, store, parseId, editClass, OVERLAY_TYPES, PLE, layerItems, addPoints, normName, weightKey} from './store.js';
+import {hasUnits, isDit, store, parseId, editClass, OVERLAY_TYPES, PLE, layerItems, addPoints, normName, weightKey} from './store.js';
 import {isFile, blockTag, groupName, inGroup, planFile, fileWeight, fileName} from './modelfile.js';
 import {pendingItems} from './queue.js';
 import {api} from './api.js';
@@ -269,6 +269,8 @@ export function initScene(el) {
   // ---------- view state (shared contract: level/first/span/focus)
   const layers = () => hasUnits(st.structure) ? [] : st.structure?.layers || [];      // a UNet is drawn by unet.js, an image VAE by imgvae.js
   const nL = () => layers().length;
+  const dit = () => isDit(st.structure);                     // an image transformer: blocks like a text model's, no words to read them with
+  const noRun = () => isFile() || dit();                      // what needs a forward pass on a prompt of text is hidden
   const spanOf = () => Math.max(1, Math.min(st.view.span || 3, nL()));
   const itemsOf = L => layerItems(layers()[L]?.modules || []);                    // the layer's parts as drawn (Gemma's per-layer-embedding modules are one box)
   const itemName = (L, name) => itemsOf(L).find(m => m.kind === 'group' && m.children.some(c => c.name === name))?.name ?? name;
@@ -336,10 +338,10 @@ export function initScene(el) {
     if (mm.kind === 'group') return planChain(mm);
     const kids = (mm.children || []).filter(c => c.kind !== 'rotary' && (Object.keys(c.params || {}).length || c.kind === 'act' || c.kind === 'proj'));   // dropouts etc. carry nothing (a projection whose weight is nested, e.g. a clippable linear, still is a part)
     if (!kids.length) return null;                                   // a norm / a leaf module: nothing to unfold, the plate stays
-    const outs = kids.filter(c => OUT_RE.test(leaf(c)) && (c.params?.weight || c.kind === 'proj'));
+    const outs = kids.filter(c => (OUT_RE.test(leaf(c)) || (dit() && /to_out(\.0)?$|\.out$/.test(c.name))) && (c.params?.weight || c.kind === 'proj'));
     const projs = kids.filter(c => !outs.includes(c) && (c.params?.weight || c.kind === 'proj') && c.kind !== 'norm');
     const posts = kids.filter(c => !outs.includes(c) && !projs.includes(c));
-    const nodes = [], edges = [], by = {}, add = n => { nodes.push(n); by[n.key] = n; return n; }, pre = c => leaf(c).split('_')[0];
+    const nodes = [], edges = [], by = {}, add = n => { nodes.push(n); by[n.key] = n; return n; }, pre = c => dit() ? leaf(c).split('_').pop() : leaf(c).split('_')[0];      // norm_q belongs to to_q
     let u = BAY.padL + 1;
     for (let i = 0; i < projs.length; i += 6) {                      // projections: columns of at most 6
       const chunk = projs.slice(i, i + 6), sl = fanSlots(chunk.length);
@@ -521,10 +523,11 @@ export function initScene(el) {
     const tb = box((x0 + x1) / 2, 0, zc, x1 - x0, .7, STREAM.z * 2, C.stream, {ghost}); if (!ghost) trough = tb;
     const s = st.structure;
     const file = isFile();                                            // a view-only file has no embedding, final norm or output head
+    const embedName = dit() ? s.embed?.name ?? 'img_in' : 'embed_tokens', headName = dit() ? s.unembed?.name ?? 'proj_out' : 'lm_head';
     if (!file) {
-    box(-4, STREAM.y - 1.2, zc, 3.6, 2.4, 5, C.io, {oid: ghost ? null : 'embed', ghost, aria: `embed_tokens ${shape(s.embed?.params?.weight)}`});
+    box(-4, STREAM.y - 1.2, zc, 3.6, 2.4, 5, C.io, {oid: ghost ? null : 'embed', ghost, aria: `${embedName} ${shape(s.embed?.params?.weight)}`});
     box(xEnd() + 1, STREAM.y - .75, zc, .7, 1.5, 2.6, C.norm, {oid: ghost ? null : 'final_norm', ghost, aria: 'final norm'});
-    box(xEnd() + 4.5, STREAM.y - 1.2, zc, 3.6, 2.4, 5, C.io, {oid: ghost ? null : 'unembed', ghost, aria: `lm_head ${shape(s.unembed?.params?.weight)}`});
+    box(xEnd() + 4.5, STREAM.y - 1.2, zc, 3.6, 2.4, 5, C.io, {oid: ghost ? null : 'unembed', ghost, aria: `${headName} ${shape(s.unembed?.params?.weight)}`});
     }
     if (ghost) {
       label(new THREE.Vector3(-6, STREAM.y + 3.5, zc), name, {cls: 'ghost-lbl'});
@@ -541,8 +544,8 @@ export function initScene(el) {
     }
     const lv = () => st.view.level !== 'model';
     if (!file) {
-    label(new THREE.Vector3(-4, STREAM.y + 2.4, 0), 'embed_tokens', {oid: 'embed', aria: `embed_tokens ${shape(s.embed?.params?.weight)}`, cls: 'mod', when: lv});
-    label(new THREE.Vector3(xEnd() + 4.5, STREAM.y + 2.4, 0), s.tied_embeddings ? 'lm_head · tied' : 'lm_head', {oid: 'unembed', aria: `lm_head ${shape(s.unembed?.params?.weight)}${s.tied_embeddings ? ', tied with embed_tokens' : ''}`, cls: 'mod', when: lv});
+    label(new THREE.Vector3(-4, STREAM.y + 2.4, 0), embedName, {oid: 'embed', aria: `${embedName} ${shape(s.embed?.params?.weight)}`, cls: 'mod', when: lv});
+    label(new THREE.Vector3(xEnd() + 4.5, STREAM.y + 2.4, 0), s.tied_embeddings ? 'lm_head · tied' : headName, {oid: 'unembed', aria: `${headName} ${shape(s.unembed?.params?.weight)}${s.tied_embeddings ? ', tied with embed_tokens' : ''}`, cls: 'mod', when: lv});
     }
     if (latentX != null) {                                            // the latent between a VAE's two runs, and the name of each run
       const m = box(latentX, STREAM.y - 2.2, 0, 2.2, 4.4, 4.4, '#6a5420', {aria: 'latent: the encoder ends here, the decoder starts'}); m.userData.edges.material.color.set('#ffd27a');
@@ -1121,8 +1124,8 @@ export function initScene(el) {
         return {e, pos: new THREE.Vector3(px, SLAB.h + 1.3 + row * .9, (col - (nc - 1) / 2) * Math.min(.9, (SLAB.d - 2) / Math.max(1, nc))), p: probs ? probs[e] : 1 / E, w: at >= 0 ? w[at] : 0, chosen: at >= 0};
       })});
     }
-    ensureTrace();
-    if (traceDrawable()) {
+    if (!dit()) ensureTrace();
+    if (dit()) { /* no prompt trace: dit.js draws each block's map */ } else if (traceDrawable()) {
       const old = !traceFresh(); buildTrace(trace.data, n, old);
       if (old) notes.push(`beam from before the last change · ${trace.err || 'reading the new one…'}`);
     } else notes.push(trace.err || 'reading the residual stream and the activations of the prompt…');
@@ -1166,7 +1169,7 @@ export function initScene(el) {
            ['norm', SW.norm, 'Small beige box', 'norms']].filter(r => kinds.has(r[0])).map(r => r.slice(1))),
         ...(latentAt() >= 0 ? [[SW.vis, 'Gold cube', 'the latent: encoder on one side, decoder on the other']] : [])]}, ...new Set(legendShow)], notes);
     }
-    legend.set([{title: 'The blocks', rows: [...(model ? [[SW.mlp, 'Green sheets', 'the layers of the language model (L0, L1, …)']]
+    legend.set([{title: 'The blocks', rows: [...(model ? [[SW.mlp, 'Green sheets', dit() ? 'the blocks of the image transformer (L0, L1, …)' : 'the layers of the language model (L0, L1, …)']]
       : [[SW.attn, 'Pink plate', 'the attention of a layer'], [SW.mlp, 'Green plate', 'the MLP of a layer'], [SW.norm, 'Small beige box', 'a norm'], [SW.ring, 'White ring', 'the result is added to the stream here']]),
       ...(visBlocks() ? [[SW.resid, 'Blue sheets', 'the blocks of the vision encoder (V0, V1, …)']] : []), [C.modified, 'Glowing block', 'something on the Stack changes it']]},
       ...[...new Set(legendShow)].filter(e => !model || e.title !== 'In Layer view')], notes);
@@ -1175,7 +1178,8 @@ export function initScene(el) {
     const model = st.view.level === 'model';
     detail.forEach(o => { o.visible = !model; }); slabs.forEach(o => { o.visible = model; }); if (trough) trough.visible = !model && !troughOff; modelOnly.forEach(o => { o.visible = model; }); sizeOver(model);
     if (fibres) fibres.visible = model; if (expertDots) expertDots.visible = model; if (streamFlow) streamFlow.visible = !model;
-    if (playFrame) playFrame.visible = model;
+    if (playFrame) playFrame.visible = model && !dit();
+    store.sceneExtra?.level(model);
     showLegend(); syncPlay();
     startAnim(); requestRender();
   }
@@ -1186,7 +1190,7 @@ export function initScene(el) {
   const playPre = () => visBlocks() && visPts ? visBlocks() + 2 : 0;
   const SPEEDS = [.5, 1, 2, 4];
   let playOpen = null;                   // null = automatic (open while a logit-lens run is drawn); true / false = the Trace button decided
-  const playShown = () => !!nL() && !isFile() && (playOpen ?? !!lastItems.find(i => i.kind === 'lens'));
+  const playShown = () => !!nL() && !noRun() && (playOpen ?? !!lastItems.find(i => i.kind === 'lens'));
   function syncPlay() {                  // the playhead bar shows while a logit-lens run is drawn, or when "Trace" is on
     const show = playShown();
     playEl.hidden = !show; ctl.querySelector('[data-act=trace]')?.setAttribute('aria-pressed', String(show));
@@ -2168,7 +2172,7 @@ export function initScene(el) {
   function buildParts(f, m, at, lab, title) {                       // attention / dense MLP / any module with children
     const flow = [], tint = new THREE.Color(C[m.kind] || C.attn).multiplyScalar(1.6), mine = (edits[f.layer]?.heads || []).map(String);
     const hd = bay.heads, hn = hd && traceFresh() ? headNorms(f.layer, hd.n) : null;
-    const qp = bay.nodes.find(n => n.role === 'proj' && /q_proj$|qkv|c_attn$|query/.test(n.key))?.key ?? bay.nodes.find(n => n.role === 'proj')?.key ?? `${f.mod}.q_proj`;
+    const qp = bay.nodes.find(n => n.role === 'proj' && /q_proj$|to_q$|qkv|c_attn$|query/.test(n.key))?.key ?? bay.nodes.find(n => n.role === 'proj')?.key ?? `${f.mod}.q_proj`;
     for (const n of bay.nodes) {
       const p = at[n.key];
       if (n.role === 'head') {                                         // a head: click it and its q_proj rows open in the inspector
@@ -2182,7 +2186,7 @@ export function initScene(el) {
       const c = n.c, oid = `mod:${f.layer}:${c.name}`, file = isFile(), aria = file ? `${Object.keys(c.params || {}).map(k => `${c.tensors?.[k] ?? c.name} ${shape(c.params[k])} ${c.fmt?.[k] ?? ''}`).join('\n')}` : `L${f.layer} ${c.name} ${c.type} ${shape(c.params?.[weightKey(c)])}`;
       const b = openBox(f, m, p.x, p.y, p.z, n.w, n.h, n.d, file || c.kind === 'proj' || n.role === 'out' ? (C[m.kind] || C.attn) : C.norm, {oid, aria}, n.col);
       markBox(b, pickCls(edits[f.layer]?.hl[c.name]));
-      lab(n, file ? inGroup(c.name, f.mod) : leaf(c), {oid, aria});
+      lab(n, noRun() ? inGroup(c.name, f.mod) : leaf(c), {oid, aria});      // 'to_out.0', not '0'
     }
     for (const e of bay.edges) {
       const a = at[e.a], b = at[e.b]; if (!a || !b) continue;
@@ -2246,6 +2250,7 @@ export function initScene(el) {
   }
 
   // ---------- build the world (on data changes) and frame the camera (on view changes)
+  let extra = null;                  // what dit.js added around the blocks: {top, boxes}
   let legendShow = [], notes = [], childFrame = null, ghostZ = 0, frontZ = 0, laneSlots = {};
   function dispose(o) { o.traverse(c => { c.geos?.forEach(g => g.dispose()); c.geometry?.dispose(); [].concat(c.material || []).forEach(m => { if (m.map && m.map !== _cell) m.map.dispose(); const ut = m.uniforms?.uTex?.value; if (ut) ut.dispose(); m.dispose(); }); }); }
   function build() {
@@ -2262,11 +2267,13 @@ export function initScene(el) {
     buildVision();
     buildFlow();
     paintEdits();
+    extra = store.sceneExtra && dit() ? store.sceneExtra.build({world, label, pick, modelOnly, detail, layout, SLAB, STREAM, requestRender, legend: legendShow, xEnd: xEnd()}) : null;
     if (!isFile()) {                                                 // Stack edits, coders, jobs and overlays belong to models that run
       legendShow.push(...buildExternals(externals()));
       buildJobs();
       buildOverlays();
     }
+    if (extra) overTop = Math.max(overTop, extra.top);
     childFrame = buildChildren();
     renderOver();
     markSelection(); updateCtl(); applySee(); applyResid(); applyLevel();
@@ -2302,7 +2309,7 @@ export function initScene(el) {
   function modelBoxes() {
     const B = (x0, y0, z0, x1, y1, z1) => new THREE.Box3(new THREE.Vector3(x0, y0, z0), new THREE.Vector3(x1, y1, z1));
     const lm = B(-7, -1, -SLAB.d / 2, xEnd() + 7, Math.max(SLAB.h, overTop) + 1, SLAB.d / 2);       // overTop: the bands above the model
-    if (!visBlocks()) return [lm];
+    if (!visBlocks()) return [lm, ...(extra?.boxes || [])];
     const x0 = VIS.endX - (visBlocks() - 1) * VIS.pitch - 1;
     return [lm, B(x0, -1, VIS.z - VIS.d / 2, VIS.projX + 2, Math.max(VIS.y + VIS.h / 2 + 4, visTop + 1), VIS.z + VIS.d / 2 + 2), imgBox ?? B(visX0() + 7 - IMG, 0, VIS.z, visX0() + 7, IMG, VIS.z)];
   }
@@ -2325,6 +2332,7 @@ export function initScene(el) {
   function placeLabels() {
     const w = stage.clientWidth, h = stage.clientHeight, lvl = st.view.level, v = new THREE.Vector3(), warp = SPLIT.value.z > 0, queue = [], fixed = [], taken = [];
     measurePitch(w, h);
+    store.sceneExtra?.frame(camera, w, h);
     for (const l of labels) {
       v.copy(l.p); if (warp) v.x = warpX(v.x); v.project(camera);
       const vis = v.z < 1 && Math.abs(v.x) < 1.05 && Math.abs(v.y) < 1.05 && l.when(lvl);
@@ -2406,6 +2414,7 @@ export function initScene(el) {
       if (hh && !far) { const t = hh.token != null ? String(hh.token) : `${hh.r},${hh.c}`; navigator.clipboard?.writeText(t).catch(() => {}); toast(`<img ${hh.r},${hh.c}> = ${hh.token != null ? 'token position ' + hh.token : 'patch ' + t} (copied)`, 'ok'); }
       return;
     }
+    if (u?.click) { const uv = ray.intersectObject(o, false)[0]?.uv; if (uv) u.click(uv); return; }
     if (u?.focus != null) { focusSel = focusSel === u.focus ? null : u.focus; return build(); }   // focus one trajectory / lens line
     if (u?.gnode || u?.gedge) return graphClick(u);          // graph: trace paths instead of opening the inspector
     if (!o && (gsel || focusSel != null)) { gsel = null; focusSel = null; return build(); }          // empty space clears a graph highlight
@@ -2413,7 +2422,7 @@ export function initScene(el) {
     if (u?.oid) { pickedInScene = true; st.headHint = u.head != null ? {layer: +u.oid.split(':')[1], head: u.head} : null; st.expertHint = u.expert ?? null; store.select(u.oid); pickedInScene = false;
       const pp = parseId(u.oid);                                      // click a plate in model view: open that layer; click a component in layer view: open its flow
       if (pp?.kind === 'resid' && st.view.level === 'model') setView({level: 'layer', first: Math.max(0, pp.layer - 1)});
-      else if (pp?.kind === 'mod' && st.view.level === 'layer' && (isFile() ? !pp.path.includes('.') : /self_attn|mlp|^per_layer_input$/.test(pp.path))) setLevel('component');
+      else if (pp?.kind === 'mod' && st.view.level === 'layer' && (noRun() ? !pp.path.includes('.') && (isFile() || /attn|mlp/.test(pp.path)) : /self_attn|mlp|^per_layer_input$/.test(pp.path))) setLevel('component');
       else if (pp?.kind === 'vis') { visClick(pp); visPanelFocus(pp.vl); }                      // a vision block opens like a language-model layer: abstract parts first, then attention / MLP into theirs (again: folds back)
     }   // clicked in 3D: it is already in view, keep the camera
   });
@@ -2596,15 +2605,18 @@ export function initScene(el) {
     const hd = vs.head_dim || (vs.d && visHeads(vs) ? Math.round(vs.d / visHeads(vs)) : 0);        // Gemma 4: not width / heads
     return {name: `${vs.layers_path}.${pp.vl}.${node.name}.${weightKey(node)}`, head: m.userData.vhead != null && hd && /q_proj$|query$|qkv$/.test(node.name) ? m.userData.vhead : null, hd};
   }
-  async function seeFile(m, o, myBuild) {      // view-only files: weights only
+  async function seeFile(m, o, myBuild) {      // view-only files and image transformers: weights only
     const p = parseId(o); if (seeMode !== 2 || p?.kind !== 'mod') return;
-    const name = fileWeight(p.layer, p.path); if (!name) return;
-    if (wCache[name] === undefined) {
-      try { const d = await api(`/api/model/tensor_img?name=${encodeURIComponent(name)}&maxpx=96&mode=mean`); wCache[name] = imgTexture(unb64(d.b64, d.h * d.w), d.w, d.h, d.vscale ?? d.scale ?? d.absmax, d.scale != null); }
-      catch (e) { wCache[name] = null; }                 // a format that cannot be read: the box stays plain
+    let name = fileWeight(p.layer, p.path), rows = ''; if (!name) return;
+    const head = m.userData.head, hd = st.structure?.head_dim;           // a head box: its own rows of the projection
+    if (head != null && hd) rows = `&r0=${head * hd}&rows=${hd}&cols=0`;
+    const key = name + rows;
+    if (wCache[key] === undefined) {
+      try { const d = await api(`/api/model/tensor_img?name=${encodeURIComponent(name)}&maxpx=96&mode=mean${rows}`); wCache[key] = imgTexture(unb64(d.b64, d.h * d.w), d.w, d.h, d.vscale ?? d.scale ?? d.absmax, d.scale != null); }
+      catch (e) { wCache[key] = null; }                 // a format that cannot be read: the box stays plain
     }
-    if (world !== myBuild || !wCache[name]) return;
-    seeTex(m, wCache[name]); m.material.needsUpdate = true; requestRender();
+    if (world !== myBuild || !wCache[key]) return;
+    seeTex(m, wCache[key]); m.material.needsUpdate = true; requestRender();
   }
   async function seeVis(m, o, myBuild) {
     if (seeMode !== 2) return;
@@ -2672,7 +2684,7 @@ export function initScene(el) {
     const wp = new THREE.Vector3(), near = pick.map(m => [m, m.getWorldPosition(wp).distanceTo(camera.position)]).sort((x, y) => x[1] - y[1]);
     for (const [m] of near) {
       const o = m.userData.oid || ''; if (m.userData.proxy) continue;
-      if (isFile()) { await seeFile(m, o, myBuild); if (world !== myBuild) return; continue; }
+      if (noRun()) { await seeFile(m, o, myBuild); if (world !== myBuild) return; continue; }
       if (o.startsWith('vis:') || o === 'vproj') { await seeVis(m, o, myBuild); if (world !== myBuild) return; continue; }       // the vision column: weights here, neuron images below
       if (!o.startsWith('mod:')) continue;
       const [, L, nm] = o.split(':'), moeNode = st.structure?.layers?.[+L]?.modules?.find(x => x.moe && (nm === x.name || nm.startsWith(x.name + '.')))?.moe,
@@ -2720,7 +2732,7 @@ export function initScene(el) {
   }
   seeBtn?.addEventListener('click', () => {
     if (hasUnits(st.structure)) return;
-    seeMode = isFile() ? (seeMode ? 0 : 2) : (seeMode + 1) % 3; if (seeMode === 1) { actData = null; visNoImg = false; if (!visAct?.data) visAct = null; }
+    seeMode = noRun() ? (seeMode ? 0 : 2) : (seeMode + 1) % 3; if (seeMode === 1) { actData = null; visNoImg = false; if (!visAct?.data) visAct = null; }
     const atVision = visOpenK != null || ['vis', 'vproj'].includes(parseId(st.selection)?.kind);      // the vision blocks are drawn alike in both levels
     if (seeMode && st.view.level === 'model' && !atVision) { setView({level: 'layer', first: lookedAtFirst()}); toast('see through works on the detailed blocks: switched to Layer view'); }
     build();
@@ -2909,8 +2921,8 @@ export function initScene(el) {
   });
   async function applyResid() {
     if (residBtn) { residBtn.setAttribute('aria-pressed', String(residOn)); residBtn.textContent = `Residuals: ${residOn ? 'on' : 'off'}`; }
-    if (isFile() && residBtn) { residBtn.textContent = 'Residuals: off'; residBtn.setAttribute('aria-pressed', 'false'); }
-    if (!residOn || isFile()) { stopResid(); residBar.hidden = true; hideVisPanel(); return; }
+    if (noRun() && residBtn) { residBtn.textContent = 'Residuals: off'; residBtn.setAttribute('aria-pressed', 'false'); }
+    if (!residOn || noRun()) { stopResid(); residBar.hidden = true; hideVisPanel(); return; }
     if (!st.structure || !nL()) { hideVisPanel(); return; }
     applyVisResid();                                                         // the vision encoder's own residuals (own fetch: never holds up the language-model tiles)
     const myBuild = world, key = `${doneId()}|${(st.stack || []).map(i => `${i.id}${i.enabled}`).join()}|${JSON.stringify(st.loraState)}`;
@@ -3119,7 +3131,7 @@ export function initScene(el) {
   const rebuild = () => { build(); if (!framed && nL()) { framed = true; frameView(homeDir()); } };
   // another model (or the same one reloaded): everything tied to the old one goes - heat map, image texture, opened vision block, cached weight / activation images, the camera's place
   let structSig = null, wasFile = false;
-  const sigOf = s => s ? `${s.part ?? ''}|${s.model?.source ?? ''}|${s.layers?.length ?? 0}|${s.vision?.n_layers ?? 0}|${s.vision?.type ?? ''}|${s.vision?.layers_path ?? ''}` : null;
+  const sigOf = s => s ? `${s.kind ?? ''}|${s.part ?? ''}|${s.model?.source ?? ''}|${s.layers?.length ?? 0}|${s.vision?.n_layers ?? 0}|${s.vision?.type ?? ''}|${s.vision?.layers_path ?? ''}` : null;
   store.on('structure', s => {
     if (visHeat) { visHeat = null; heatUI(); }
     visRew = null; visFocus = null; clearVisPatch(); imgBox = null;
@@ -3130,7 +3142,7 @@ export function initScene(el) {
     if (sp && ((sp.kind === 'vis' || sp.kind === 'vproj') ? !(s?.vision?.n_layers | 0) : sp.layer != null && sp.layer >= (s?.layers?.length | 0))) store.select(null);
     const sig = sigOf(s), fileNow = s?.kind === 'file';
     if (sig !== structSig && (fileNow || wasFile)) { if (['mod', 'resid', 'embed', 'unembed', 'final_norm'].includes(parseId(st.selection)?.kind)) store.select(null); }
-    if (fileNow && seeMode === 1) seeMode = 0;           // neuron activity needs a run
+    if ((fileNow || isDit(s)) && seeMode === 1) seeMode = 0;           // neuron activity needs a run
     wasFile = fileNow;
     if (sig !== structSig) {                          // a different model: the old camera / view (maybe zoomed into a vision block that is gone) would show an empty grid
       structSig = sig;
@@ -3144,6 +3156,7 @@ export function initScene(el) {
   let lastImg = st.model?.image || null;                     // a VLM's image was set / changed / cleared: redraw the picture in the vision column
   store.on('model', m => { const im = m?.image || null; if (im !== lastImg) { lastImg = im; if (visHeat) { visHeat = null; heatUI(); } visRew = null; visFocus = null; clearVisPatch(); if (visBlocks()) build(); } else if (seeMode === 1 && actData) loadVisAct(); });   // same name, new picture: new neuron images
   store.on('view', onView);
+  store.on('sceneExtra', () => { rebuild(); keepHome(); });
   store.on('selection', reveal);
   store.on('layout', () => requestRender());
   rebuild();
