@@ -70,8 +70,9 @@ def unpack_item(it: dict, bufs: dict) -> Intervention:
     for k in ("sae", "tc"):
         if f"{k}_artifact" in p:
             aid = int(p.pop(f"{k}_artifact"))
-            db.get_artifact(aid, "sae", "transcoder")        # a deleted one may still be cached
-            p[k] = load_artifact(aid)
+            types = ("sae", "transcoder", "vae") if k == "tc" else ("sae", "transcoder")
+            db.get_artifact(aid, *types)                     # a deleted one may still be cached
+            p[k] = load_artifact(aid, types=types)
     if "clt_artifact" in p:
         from .clt import load_clt
         aid = int(p.pop("clt_artifact"))

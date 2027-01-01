@@ -16,7 +16,7 @@ from pathlib import Path
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 
 import uvicorn
-from fastapi import Body, FastAPI, File, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -1402,6 +1402,55 @@ def choices(kind: str):
         out += [{"value": f"sae:{a['id']}:0", "label": f"SAE #{a['id']} {a['name']} (edit :feature)"} for a in db.list_artifacts("sae")]
         return out
     raise HTTPException(404, kind)
+
+
+def _saved_vae(aid: int):
+    """(artifact, folder) of a VAE. No model is involved."""
+    try:
+        a = db.get_artifact(aid, "vae")
+    except KeyError as e:
+        raise HTTPException(404, e.args[0])
+    return a, Path(a["path"])
+
+
+@app.get("/api/artifacts/{aid}/vae")
+def artifact_vae(aid: int):
+    """A saved VAE as a small network: facts (cfg.json), metrics, the parts in order and the weight matrices between them.
+    Reads cfg.json and the safetensors header only."""
+    from safetensors import safe_open
+
+    from .core.vae import METRICS
+    a, folder = _saved_vae(aid)
+    cfg = _json.loads((folder / "cfg.json").read_text(encoding="utf-8"))
+    d_in, d_out, d_lat, h = (int(cfg[k]) for k in ("d_in", "d_out", "d_lat", "hidden"))
+    parts = [("in", "input", d_in), ("enc", "encoder", h), ("latent", "latent", d_lat), ("dec", "decoder", h), ("out", "output", d_out)]
+    enc = "enc" if h else "in"
+    links = ([("enc.0.weight", "in", "enc")] if h else []) + [("mu.weight", enc, "latent"), ("logvar.weight", enc, "latent")]
+    links += [("dec.0.weight", "latent", "dec"), ("dec.2.weight", "dec", "out")] if h else [("dec.weight", "latent", "out")]
+    with safe_open(str(folder / "vae_weights.safetensors"), framework="pt") as f:
+        weights = [{"name": n, "shape": f.get_slice(n).get_shape(), "from": x, "to": y} for n, x, y in links]
+    metrics = {k: v for k, v in {**cfg, **a["meta"]}.items() if k in METRICS}
+    return {"id": aid, "name": a["name"], "model": a["model"], "facts": {k: v for k, v in cfg.items() if k not in METRICS},
+            "metrics": metrics, "parts": [{"key": k, "label": t, "width": w} for k, t, w in parts if w], "weights": weights}
+
+
+@app.get("/api/artifacts/{aid}/vae/tensor")
+def artifact_vae_tensor(aid: int, name: str, side: int = Query(512, alias="max")):
+    """One saved tensor of a VAE, block-averaged to at most max x max (float16, base64), with its statistics. A vector is one row."""
+    import numpy as np
+    from safetensors import safe_open
+    _, folder = _saved_vae(aid)
+    with safe_open(str(folder / "vae_weights.safetensors"), framework="pt") as f:
+        if name not in f.keys():
+            raise HTTPException(404, f"this VAE has no tensor {name!r}")
+        t = f.get_tensor(name).float()
+    t2 = t if t.dim() == 2 else t.reshape(1, -1)
+    side = max(1, min(side, 1024))
+    v = _pool_mean(t2, -(-t2.shape[0] // side), -(-t2.shape[1] // side))[0].numpy()
+    counts, edges = np.histogram(t.numpy(), bins=50)
+    return {"name": name, "shape": list(t.shape), "rows": int(v.shape[0]), "cols": int(v.shape[1]), "data": _b64(v, np.float16),
+            "vmax": float(t.abs().max()), "mean": float(t.mean()), "std": float(t.std(unbiased=False)),
+            "hist": {"edges": edges.tolist(), "counts": counts.tolist()}}
 
 
 @app.get("/api/artifacts/{aid}/download")

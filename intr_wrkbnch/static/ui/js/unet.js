@@ -7,11 +7,11 @@ import {store, parseId, editClass, unitOf, stepsText} from './store.js';
 import {api, runTool} from './api.js';
 import {esc, toast} from './ui.js';
 import {legendPanel} from './legend.js';
-import {Glow} from './scene.js';
+import {Glow, VAE_COLOR, VAE_PARTS, VAE_LEGEND} from './scene.js';
 import {decode} from './wview.js';
 import {decodeF32, colorKey} from './viewkit.js';
 
-const FOV = 35, MS = 450, PIC = 15, SEE = ['blocks', 'feature maps', 'weights'];
+const FOV = 35, MS = 450, PIC = 15, VK = 1.1, SEE = ['blocks', 'feature maps', 'weights'];
 const HOME = new THREE.Vector3(-0.44, 0.2, 1).normalize();       // three-quarter from the front-left, like the text scene, a bit flatter: the U reads as a U
 const OPEN_DIR = new THREE.Vector3(-0.45, 0.3, 1).normalize();
 const FILL = {res: '#2b3a2d', attn: '#4a3440', samp: '#43381f', io: '#2f2d2a', norm: '#2d2b28', emb: '#243540'};
@@ -219,6 +219,7 @@ function createView(el) {
       const line = lineOf(new THREE.CubicBezierCurve3(p0, c1, c2, p3).getPoints(64), '#8fb9a0', .42);
       line.userData = {skip: k}; links.add(line); arcLines.push(line);
     }
+    for (const v of vaes) wireVae(v, seg);
     lightArcs();
   }
   function lightArcs() {
@@ -231,6 +232,45 @@ function createView(el) {
       if (lit) { ends.add(k.a); ends.add(k.b); }
     }
     paintEdges(ends); requestRender();
+  }
+
+  // ---------- shown VAEs of this model: the text scene's blue hourglass under the unit it reads (several stack downwards), with one line
+  // from that unit and one to the unit it writes. Beside a down/up sampler it steps outward, clear of the slanted stream line.
+  let vaes = [];                                                   // {a, i, out, g, meshes}
+  function syncVaes() {
+    const list = Object.values(st.artifacts || {}).flat().filter(a => a.type === 'vae' && a.meta?.modality === 'unet' && a.model === S0.model?.source && units[a.meta.layer] && store.isShown(a));
+    const key = l => l.map(a => a.id).join();
+    if (key(list) === key(vaes.map(v => v.a))) return;
+    if (hover?.userData.art) { hover = null; tip.hidden = true; }
+    for (const v of vaes) { for (const m of v.meshes) pick.splice(pick.indexOf(m), 1); scene.remove(v.g); disposeTree(v.g); }
+    vaes = list.map(a => {
+      const i = a.meta.layer, out = units[a.meta.out_layer] ? a.meta.out_layer : i, g = new THREE.Group();
+      const meshes = VAE_PARTS.map(([dx, w, h]) => {
+        const m = plate(w * VK, h * VK, h * VK, VAE_COLOR, '#6d86e0'); m.position.x = dx * VK; m.userData.oid = `art:${a.id}`; m.userData.art = a; g.add(m); pick.push(m); return m;
+      });
+      scene.add(g); return {a, i, out, g, meshes};
+    });
+    apply(); labelsDirty(); paintEdges(); updateLegend();
+    if (!userMoved && !open) frameHome();
+  }
+  function placeVaes() {
+    const px = (stage.clientWidth || 900) / (2 * halfW + 2.4 * PIC);      // pixels per world unit in the home view: a small stage needs more room for the names
+    const done = [];                                                 // a row further down when a neighbour's name would cover this one's
+    for (const v of vaes) {
+      const o = nodes[v.i + 1], {type, stage} = o.unit, out = type === 'down' || type === 'up' ? (stage === 'down' ? -9 : 9) : 0;
+      const drop = o.s / 2 + Math.max(7.5, 28 / px);                       // clear of the unit's name
+      const p = v.g.position, step = Math.max(9, 44 / px);
+      p.set(o.x + out, o.y - (open?.i === v.i ? Math.max(drop, 11) : drop), 0);        // an opened unit: below its parts
+      while (done.some(q => Math.abs(q.x - p.x) < 90 / px && Math.abs(q.y - p.y) < step * .9)) p.y -= step;
+      done.push(p);
+    }
+  }
+  function wireVae(v, seg) {
+    const p = v.g.position, edge = VAE_PARTS[2][0] * VK, top = VAE_PARTS[2][2] * VK / 2;
+    const port = (i, side) => { const o = nodes[i + 1]; return open?.i === i ? (side < 0 ? portIn : portOut)(o) : new THREE.Vector3(o.x + side * o.t / 2, o.y - o.s / 2, 0); };
+    const wire = (a, b, color, bend) => links.add(lineOf(bend ? new THREE.QuadraticBezierCurve3(a, a.clone().lerp(b, .5).setY(Math.min(a.y, b.y) - 3), b).getPoints(40) : [a, b], color, .75));
+    wire(port(v.i, -1), new THREE.Vector3(p.x - edge, p.y + top, 0), css('--mixed'));
+    wire(new THREE.Vector3(p.x + edge, p.y + top, 0), port(v.out, 1), css('--accent'), v.out !== v.i);
   }
 
   // ---------- layout: level spacing follows the shape of the stage, so the U fills it
@@ -247,7 +287,7 @@ function createView(el) {
     const gap = PIC / 2 + 6;
     picIn.spr.position.set(nodes[0].x - gap, 0, 0); picOut.spr.position.set(nodes.at(-1).x + gap + 6, 0, 0);
     if (open) { const o = nodes[open.i + 1]; open.group.position.set(o.x, o.y, 0); open.group.scale.set(Math.max(.01, k), 1, 1); }
-    relink(); requestRender();
+    placeVaes(); relink(); requestRender();
   }
 
   // ---------- opening a unit: its real parts, left to right, with what is added where
@@ -369,6 +409,7 @@ function createView(el) {
   const homePoints = () => {
     const out = [], add = (x, y, z = 0) => out.push(new THREE.Vector3(x, y, z));
     for (const o of nodes) { add(o.x, o.y + o.s / 2 + 2, o.s / 2); add(o.x, o.y + o.s / 2 + 2, -o.s / 2); add(o.x, o.y - o.s / 2 - 2, o.s / 2); add(o.x, o.y - o.s / 2 - 2, -o.s / 2); }
+    for (const v of vaes) { const p = v.g.position; add(p.x - 3, p.y - 5); add(p.x + 3, p.y - 5); }
     for (const p of [picIn, picOut]) { const v = p.spr.position; for (const sx of [-1, 1]) { add(v.x + sx * (PIC / 2 + 3), v.y + PIC / 2); add(v.x + sx * (PIC / 2 + 3), v.y - PIC / 2 - 2); } }
     return out;
   };
@@ -394,7 +435,7 @@ function createView(el) {
     for (const o of nodes) {
       const hidden = () => open && open.i === o.i, below = () => hidden() ? null : new THREE.Vector3(o.x, o.y - o.s / 2 - .4, 0);
       const chosen = sel?.kind === 'mod' && sel.layer === o.i;
-      label(o.unit ? o.unit.label : o.name, below, {oid: o.id, cls: `un-u${chosen ? ' sel' : ''}${o.unit ? '' : ' norm'}`, prio: chosen ? 9 : eds[o.i] ? 6 : o.unit?.stage === 'mid' ? 4 : o.unit?.type === 'res' || o.unit?.type === 'res+attn' ? 3 : o.unit ? 2 : 1,
+      label(o.unit ? o.unit.label : o.name, below, {oid: o.id, cls: `un-u${chosen ? ' sel' : ''}${o.unit ? '' : ' norm'}`, prio: chosen ? 9 : eds[o.i] ? 6 : vaes.some(v => v.i === o.i) ? 5 : o.unit?.stage === 'mid' ? 4 : o.unit?.type === 'res' || o.unit?.type === 'res+attn' ? 3 : o.unit ? 2 : 1,
         title: o.unit ? `${o.unit.label} · ${typeText(o.unit)} · ${o.unit.res}×${o.unit.res} · ${o.unit.ch_out} ch` : o.name});
       const es = eds[o.i];
       if (es) {
@@ -411,6 +452,10 @@ function createView(el) {
     const t = uview.timesteps.length ? ` · step ${uview.step}` : '';
     label(`input${t}`, () => picIn.spr.position.clone().add(new THREE.Vector3(0, -PIC / 2 - .7, 0)), {cls: 'un-pic', prio: 5});
     label(which === 'x0' ? 'predicted picture' : uview.step + 1 >= uview.n_steps ? 'output picture' : 'after this step', () => picOut.spr.position.clone().add(new THREE.Vector3(0, -PIC / 2 - .7, 0)), {cls: 'un-pic', prio: 5});
+    for (const v of vaes) {
+      const oid = `art:${v.a.id}`;
+      label(`VAE #${v.a.id}`, () => v.g.position.clone().add(new THREE.Vector3(0, -VAE_PARTS[0][2] * VK / 2, 0)), {cls: `ext ext-vae${st.selection === oid ? ' sel' : ''}`, prio: st.selection === oid ? 9 : 5, oid, title: v.a.name});
+    }
     if (open) {
       const o = nodes[open.i + 1], at = (x, y) => () => new THREE.Vector3(o.x + x * open.k, o.y + y, 0);
       label(units[open.i].label, at(0, 9.2), {cls: 'lay', prio: 10, oid: o.id});
@@ -471,6 +516,10 @@ function createView(el) {
     if (open) for (const p of open.parts) {
       const u = p.mesh.userData, chosen = st.selection === u.oid;
       u.edge.material.color.set(chosen ? css('--accent') : u.base); if (chosen || hover === p.mesh) u.edge.material.color.multiplyScalar(1.7);
+    }
+    for (const v of vaes) for (const m of v.meshes) {
+      const u = m.userData, chosen = st.selection === u.oid;
+      u.edge.material.color.set(chosen ? css('--accent') : u.base); if (chosen || hover?.userData.art === v.a) u.edge.material.color.multiplyScalar(1.7);
     }
     requestRender();
   }
@@ -671,6 +720,7 @@ function createView(el) {
     if (o !== hover) { hover = o; lightArcs(); }
     const u = o?.userData.node?.unit;
     const text = u ? `${u.label} · ${typeText(u)}\n${u.res_in && u.res_in !== u.res ? `${u.res_in}×${u.res_in} → ` : ''}${u.res}×${u.res} · ${u.ch_in} → ${u.ch_out} channels${u.skip_ch ? `\n${u.skip_ch} of the input channels come over the skip` : ''}${scan && scanValue(o.userData.node.i) != null ? `\nblock scan: ${(+scanValue(o.userData.node.i).toPrecision(3))}` : ''}`
+      : o?.userData.art ? `VAE #${o.userData.art.id} · ${o.userData.art.name}`
       : o?.userData.part ? o.userData.part.name : o?.userData.skip ? `skip: ${o.userData.skip.a.unit?.label ?? 'conv_in'} → ${o.userData.skip.b.unit.label} · ${o.userData.skip.channels} channels`
       : o?.userData.node ? o.userData.node.name : o?.userData.pic ? (o.userData.pic === picIn ? 'what the model gets at this step' : which === 'x0' ? 'the clean picture the model predicts' : 'the picture after this step') : '';
     tip.hidden = !text; clearTimeout(tipT);
@@ -766,14 +816,14 @@ function createView(el) {
     if (seeMode === 1) rows.push([`linear-gradient(90deg,${MAP_RAMP.map(c => `rgb(${c})`).join(',')})`, 'face picture', '= size (RMS over channels) of the unit\'s output at this step; each unit has its own scale']);
     if (seeMode === 2) rows.push(['linear-gradient(90deg,#ff9646,#101114,#5abeff)', 'face picture', '= weights of the first convolution, out channel × (in × kh × kw); orange negative, blue positive']);
     if (scan) rows.push([`linear-gradient(90deg,${HOT_RAMP.join(',')})`, 'tinted plate', '= block scan: brighter = the picture depends more on it']);
-    legend.set([{title: 'The U', rows}], legendNote ? [legendNote] : []);
+    legend.set([{title: 'The U', rows}, ...(vaes.length ? [VAE_LEGEND] : [])], legendNote ? [legendNote] : []);
   }
 
   // ---------- hooks to the rest of the UI
   const prevAnchor = store.anchorOf;
   store.anchorOf = id => {
     const p = parseId(id), part = open?.parts.find(x => x.mesh.userData.oid === id)?.mesh;
-    const objs = part ? [part] : p?.kind === 'mod' && units[p.layer] ? (open?.i === p.layer ? [open.group] : nodes[p.layer + 1].meshes) : id === 'embed' ? convIn.meshes : id === 'unembed' ? convOut.meshes : [];
+    const objs = part ? [part] : p?.kind === 'art' ? vaes.find(v => v.a.id === p.id)?.meshes ?? [] : p?.kind === 'mod' && units[p.layer] ? (open?.i === p.layer ? [open.group] : nodes[p.layer + 1].meshes) : id === 'embed' ? convIn.meshes : id === 'unembed' ? convOut.meshes : [];
     if (!objs.length) return null;
     const b = new THREE.Box3(); objs.forEach(m => b.expandByObject(m));
     const r = canvas.getBoundingClientRect(), xs = [], ys = [];
@@ -791,6 +841,7 @@ function createView(el) {
   on('jobs', () => { jobsChanged(); refreshState(); });
   on('runs', () => refreshState());
   on('layout', () => requestRender());
+  on('shown', syncVaes); on('artifacts', syncVaes);
 
   let last = '';
   const ro = new ResizeObserver(() => {
@@ -805,7 +856,7 @@ function createView(el) {
 
   place(); apply(); paintEdges(); updateLegend(); barHtml(); read.textContent = homeText();
   ro.observe(stage);
-  jobsChanged(); refreshState();
+  jobsChanged(); refreshState(); syncVaes();
   root.sceneDebug = () => ({open: open?.i ?? null, nodes: nodes.map(o => [o.x, o.y]), see: seeMode, step: uview.step, textures: renderer.info.memory.textures, geometries: renderer.info.memory.geometries});
 
   return {destroy() {
@@ -872,6 +923,7 @@ export function buildUnit(w, p, ui) {
     ...(attn ? [add('Stack: zero attention heads', {kind: 'ablate_heads', site: 'attn_heads'}), {tool: 'stack_bypass', label: 'Stack: skip attention', inputs: {layers: String(L), part: 'attn'}}] : []),
     ...(u.skip_ch ? [add('Stack: zero the skip', {kind: 'zero', site: 'skip_in'})] : []),
     {tool: 'block_scan'},
+    {tool: 'train_vae', inputs: {layer: L, in_site: 'block_out', out_site: 'same'}},
   ]);
 }
 

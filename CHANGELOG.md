@@ -4,6 +4,20 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.3.0] - 2027-01-01
+
+A small variational autoencoder trained on any one point of the model, to see how few numbers that point needs. It is not an SAE: its latents are not readable features. See `docs/VAE.md`.
+
+### Added
+
+- New tools: `train_vae`, `vae_size_sweep`, `vae_trajectory`, `stack_vae`, `load_vae` (a saved VAE, no model needed).
+- Every VAE is measured next to PCA of the same size and the zeroed point.
+- Artifact type `vae` and Stack edit `vae_replace`, on text, vision-encoder and UNet points.
+
+### Not yet
+
+Image VAEs, steering through the latent, and trajectories on image tokens or UNets.
+
 ## [1.2.1] - 2027-01-01
 
 Open a `.safetensors` or `.gguf` model file and look at it. Nothing runs. Text, vision-language and UNet models behave as before. See `docs/MODEL_FILES.md`.
@@ -151,7 +165,8 @@ First release, on PyPI as `interpretability-workbench`.
 - Verification against TransformerLens on Qwen3-0.6B: 48 of 48 comparisons within tolerance ([docs/VERIFICATION.md](docs/VERIFICATION.md)).
 - The in-app Learning tab with lessons, and guides for every tool.
 
-[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.1.0...v1.1.1

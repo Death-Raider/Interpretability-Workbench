@@ -10,6 +10,7 @@ import {outputView} from './outview.js';
 import {buildUnit} from './unet.js';
 import {buildFileBlock, buildFileInfo} from './modelfile.js';
 import {buildTutorialPanel, buildLearnPanel, lessonButtons} from './tutorial.js';
+import {openVae} from './vae.js';
 
 const MAX_WINDOWS = 3, WIDTH = 440, TENSOR_N = 16, TENSOR_BIG = 48;
 const CLASS_LABEL = {steer: 'steering', modified: 'values replaced', ablate: 'removal / suppression'};
@@ -327,11 +328,14 @@ function tensorView(name, shape, w) {
   return box;
 }
 
+// a VAE on one point (output = input; the form can point it at a later one)
+const trainVae = (inputs, label) => ({tool: 'train_vae', label, inputs: {out_site: 'same', ...inputs}});
+
 const KIND_ACTIONS = L => ({
   attn: [{tool: 'attention', inputs: {layer: L}}, {tool: 'head_ablation_scan', inputs: {layers: String(L)}},
          {tool: 'stack_add', label: 'Stack: ablate heads', inputs: {kind: 'ablate_heads', layers: String(L), site: 'attn_heads'}},
-         {tool: 'stack_bypass', label: 'Stack: skip attention', inputs: {layers: String(L), part: 'attn'}}],
-  mlp: [{tool: 'neuron_attribution', inputs: {layers: String(L)}}, {tool: 'train_transcoder', inputs: {layer: L}},
+         {tool: 'stack_bypass', label: 'Stack: skip attention', inputs: {layers: String(L), part: 'attn'}}, trainVae({layer: L, in_site: 'attn_out'})],
+  mlp: [{tool: 'neuron_attribution', inputs: {layers: String(L)}}, {tool: 'train_transcoder', inputs: {layer: L}}, trainVae({layer: L, in_site: 'mlp_out'}),
         {tool: 'stack_add', label: 'Stack: zero neurons', inputs: {kind: 'zero', layers: String(L), site: 'mlp_neurons'}},
         {tool: 'stack_bypass', label: 'Stack: skip MLP / MoE', inputs: {layers: String(L), part: 'mlp'}}],
 });
@@ -397,6 +401,7 @@ function buildModel(w, p) {
       '<h5>Sites</h5>' + kv(Object.entries(s.sites).map(([k, v]) => [k, esc(v)])));
     return actions(w, [{tool: 'logit_lens'}, {tool: 'layer_stats'}, {tool: 'make_direction', inputs: {layer: L}},
       {tool: 'steer_sweep', inputs: {layers: String(L)}}, {tool: 'collect_activations', inputs: {layer: L}},
+      trainVae({layer: L, in_site: 'resid_post'}),
       {tool: 'stack_add', label: 'Stack: add here', inputs: {layers: String(L), site: 'resid_post'}},
       {tool: 'stack_bypass', label: 'Stack: skip this layer', inputs: {layers: String(L), part: 'block'}},
       ...(st().model?.vlm ? [{tool: 'image_lens', label: 'Image lens (this layer)', inputs: {site: 'resid_post', layer: L}}, {tool: 'image_attention', label: 'Image attention (this layer)', inputs: {layer: L}}] : [])]);
@@ -494,6 +499,7 @@ function visionTrainActions(w, proj, vl, path) {
       {tool: 'train_transcoder', label: `Train transcoder (block ${vl} MLP)`, inputs: {...base, layer: vl, in_site: 'vis_mlp_in', out_site: 'vis_mlp_out', n_texts: 1500},
         note: 'Reads the MLP input (after the norm) of this vision block and predicts its output, on image patches. Leave confirm off first for an estimate.'});
     const vsite = proj ? 'proj_out' : isMlp ? 'vis_mlp_out' : isAttn ? 'vis_attn_out' : 'vis_resid_post';
+    list.push(trainVae({...base, layer: proj ? 0 : vl, in_site: vsite, n_texts: 1500}, proj ? 'Train VAE (projector)' : `Train VAE (block ${vl})`));
     list.push({tool: 'stack_add', label: proj ? 'Stack: edit the projector output' : `Stack: add at vision block ${vl}`, inputs: proj ? {site: 'proj_out', layers: '0', positions: 'all'} : {site: vsite, layers: String(vl), positions: 'all'},
         note: 'Applies to every image patch (positions all). The edit is added to the Stack and changes later image runs.'},
       {tool: 'patch_activations', label: proj ? 'Patch activations (projector)' : `Patch activations (block ${vl})`, inputs: proj ? {site: 'proj_out'} : {site: vsite, layer: vl}},
@@ -631,6 +637,9 @@ const ART_ACTIONS = a => {
     case 'sae': return [{tool: 'feature_browser', inputs: {sae: id, acts: m.acts_artifact}}, {tool: 'feature_search', inputs: {sae: id}},
                         {tool: 'sae_overview', inputs: {sae: id, acts: m.acts_artifact}}, {tool: 'sae_feature_report', inputs: {sae: id}}, graphAction(a)];
     case 'transcoder': return [{tool: 'transcoder_features', inputs: {transcoder: id}}, graphAction(a)];
+    case 'vae': return [{tool: 'vae_trajectory', inputs: {vae: id}}, {tool: 'stack_vae', inputs: {vae: id}},
+                        {tool: 'vae_size_sweep', inputs: {layer: m.layer, in_site: m.in_site, out_layer: m.out_layer != null && m.out_layer != m.layer ? m.out_layer : -1,
+                          out_site: m.out_site === m.in_site && !(m.out_layer >= 0 && m.out_layer != m.layer) ? 'same' : m.out_site, dataset: m.dataset}}];
     case 'clt': { const ls = a.meta?.layers || [];
       return [{tool: 'clt_features', inputs: {clt: id}}, {tool: 'clt_feature_report', inputs: {clt: id}}, {tool: 'clt_graph', inputs: {clt: id, ...(ls.length > 1 ? {src_layer: ls[0], dst_layer: ls.at(-1)} : {})}}]; }
     case 'crosscoder': return [{tool: 'crosscoder_features', inputs: {crosscoder: id}}];
@@ -764,7 +773,8 @@ function buildArt(w, id) {
     try { await del(`/api/artifacts/${a.id}`); await loadArtifacts(); toast(`Artifact #${a.id} deleted`, 'ok'); closeWin(w); } catch (e) { toast(e.message, 'error'); }
   };
   bar.append(dl, rm);
-  if (['transcoder', 'sae', 'crosscoder', 'graph', 'trajectory', 'rotation'].includes(a.type)) {       // in the 3D scene or not (same as the library eye)
+  if (a.type === 'vae') { const solo = el('button', 'primary', 'Open on its own'); solo.type = 'button'; solo.onclick = () => openVae(a.id); bar.prepend(solo); }
+  if (['transcoder', 'sae', 'vae', 'crosscoder', 'graph', 'trajectory', 'rotation'].includes(a.type)) {       // in the 3D scene or not (same as the library eye)
     const vis = el('button', '', ''); vis.type = 'button';
     const label = () => { if (!vis.isConnected && vis.dataset.done) return off(); vis.dataset.done = '1'; vis.textContent = store.isShown(a) ? 'Hide from scene' : 'Show in scene'; };
     const off = store.on('overlays', label);
@@ -772,6 +782,7 @@ function buildArt(w, id) {
     setTimeout(label); bar.prepend(vis);           // after the scene's own selection handler (selecting shows it)
   }
   f.append(bar);
+  if (a.type === 'vae') f.append(el('p', 'muted', 'Latents of a VAE are not readable features. To find those, train an SAE.'));
   if (a.type === 'rotation') rotationDetail(w, a);
   actions(w, ART_ACTIONS(a));
 }

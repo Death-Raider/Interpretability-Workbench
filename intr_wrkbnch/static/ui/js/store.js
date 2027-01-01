@@ -129,7 +129,7 @@ export function editClass(iv) {
   return 'modified';      // set_dims, patch, sae_clamp, tc_clamp, tc_replace, scale up, anything else that injects values
 }
 
-const ARTIFACT_TYPES = ['transcoder', 'clt', 'crosscoder', 'sae', 'lora', 'vector', 'acts', 'graph', 'snapshot', 'stack', 'wdir', 'trajectory', 'rotation', 'model', 'moe_patch'];
+const ARTIFACT_TYPES = ['transcoder', 'clt', 'crosscoder', 'sae', 'vae', 'lora', 'vector', 'acts', 'graph', 'snapshot', 'stack', 'wdir', 'trajectory', 'rotation', 'model', 'moe_patch'];
 
 export async function loadStatic() {
   const [tools, help] = await Promise.all([api('/api/tools'), api('/api/help').catch(() => null)]);
@@ -142,7 +142,7 @@ export async function loadStructure() {
   catch (e) { store.set('structure', null); console.warn('structure:', e.message); }
 }
 
-const SCENE_TYPES = ['transcoder', 'clt', 'sae', 'crosscoder', 'graph'];
+const SCENE_TYPES = ['transcoder', 'clt', 'sae', 'vae', 'crosscoder', 'graph'];
 let knownIds = null;
 export async function loadArtifacts() {
   const all = await api('/api/artifacts');

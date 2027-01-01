@@ -180,10 +180,16 @@ function carried(name, value, cls) {
   return row;
 }
 
-/** On a UNet, stack_add offers the UNet's sites and edit kinds and numbers units instead of layers. Any other model: the schema as it is. */
+/** On a UNet, stack_add offers the UNet's sites and edit kinds and numbers units instead of layers; the VAE trainers offer the unit output.
+ *  Any other model: the schema as it is. */
 function forKind(tool) {
   const props = tool.schema?.properties || {}, s = store.state.structure;
-  if (tool.name !== 'stack_add' || modelKind() !== 'unet' || s?.kind !== 'unet') return props;
+  if (modelKind() !== 'unet' || s?.kind !== 'unet') return props;
+  if (tool.name === 'train_vae' || tool.name === 'vae_size_sweep') {
+    const sites = k => ({...props[k], enum: props[k].unet_enum, default: props[k].unet_enum[0]});
+    return {...props, in_site: sites('in_site'), out_site: sites('out_site')};
+  }
+  if (tool.name !== 'stack_add') return props;
   const kinds = ['add', 'set_proj', 'ablate_dir', 'scale', 'zero', 'set_dims', 'ablate_heads'], out = {...props};
   if (out.site) out.site = {...out.site, enum: out.site.unet_enum || Object.keys(s.sites || {}), default: 'block_out', description: 'where in the unit'};
   if (out.kind?.enum) out.kind = {...out.kind, enum: out.kind.enum.filter(k => kinds.includes(k))};
@@ -204,7 +210,7 @@ export function toolForm(tool, prefill = {}) {
   for (const [k, v] of Object.entries(prefill || {})) if (props[k]?.hidden && v) f.append(carried(k, v, 'tf-row'));
   wireShowIf(f, props);
   wireVisLayerHelp(f, props);
-  wireUpload(f);
+  wireUpload(f, tool);
   wireCurve(f);
   wireImageBar(f, tool, props);
   if (tool.name === 'stack_add') wireCoefScale(f, prefill || {});
@@ -296,7 +302,7 @@ function wireLinked(tool, f, prefill) {
   });
   // a picture dataset only makes sense with vision sites: choosing one moves the site field(s) to the vision-encoder equivalent
   // (unless the user already picked a vis_* site / typed it), and back when a text dataset is chosen again
-  if (store.state.model?.vlm && el('dataset') && (tool.name === 'collect_activations' || tool.name === 'train_transcoder')) {
+  if (store.state.model?.vlm && el('dataset') && ['collect_activations', 'train_transcoder', 'train_vae', 'vae_size_sweep'].includes(tool.name)) {
     const auto = new Set(), isVis = v => String(v).startsWith('vis_') || v === 'proj_out';
     follow('dataset', async () => {
       const imgs = new Set((await api('/api/choices/datasets:images').catch(() => [])).map(o => String(o.value))), img = imgs.has(String(el('dataset').value));
@@ -308,12 +314,13 @@ function wireLinked(tool, f, prefill) {
         x.dispatchEvent(new Event('change', {bubbles: true}));
       };
       if (tool.name === 'collect_activations') move('site', 'vis_resid_post', 'resid_post');
-      else { move('in_site', 'vis_mlp_in', 'mlp_in'); move('out_site', 'vis_mlp_out', 'mlp_out'); }
+      else if (tool.name === 'train_transcoder') { move('in_site', 'vis_mlp_in', 'mlp_in'); move('out_site', 'vis_mlp_out', 'mlp_out'); }
+      else { move('in_site', 'vis_resid_post', 'resid_post'); if (el('out_site')?.value !== 'same') move('out_site', 'vis_mlp_out', 'mlp_out'); }
     });
   }
-  if (tool.name === 'train_transcoder' && el('in_site') && el('out_site')) el('in_site').addEventListener('change', () => {
+  if (['train_transcoder', 'train_vae', 'vae_size_sweep'].includes(tool.name) && el('in_site') && el('out_site')) el('in_site').addEventListener('change', () => {
     const v = el('in_site').value.startsWith('vis_'), o = el('out_site');       // the output point follows the input's family
-    if (mine.has('out_site')) return;
+    if (mine.has('out_site') || o.value === 'same') return;
     if (v && !o.value.startsWith('vis_')) o.value = 'vis_mlp_out'; else if (!v && o.value.startsWith('vis_')) o.value = 'mlp_out';
   });
   // a vision SAE / transcoder has no token contexts, logit lens, text ablation or MoE routing: those fields would only confuse
@@ -497,7 +504,7 @@ function wireImageBar(f, tool, props) {
 }
 
 // 'Upload file…' button next to a field flagged upload: send the picked file to /api/upload, then put its stored name in the field.
-function wireUpload(f) {
+function wireUpload(f, tool) {
   f.querySelectorAll('.tf-upload').forEach(btn => {
     const row = btn.parentElement, inp = row.querySelector('.tf-file'), msg = row.querySelector('.tf-upmsg');
     btn.onclick = () => inp.click();
@@ -523,8 +530,8 @@ function wireUpload(f) {
         const fd = new FormData(); fd.append('file', file);
         const r = await api('/api/upload', {method: 'POST', body: fd});
         const field = f.elements.namedItem(btn.dataset.for); field.value = r.file;
-        const nm = f.elements.namedItem('name');      // name the dataset after the file unless the user already typed one
-        if (nm && (!nm.value || nm.value === 'my_dataset')) nm.value = r.file.replace(/\.[^.]+$/, '');
+        const nm = f.elements.namedItem('name');      // name the dataset after the file unless the user already typed one; a saved VAE carries its own name
+        if (nm && tool.name !== 'load_vae' && (!nm.value || nm.value === 'my_dataset')) nm.value = r.file.replace(/\.[^.]+$/, '');
         const dl = f.querySelector(`datalist[data-for="${btn.dataset.for}"]`);
         if (dl && ![...dl.options].some(o => o.value === r.file)) dl.insertAdjacentHTML('beforeend', `<option value="${esc(r.file)}"></option>`);
         msg.textContent = ` uploaded: ${r.file}`;

@@ -41,6 +41,7 @@
 .row .main { flex: 1; min-width: 0; display: block; padding: 3px var(--sp-2); color: var(--text); }
 .l1 { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 .l2 { color: var(--text-3); font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.l2.wrap { display: block; white-space: normal; }     /* a VAE row: point, sizes and explained variance do not fit one line */
 .rid { color: var(--text-3); flex: none; }
 .rname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .tag, .job .tag { flex: none; }
