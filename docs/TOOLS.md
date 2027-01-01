@@ -4565,7 +4565,7 @@ A one-line confirmation with the source and device. Loading a new model **clears
 | `source` | text | `Qwen/Qwen3-0.6B` | HF repo id, huggingface.co link, local folder, an uploaded .zip name, or a .safetensors / .gguf file (opened view-only) |
 | `device` | one of: auto, cuda, cpu | `auto` |  |
 | `dtype` | one of: bfloat16, float16, float32 | `bfloat16` |  |
-| `run` | yes/no | no | a single image VAE (.safetensors) or Qwen-Image 2.1 file: load it so that it can run (off: open it for viewing only) |
+| `run` | yes/no | no | a single image VAE (.safetensors), Qwen-Image 2.1 or MOSS-Image file: load it so that it can run (off: open it for viewing only) |
 | `restore` | yes/no | no | bring back the Stack, image and LoRAs you last had on this model |
 
 **Returns**
