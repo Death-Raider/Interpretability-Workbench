@@ -122,7 +122,7 @@ function createView(el) {
     const g = c.getContext('2d');
     g.fillStyle = '#131312'; g.fillRect(0, 0, PX, PX); g.imageSmoothingEnabled = true;
     if (img) g.drawImage(img, 0, 0, PX, PX);
-    else { g.fillStyle = '#7d786f'; g.font = '34px sans-serif'; g.textAlign = 'center'; g.fillText(run ? 'no picture' : 'no picture yet', PX / 2, PX / 2 + 10); }
+    else { g.fillStyle = '#7d786f'; g.font = '34px sans-serif'; g.textAlign = 'center'; g.fillText(busy ? 'waiting for the run' : run ? 'no picture' : 'no picture yet', PX / 2, PX / 2 + 10); }
     if (img && map) {
       g.fillStyle = 'rgba(10, 10, 10, .45)'; g.fillRect(0, 0, PX, PX);
       g.imageSmoothingEnabled = false;
@@ -230,9 +230,10 @@ function createView(el) {
   // ---------- the bar
   function estimate() {
     const steps = Math.max(1, +form.elements.steps.value || 1);
-    if (!run?.seconds) { est.textContent = 'The first prompt takes longer: the text encoder has to be read.'; return; }
-    const per = run.seconds / run.steps, s = per * steps;
-    est.textContent = `About ${s < 90 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`} (${+per.toFixed(1)} s per step at ${run.size} px)`;
+    if (!run?.step_seconds) { est.textContent = 'The first prompt takes longer: the text encoder has to be read.'; return; }
+    const size = +form.elements.size.value, cost = (px, g) => (3 + (px / 256) ** 2) * (g > 1 ? 2 : 1);      // unpacking weights costs the same at every size
+    const per = run.step_seconds * cost(size, +form.elements.guidance.value) / cost(run.size, run.guidance), twice = st.stack.some(i => i.enabled), s = per * steps * (twice ? 2 : 1);
+    est.textContent = `About ${s < 90 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`} (${+per.toFixed(1)} s per step at ${size} px${twice ? ', with and without the Stack' : ''})`;
   }
   function barRead() {
     stepsRow.hidden = !run;
@@ -271,7 +272,7 @@ function createView(el) {
   });
   slider.addEventListener('input', () => { const k = +slider.value; stopPlay(); goStep(k); });
   more.addEventListener('click', () => { const open = form.classList.toggle('dt-open'); more.setAttribute('aria-expanded', String(open)); });
-  form.elements.steps.addEventListener('input', estimate);
+  for (const k of ['steps', 'size', 'guidance']) form.elements[k].addEventListener('input', estimate);
   form.addEventListener('keydown', e => { if (!e.ctrlKey && !e.metaKey) e.stopPropagation(); });
 
   function progress() {
@@ -292,7 +293,7 @@ function createView(el) {
     try {
       await runTool('text_to_image', inputs, j => { job = j; if (!dead) progress(); });
     } catch (err) { toast(/cancel/i.test(err.message) ? 'Generation cancelled' : err.message, /cancel/i.test(err.message) ? '' : 'error'); }
-    busy = false; if (!dead) { progress(); refresh(); }
+    busy = false; if (!dead) { progress(); await refresh(); if (run && !nowImg) showStep(); }
   });
   jobEl.querySelector('.dt-cancel').addEventListener('click', () => job?.id && cancelJob(job.id).catch(e => toast(e.message, 'error')));
 
@@ -328,7 +329,7 @@ function createView(el) {
         board(ahead, back, {aria: 'The picture the model is heading for (its prediction of the finished picture)'})];
       modelOnly.push(...pics);                                          // closer in they would fill the screen: the card shows them there
       const name = small ? null : label(new THREE.Vector3(front, 0, 0), nowName(), {cls: 'dt-name', under: true, when: l => l === 'model'});
-      if (!small) label(new THREE.Vector3(back, 0, 0), 'heading for', {cls: 'dt-name', under: true, when: l => l === 'model'});
+      if (!small) label(new THREE.Vector3(back, S + 2, 0), 'heading for', {cls: 'dt-name', when: l => l === 'model'});
       const faces = [], face = (i, w, h, pos, turn) => {
         const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({side: THREE.DoubleSide, toneMapped: false, transparent: true, opacity: .94}));
         m.position.copy(pos); m.rotation.y = turn; m.raycast = () => {}; m.visible = false; m.userData.block = i; world.add(m); faces.push(m);

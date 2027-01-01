@@ -4,6 +4,23 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.4.0] - 2027-01-02
+
+Run a text-to-image transformer, Qwen-Image 2.1, from single model files, and look inside it while it paints. Other models behave as before. See `docs/TEXT_TO_IMAGE.md`.
+
+### Added
+
+- `load_model` with `run` loads a Qwen-Image 2.1 file (GGUF or safetensors) and finds its text encoder and VAE. Weights stay compressed in RAM and are unpacked on the GPU when used, so it fits in 4 GB.
+- New tools: `text_to_image`, `dit_step_lens`, `word_maps`, `dit_block_scan`.
+- A 3D view with the prompt's words, the picture at every step, the picture the model is heading for, and a map of what each block adds.
+- Stack edits, weight edits and masks, bypass, and saved Stacks work on the blocks, in all steps or some. Positions `text` and `image` choose the prompt or the picture.
+- With edits in the Stack, the picture without them is made too.
+- The button on an opened file says "Run this model" and names a part that is missing.
+
+### Not yet
+
+Training SAEs, VAEs and transcoders on these blocks, patching between runs, and sizes above 512 px.
+
 ## [1.3.2] - 2027-01-01
 
 Steering through the latent of a VAE, always next to a plain steering vector, and a comparison of VAE, PCA, SAE and transcoder. See `docs/VAE.md`.
@@ -205,7 +222,8 @@ First release, on PyPI as `interpretability-workbench`.
 - Verification against TransformerLens on Qwen3-0.6B: 48 of 48 comparisons within tolerance ([docs/VERIFICATION.md](docs/VERIFICATION.md)).
 - The in-app Learning tab with lessons, and guides for every tool.
 
-[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.3.2...HEAD
+[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.3.2...v1.4.0
 [1.3.2]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.2.1...v1.3.0
