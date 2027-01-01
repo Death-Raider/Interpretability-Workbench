@@ -5,9 +5,10 @@ from __future__ import annotations
 import math
 import re
 
-from typing import Literal
+from typing import Literal, get_args
 
-from pydantic import BaseModel, Field
+import torch
+from pydantic import BaseModel, Field, field_validator
 
 from ..core.clt import load_clt
 from ..core.experts import check_dims, expert_unit
@@ -15,17 +16,21 @@ from ..core.gen import forward
 from ..core.hooks import Intervention
 from ..core.registry import tool
 from ..core.sae import load_artifact
-from ..core.session import SESSION
-from ..core.vectors import parse_numbers, resolve_direction
+from ..core.session import SESSION, UNET_SITES
+from ..core.vectors import load_vector, parse_numbers, resolve_direction
 
 Site = Literal["resid_post", "resid_pre", "attn_out", "mlp_out", "attn_heads", "mlp_neurons",
                # vision-language models: the same sites on vision-encoder blocks, and the projector's output
                "vis_resid_post", "vis_resid_pre", "vis_attn_out", "vis_mlp_in", "vis_mlp_out", "vis_mlp_neurons", "vis_attn_heads", "proj_out"]
+UNET_KINDS = ("add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "ablate_heads")
 
 
 def _weight_shape(mod_path: str) -> tuple[int, int]:
-    """(rows, cols) of a module's 2-D weight: Linear layers, and plain-weight modules such as MoE routers."""
+    """(rows, cols) of a module's 2-D weight: Linear layers, and plain-weight modules such as MoE routers.
+    On a UNet a 4-D conv weight counts as out x (in*kh*kw)."""
     w = getattr(SESSION.model.get_submodule(mod_path), "weight", None)
+    if w is not None and w.dim() == 4 and SESSION.kind == "unet":
+        return w.shape[0], w[0].numel()
     if w is None or w.dim() != 2:
         raise ValueError(f"{mod_path} has no 2-D weight to edit")
     return w.shape[0], w.shape[1]
@@ -104,8 +109,10 @@ class AddIn(BaseModel):
     layers: str = Field("14", description="'14' | '20-27' | '3,10' | 'all'",
                         json_schema_extra={"show_if": {"kind": ["add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "patch",
                                                                 "sae_clamp", "ablate_heads", "clt_clamp", "expert_scale"]}})
-    site: Site = Field("resid_post", json_schema_extra={"show_if": {"kind": ["add", "set_proj", "ablate_dir", "scale", "zero", "set_dims",
-                                                                             "patch", "sae_clamp", "ablate_heads"]}})
+    # the listed choices are the language-model ones (a UNet also takes them as aliases); "unet_enum" lists a UNet's own
+    site: str = Field("resid_post", json_schema_extra={"enum": list(get_args(Site)), "unet_enum": list(UNET_SITES),
+                                                       "show_if": {"kind": ["add", "set_proj", "ablate_dir", "scale", "zero",
+                                                                            "set_dims", "patch", "sae_clamp", "ablate_heads"]}})
     positions: str = Field("all", description="all | last | prompt | gen | image | text | 3,4,-1 (image / text: the image tokens / every other token, vision-language models)")
     direction: str = Field("random", description="vector:<id> | sae:<id>:<feature> (an SAE feature's decoder direction) | random[:seed] | dim:<i> | paste",
                            json_schema_extra={"choices": "directions", "show_if": {"kind": ["add", "set_proj", "ablate_dir"]}})
@@ -133,7 +140,29 @@ class AddIn(BaseModel):
                                     "range := its reconstruction. clt_clamp: 'layers' = the source layer, 'feature' set to 'value' "
                                     "(its writes to every later layer change by (value - z) * decoder)",
                      json_schema_extra={"choices": "artifacts:clt", "show_if": {"kind": ["clt_replace", "clt_clamp"]}})
+    steps: str = Field("", description="denoising steps it applies to, e.g. 0-4 or 3,7 (blank = every step)",
+                       json_schema_extra={"only_kind": "unet"})
     label: str = ""
+
+    @field_validator("site")
+    @classmethod
+    def _known_site(cls, v: str) -> str:
+        if v not in get_args(Site) + UNET_SITES:
+            raise ValueError(f"unknown site {v!r}: one of {', '.join(get_args(Site) + UNET_SITES)}")
+        return v
+
+
+def parse_steps(s: str) -> list[int] | None:
+    """'' = every step (None) | '0-4' | '3,7' | '0-2,9'."""
+    out = set()
+    for part in s.replace(" ", "").split(","):
+        if not part:
+            continue
+        m = re.fullmatch(r"(\d+)(?:-(\d+))?", part)
+        if not m or int(m.group(2) or m.group(1)) < int(m.group(1)):
+            raise ValueError(f"steps must look like 0-4 or 3,7 (blank = every step), got {s!r}")
+        out |= set(range(int(m.group(1)), int(m.group(2) or m.group(1)) + 1))
+    return sorted(out) or None
 
 
 def scale_params(factor: float, factors: str, dims: list[int] | None) -> dict:
@@ -177,8 +206,85 @@ def expert_item(inp: AddIn) -> Intervention:
                         inp.label or f"L{L} expert {inp.expert}: {what} {how}")
 
 
-@tool("stack_add", "Stack", "Add intervention", "Push an edit onto the stack; every later run uses it until removed.", AddIn)
+def _unet_direction(spec: str, pasted: str, width: int) -> torch.Tensor:
+    """A direction at a unit's width. random / dim / paste are built for it; saved ones must already have it."""
+    spec = (spec or "").strip()
+    if spec.startswith("random"):
+        seed = int(spec.split(":")[1]) if ":" in spec else 0
+        v = torch.randn(width, generator=torch.Generator().manual_seed(seed))
+        return v / v.norm()
+    if spec.startswith("dim:"):
+        i = int(spec.split(":")[1])
+        if not 0 <= i < width:
+            raise ValueError(f"dim:{i} is outside this site's {width} channels")
+        v = torch.zeros(width)
+        v[i] = 1.0
+        return v
+    if spec == "paste":
+        v = parse_numbers(pasted)
+    elif spec.startswith("vector:"):
+        v = load_vector(int(spec.split(":")[1]))
+    else:
+        raise ValueError(f"direction {spec!r} is not available on an image UNet: use random[:seed], dim:<channel>, paste "
+                         "or a saved vector:<id> of the site's width")
+    v = v.float().flatten()
+    if v.numel() != width:
+        raise ValueError(f"direction {spec!r} has {v.numel()} numbers, but this site has {width} channels")
+    return v
+
+
+def _unet_add(inp: AddIn, ctx) -> dict:
+    """stack_add on a UNet: every unit is checked before the first item is added."""
+    if inp.kind not in UNET_KINDS:
+        raise ValueError(f"{inp.kind} works on language models; on an image UNet use {', '.join(UNET_KINDS)}")
+    layers = parse_layers(inp.layers)
+    site, pos, steps = SESSION.canon_site(inp.site), parse_positions(inp.positions), parse_steps(inp.steps)
+    if isinstance(pos, str) and pos != "all":
+        raise ValueError(f"positions {pos!r} is for language models: on an image UNet use all or flat positions (row * width + col)")
+    dims = [int(x) for x in parse_numbers(inp.dims).tolist()] if inp.dims.strip() else None
+    coefs, values = parse_curve(inp.coef, len(layers)), parse_curve(inp.value, len(layers))
+    ivs = []
+    for i, L in enumerate(layers):
+        width = SESSION.site_dim(site, L)
+        if inp.kind in ("scale", "zero", "set_dims") and dims and not all(-width <= d < width for d in dims):
+            raise ValueError(f"dims must be inside the {width} channels of unit {L} {site}")
+        if inp.kind in ("add", "set_proj", "ablate_dir"):
+            p = {"vector": _unet_direction(inp.direction, inp.pasted, width), "direction": inp.direction}
+            if inp.kind == "add":
+                p["coef"] = coefs[i]
+            elif inp.kind == "set_proj":
+                p["value"] = values[i]
+        elif inp.kind == "scale":
+            p = scale_params(inp.factor, inp.factors, dims)
+        elif inp.kind == "zero":
+            p = {"dims": dims}
+        elif inp.kind == "set_dims":
+            vals = parse_numbers(inp.dim_values).tolist()
+            if not dims or len(vals) not in (1, len(dims)):
+                raise ValueError("set_dims needs dims and one value per dim")
+            p = {"dims": dims, "values": vals}
+        else:                                             # ablate_heads
+            if site != "attn_heads":
+                raise ValueError("ablate_heads needs site attn_heads")
+            heads = [int(x) for x in parse_numbers(inp.heads).tolist()]
+            n = SESSION.layers[L].meta["heads"]
+            if not heads or not all(0 <= h < n for h in heads):
+                raise ValueError(f"unit {L} has heads 0..{n - 1}, got {heads}")
+            p = {"heads": heads, "mode": "zero"}
+        ivs.append(Intervention(inp.kind, L, site, pos, p, inp.label or f"{inp.kind}@{L}", steps=steps))
+    added = [ctx.stack.add(iv).describe() for iv in ivs]
+    return {"text": f"added {len(added)} intervention(s)", "data": added}
+
+
+@tool("stack_add", "Stack", "Add intervention", "Push an edit onto the stack; every later run uses it until removed.", AddIn,
+      kinds=("lm", "unet"))
 def stack_add(inp: AddIn, ctx):
+    if SESSION.kind == "unet":
+        return _unet_add(inp, ctx)
+    if inp.steps.strip():
+        raise ValueError("steps only applies to image UNets (denoising steps)")
+    if inp.site not in get_args(Site):
+        raise ValueError(f"site {inp.site!r} is a site of an image UNet")
     if inp.kind == "expert_scale":
         iv = ctx.stack.add(expert_item(inp))
         return {"text": f"added 1 intervention(s): expert {inp.expert} of layer {iv.layer}", "data": [iv.describe()]}
@@ -247,7 +353,8 @@ class WeightEditIn(BaseModel):
 
 @tool("stack_weight_edit", "Stack", "Edit weights (as a stack item)",
       "Change individual weights of one Linear layer. Stored as a stack item (a hook adds delta * input[col] to output[row]), so the model's "
-      "weights stay untouched and the edit can be toggled, saved, diffed and removed like any other stack item.", WeightEditIn)
+      "weights stay untouched and the edit can be toggled, saved, diffed and removed like any other stack item.", WeightEditIn,
+      kinds=("lm", "unet"))
 def stack_weight_edit(inp: WeightEditIn, ctx):
     import re
     inp.param = SESSION.real_name(inp.param.strip())
@@ -268,6 +375,8 @@ def stack_weight_edit(inp: WeightEditIn, ctx):
         raise ValueError("no edits given")
     m = re.search(r"\.layers?\.(\d+)\.|\.h\.(\d+)\.", inp.param)
     L = int(next(g for g in m.groups() if g)) if m else 0
+    if SESSION.kind == "unet":
+        L = SESSION.unit_of(mod_path)
     iv = ctx.stack.add(Intervention("weight_edit", L, "weights", "all", {"module": mod_path, "param": inp.param, "edits": edits},
                                     inp.label or f"weights {mod_path.split('.', 3)[-1]} x{len(edits)}"))
     return {"text": f"added a weight edit with {len(edits)} change(s) to {inp.param} (stored weights untouched)", "data": [iv.describe()]}
@@ -321,7 +430,8 @@ def _rng(txt, n):
 
 @tool("stack_weight_mask", "Stack", "Prune weights by size (as a stack item)",
       "Zero every weight of one Linear (or one block of it, e.g. one attention head) below a size threshold, or only keep the small ones. "
-      "Stored as a stack item. A forward hook applies the mask without changing the stored weights.", WeightMaskIn)
+      "Stored as a stack item. A forward hook applies the mask without changing the stored weights.", WeightMaskIn,
+      kinds=("lm", "unet"))
 def stack_weight_mask(inp: WeightMaskIn, ctx):
     import re
     inp.param = SESSION.real_name(inp.param.strip())
@@ -332,11 +442,14 @@ def stack_weight_mask(inp: WeightMaskIn, ctx):
     mod = SESSION.model.get_submodule(mod_path)
     r0, r1 = _rng(inp.rows, n_out)
     c0, c1 = _rng(inp.cols, n_in)
-    a = mod.weight.detach()[r0:r1, c0:c1].float().abs()
+    w = mod.weight.detach()
+    a = (w.flatten(1) if w.dim() == 4 else w)[r0:r1, c0:c1].float().abs()
     z = (a >= inp.threshold) if inp.invert else (a < inp.threshold)
     n, tot = int(z.sum()), int(a.numel())
     m = re.search(r"\.layers?\.(\d+)\.|\.h\.(\d+)\.", inp.param)
     L = int(next(g for g in m.groups() if g)) if m else 0
+    if SESSION.kind == "unet":
+        L = SESSION.unit_of(mod_path)
     scope = "" if (r0, r1, c0, c1) == (0, n_out, 0, n_in) else f" [{r0}:{r1},{c0}:{c1}]"
     iv = ctx.stack.add(Intervention("weight_mask", L, "weights", "all", {"module": mod_path, "param": inp.param, "threshold": inp.threshold, "invert": inp.invert,
                                                                        "r0": r0, "r1": r1, "c0": c0, "c1": c1, "zeroed": n},
@@ -352,13 +465,17 @@ class BypassIn(BaseModel):
 
 
 @tool("stack_bypass", "Stack", "Skip a block (identity)", "Switch a layer (or just its attention / MLP / MoE block) off so it acts as an identity. "
-      "Stored as a stack item: toggle, diff and remove it like any other.", BypassIn)
+      "Stored as a stack item: toggle, diff and remove it like any other.", BypassIn, kinds=("lm", "unet"))
 def stack_bypass(inp: BypassIn, ctx):
     SESSION.require()
     ls = parse_layers(inp.layers)
+    sites = {"block": "resid_post", "attn": "attn_out", "mlp": "mlp_out"}
+    if SESSION.kind == "unet":                      # check every unit before the first item is added
+        for L in ls:
+            SESSION.module_for(L, "res_out" if inp.part != "attn" else "attn_out")
     out = []
     for L in ls:
         what = {"block": "layer", "attn": "attention", "mlp": "MLP"}[inp.part]
-        out.append(ctx.stack.add(Intervention("bypass", L, {"block": "resid_post", "attn": "attn_out", "mlp": "mlp_out"}[inp.part], "all",
+        out.append(ctx.stack.add(Intervention("bypass", L, SESSION.canon_site(sites[inp.part]), "all",
                                               {"part": inp.part}, inp.label or f"skip {what} L{L}")).describe())
     return {"text": f"added {len(out)} bypass item(s): {inp.part} of layers {inp.layers} now act as an identity", "data": out}

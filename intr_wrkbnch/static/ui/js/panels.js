@@ -1,7 +1,7 @@
 // Left rail (live state: what is applied now), right rail (library: what exists) and the top-bar History popover.
 // Reads store.state only; mutating calls (toggle/remove/detach/cancel/clear) happen only inside click handlers.
 import {post, del, cancelJob, toggleEdit, removeEdit} from './api.js';
-import {store, editClass, stackWhere, stackSite, poll, loadDatasets} from './store.js';
+import {store, editClass, stackWhere, stackSite, poll, loadDatasets, kindOk, modelKind, stepsText} from './store.js';
 import {$, esc, toast, confirmDialog, shortModel, ago} from './ui.js';
 
 const ART_SECTIONS = [  // [key, title, short label, artifact type]
@@ -75,7 +75,7 @@ function datasetRow(d) {
 function toolRows() {
   const groups = {};
   const vlm = !!store.state.model?.vlm;       // the Vision tools only make sense for a vision-language model
-  for (const t of Object.values(store.state.tools)) if ((vlm || t.group !== 'Vision') && matches(t.name, t.title, t.group, t.desc, t.group === 'Vision' ? 'image picture patch vision encoder projector' : '')) (groups[t.group || 'Other'] ??= []).push(t);
+  for (const t of Object.values(store.state.tools)) if (kindOk(t) && (vlm || t.group !== 'Vision') && matches(t.name, t.title, t.group, t.desc, t.group === 'Vision' ? 'image picture patch vision encoder projector' : '')) (groups[t.group || 'Other'] ??= []).push(t);
   const n = Object.values(groups).reduce((s, g) => s + g.length, 0);
   const html = Object.entries(groups).map(([g, ts]) => `<div class="sub">${esc(g)}</div>` + ts.map(t => {
     const id = `tool:${t.name}`;
@@ -101,7 +101,7 @@ function renderLib(el) {
       const rows = datasets.filter(d => matches(d.value, d.label));
       count = rows.length; total = datasets.length; body = rows.map(datasetRow).join('');
     } else if (key === 'tools') {
-      const t = toolRows(); count = t.n; total = Object.values(st.tools).filter(t => st.model?.vlm || t.group !== 'Vision').length; body = t.html;
+      const t = toolRows(); count = t.n; total = Object.values(st.tools).filter(t => kindOk(t) && (st.model?.vlm || t.group !== 'Vision')).length; body = t.html;
     } else {
       const all = st.artifacts[key] || [], rows = all.filter(a => matches(a.name, a.id, artMeta(a)));
       count = rows.length; total = all.length; body = rows.map(artRow).join('');
@@ -126,7 +126,7 @@ function stackRow(iv) {
   return `<div class="row has-act2${iv.enabled ? '' : ' off'}" data-sel="${id}">
     <button class="main" data-act="go" data-id="${id}" title="${esc(iv.label || iv.kind)}">
       <span class="l1"><span class="tag ${cls}">${esc(iv.kind)}</span><span class="rname">${esc(iv.label || '')}</span></span>
-      <span class="l2 num">#${iv.id} · ${stackWhere(iv)} ${esc(stackSite(iv))} · pos ${esc(iv.positions ?? 'all')}${iv.enabled ? '' : ` · ${state}`}</span></button>
+      <span class="l2 num">#${iv.id} · ${stackWhere(iv)} ${esc(stackSite(iv))} ${iv.steps ? ` · steps ${stepsText(iv.steps)}` : ` · pos ${esc(iv.positions ?? 'all')}`}${iv.enabled ? '' : ` · ${state}`}</span></button>
     <button class="icon sw" data-act="ivtoggle" data-iid="${iv.id}" aria-pressed="${iv.enabled}" aria-label="Edit ${iv.id}: ${iv.enabled ? 'on, click to switch off' : 'off, click to switch on'}"
       title="${iv.enabled ? 'On: click to switch off' : 'Off: click to switch on'}">${iv.enabled ? 'on' : 'off'}</button>
     <button class="icon rm" data-act="ivremove" data-iid="${iv.id}" aria-label="Remove edit ${iv.id}" title="Remove from the stack">×</button></div>`;
@@ -134,7 +134,9 @@ function stackRow(iv) {
 
 function modelBody(m) {
   if (!m?.loaded) return '<p class="empty">no model loaded</p>';
-  const kv = [['source', shortModel(m.source)], ['class', m.class], ['layers', m.n_layers], ['d_model', m.d_model], ['heads', `${m.n_heads} (${m.n_kv_heads} kv)`],
+  const kv = m.kind === 'unet' ? [['source', shortModel(m.source)], ['class', m.class], ['units', m.n_layers], ['channels', `up to ${m.d_model}`], ['picture', `${[m.sample_size].flat()[0]} px · ${m.in_channels} ch`],
+    ['scheduler', m.scheduler], ['params', m.params_M != null ? `${m.params_M} M` : null], ['device', m.device], ['dtype', m.dtype]]
+    : [['source', shortModel(m.source)], ['class', m.class], ['layers', m.n_layers], ['d_model', m.d_model], ['heads', `${m.n_heads} (${m.n_kv_heads} kv)`],
     ['vocab', m.vocab], ['params', m.params_M != null ? `${m.params_M} M` : null], ['device', m.device], ['dtype', m.dtype]];
   return `<button class="main modelbtn" data-act="go" data-id="model" data-sel="model" title="${esc(m.source)}"><dl class="kv num">${
     kv.filter(([, v]) => v != null).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl></button>`;
@@ -336,6 +338,9 @@ export function initPanels(liveEl, libEl) {
 
   ['artifacts', 'tools', 'shown', 'overlays'].forEach(ev => store.on(ev, withMark(lib)));
   ['stack', 'activeLoras', 'jobs', 'model', 'paused'].forEach(ev => store.on(ev, withMark(live)));
+  let kind = modelKind();                          // another kind of model: other tools fit
+  store.on('model', () => { if (modelKind() !== kind) { kind = modelKind(); withMark(lib)(); } });
+  store.on('structure', withMark(live));           // unit names on Stack items come from the structure
   ['runs', 'jobs'].forEach(ev => store.on(ev, withMark(hist)));
   store.on('selection', sel => {
     const m = /^art:(\d+)$/.exec(sel || '');

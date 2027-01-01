@@ -4,6 +4,26 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.2.0] - 2027-01-01
+
+Unconditional pixel UNets (`diffusers` `UNet2DModel`, e.g. `google/ddpm-cifar10-32`). Text and vision-language models behave as before. See `docs/DIFFUSION.md`.
+
+### Added
+
+- Load a UNet with `load_model` (needs `pip install interpretability-workbench[diffusion]`).
+- The model is drawn as a U, with a step bar that plays the denoising loop and shows feature maps on the blocks.
+- New tools: `denoise`, `step_lens`, `feature_maps`, `block_scan`.
+- Stack edits, weight edits and bypass work on UNet units, and `stack_add` can limit an edit to chosen steps.
+- A Learning lesson for the UNet.
+
+### Fixed
+
+- After an update the browser could keep showing the old page with the new scripts. Pages are now re-checked on every load.
+
+### Not yet
+
+Text-guided and latent UNets, SAEs on UNet activations and attention maps.
+
 ## [1.1.1] - 2027-01-01
 
 Documentation only. No code changes apart from the version number.
@@ -117,7 +137,8 @@ First release, on PyPI as `interpretability-workbench`.
 - Verification against TransformerLens on Qwen3-0.6B: 48 of 48 comparisons within tolerance ([docs/VERIFICATION.md](docs/VERIFICATION.md)).
 - The in-app Learning tab with lessons, and guides for every tool.
 
-[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.0.0...v1.0.1

@@ -1,7 +1,7 @@
 // Rendering helpers for the inspector: markdown, tool-result rendering (text/tables/Plotly), schema-driven tool forms.
 // Ported from the classic UI (md, field, collect, render, datalist choices) and restyled to tokens.css.
 import {api, runTool} from './api.js';
-import {store, poll} from './store.js';
+import {store, poll, modelKind} from './store.js';
 import {esc, toast, confirmDialog} from './ui.js';
 import {labelPanel} from './label.js';
 import {patchSpec, showPatch} from './patchview.js';
@@ -142,7 +142,7 @@ export function renderResult(r, el, labelAt) {
 let formSeq = 0;
 
 function field(name, p, dlId) {
-  if (p.hidden) return '';                                     // filled by code, not by a person
+  if (p.hidden || (p.only_kind && p.only_kind !== modelKind())) return '';                                     // filled by code, not by a person
   const help = p.description ? `<span class="tf-help">${esc(p.description)}</span>` : '';
   const def = p.default ?? '';
   const enumVals = p.enum || p.anyOf?.find(a => a.enum)?.enum;
@@ -180,10 +180,23 @@ function carried(name, value, cls) {
   return row;
 }
 
+/** On a UNet, stack_add offers the UNet's sites and edit kinds and numbers units instead of layers. Any other model: the schema as it is. */
+function forKind(tool) {
+  const props = tool.schema?.properties || {}, s = store.state.structure;
+  if (tool.name !== 'stack_add' || modelKind() !== 'unet' || s?.kind !== 'unet') return props;
+  const kinds = ['add', 'set_proj', 'ablate_dir', 'scale', 'zero', 'set_dims', 'ablate_heads'], out = {...props};
+  if (out.site) out.site = {...out.site, enum: out.site.unet_enum || Object.keys(s.sites || {}), default: 'block_out', description: 'where in the unit'};
+  if (out.kind?.enum) out.kind = {...out.kind, enum: out.kind.enum.filter(k => kinds.includes(k))};
+  if (out.layers) out.layers = {...out.layers, default: '0', description: `unit index 0-${s.layers.length - 1}, as in the 3D view`};
+  if (out.positions) out.positions = {...out.positions, description: 'all | pixels of the feature map, row × width + column, e.g. 0,1,33'};
+  if (out.dims) out.dims = {...out.dims, description: 'channels, e.g. 5,99 (blank = all)'};
+  return out;
+}
+
 /** Build a form element for a tool schema ({name, schema.properties}). prefill = {field: value}; unknown keys are skipped.
  *  form.ready resolves once the datalist choices are loaded (and the first choice pre-filled where the field has no value). */
 export function toolForm(tool, prefill = {}) {
-  const props = tool.schema?.properties || {}, n = ++formSeq;
+  const props = forKind(tool), n = ++formSeq;
   const f = document.createElement('form');
   f.className = 'tf'; f.noValidate = true;
   f.innerHTML = Object.entries(props).map(([k, p]) => field(k, p, `dl${n}_${k}`)).join('') || '<p class="muted">This tool has no inputs.</p>';

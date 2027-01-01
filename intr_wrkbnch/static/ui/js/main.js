@@ -3,6 +3,7 @@
 import {cancelJob, toggleEdit} from './api.js';
 import {store, loadStatic, loadArtifacts, poll} from './store.js';
 import {initScene} from './scene.js';
+import {initUnet} from './unet.js';
 import {initPanels} from './panels.js';
 import {initQueue} from './queue.js';
 import {initInspector, runFocused} from './inspector.js';
@@ -15,7 +16,8 @@ function topBar() {
   b.textContent = m?.loaded ? shortModel(m.source) : 'no model loaded';
   b.title = m?.loaded ? `${m.source}\n(click to open the model inspector)` : '';
   b.classList.toggle('loaded', !!m?.loaded);
-  $('status-line').textContent = m?.loaded ? `${m.n_layers} layers · d ${m.d_model} · ${m.device} · ${m.dtype}` : '';
+  $('status-line').textContent = !m?.loaded ? '' : m.kind === 'unet' ? `${m.n_layers} units · ${[m.sample_size].flat()[0]}x${[m.sample_size].flat().at(-1)} · ${m.device} · ${m.dtype}`
+    : `${m.n_layers} layers · d ${m.d_model} · ${m.device} · ${m.dtype}`;
   const running = store.state.jobs.filter(j => j.status === 'running').length;
   $('btn-stop').disabled = !running;
   $('btn-stop').title = running ? `Cancel ${running} running job(s)` : 'No running jobs';
@@ -82,7 +84,7 @@ async function boot() {
   ['model', 'jobs', 'stack', 'paused'].forEach(ev => store.on(ev, topBar));
   store.on('offline', msg => { $('status-line').textContent = `server unreachable: ${msg}`; });
 
-  initScene($('scene')); initQueue();
+  initUnet($('scene')); initScene($('scene')); initQueue();      // unet first: it is shown before the text scene re-frames
   initPanels($('left'), $('right'));
   initInspector($('inspectors'));
   await Promise.all([loadStatic(), loadArtifacts()]);

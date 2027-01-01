@@ -19,8 +19,37 @@ def _hub_cache() -> Path:
         return Path(os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface")) / "hub"
 
 
+def read_json(ref: str, name: str) -> dict | None:
+    """A small JSON file of a model (folder or repo id), or None if it has none."""
+    try:
+        if Path(ref).is_dir():
+            path = Path(ref) / name
+        else:
+            from huggingface_hub import hf_hub_download
+            path = Path(hf_hub_download(ref, name))
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def _diffusers_dir(snap: Path) -> Path | None:
+    """The folder of a diffusers model's UNet (root, or unet/ of a pipeline); None if this is not a diffusers snapshot."""
+    cfg = read_json(str(snap), "config.json") if (snap / "config.json").exists() else None
+    if cfg is not None:
+        return snap if "_class_name" in cfg else None
+    return snap / "unet" if (snap / "model_index.json").exists() and (snap / "unet" / "config.json").exists() else None
+
+
 def _complete(snap: Path) -> bool:
-    """A snapshot is usable when its config and tokenizer are there and every weight file it needs resolves to a real, finished file."""
+    """A snapshot is usable when its config and tokenizer are there and every weight file it needs resolves to a real, finished file.
+    A diffusers model needs no tokenizer."""
+    unet = _diffusers_dir(snap)
+    if unet is not None:
+        idx = unet / "diffusion_pytorch_model.safetensors.index.json"
+        if idx.exists():
+            shards = set((read_json(str(unet), idx.name) or {}).get("weight_map", {}).values())
+            return bool(shards) and all((unet / s).exists() for s in shards)
+        return any((unet / f"diffusion_pytorch_model.{e}").exists() for e in ("safetensors", "bin"))
     if not (snap / "config.json").exists():
         return False
     if not any((snap / n).exists() for n in ("tokenizer.json", "tokenizer.model", "vocab.json", "tokenizer_config.json")):

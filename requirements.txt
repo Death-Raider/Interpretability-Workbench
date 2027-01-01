@@ -16,3 +16,6 @@ numpy>=1.26
 pandas>=2.2
 psutil>=5.9
 tqdm>=4.66
+# optional, for image UNets (pip install interpretability-workbench[diffusion]):
+# diffusers>=0.36
+# gguf>=0.10

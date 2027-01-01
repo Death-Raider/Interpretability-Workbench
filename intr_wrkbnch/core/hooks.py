@@ -10,6 +10,9 @@ Positions (absolute token indices, so they stay correct with a KV cache):
   "prompt" only prompt tokens        "gen" only generated tokens
   [i, j]   explicit absolute indices (negative = from end of prompt)
 
+Image UNets (docs/PLAN_1.2.md): a feature map (B, C, H, W) is edited as (B, H*W, C), positions are flat indices
+(row * W + col) or "all", and Intervention.steps limits an item to some denoising steps.
+
 Kinds and params:
   add        vector (d,), coef          h += coef * vector
   set_proj   vector, value              h += (value - h.d) d          (d = unit vector)
@@ -66,6 +69,8 @@ from .session import SESSION, ModelSession
 _ids = itertools.count(1)
 TC_KINDS = ("tc_replace", "tc_clamp", "tc_tap", "tc_edge")
 CLT_KINDS = ("clt_replace", "clt_clamp")
+UNET_KINDS = ("add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "patch", "set_vec", "ablate_heads",
+              "weight_edit", "weight_mask", "bypass")
 # where each site sits inside a layer (mlp_in = between attn_out and mlp_out)
 SITE_ORDER = {"resid_pre": 0, "attn_out": 2, "mlp_in": 3, "mlp_out": 4, "resid_post": 5}
 
@@ -90,6 +95,7 @@ class Intervention:
     label: str = ""
     enabled: bool = True
     id: int = field(default_factory=lambda: next(_ids))
+    steps: list[int] | None = None        # denoising steps it applies to; None = every run
 
     def describe(self) -> dict:
         """JSON-safe description for the run log and the UI."""
@@ -108,7 +114,8 @@ class Intervention:
                 except (TypeError, ValueError):
                     p[k] = repr(v)[:80]
         return {"id": self.id, "kind": self.kind, "layer": self.layer, "site": self.site,
-                "positions": self.positions, "params": p, "label": self.label, "enabled": self.enabled}
+                "positions": self.positions, "params": p, "label": self.label, "enabled": self.enabled,
+                **({} if self.steps is None else {"steps": list(self.steps)})}
 
 
 def _unit(v: torch.Tensor) -> torch.Tensor:
@@ -176,6 +183,13 @@ class HookManager:
 
     def _positions(self, spec, T: int, device, site: str = "resid_post") -> torch.Tensor:
         absolute = torch.arange(self._offset, self._offset + T, device=device)
+        if self.s.kind == "unet":
+            if isinstance(spec, str):
+                if spec != "all":
+                    raise ValueError(f"positions {spec!r} is for language models: on an image UNet use all or flat "
+                                     "positions (row * width + col)")
+                return torch.ones(T, dtype=torch.bool, device=device)
+            return torch.isin(absolute, torch.tensor([p if p >= 0 else T + p for p in spec], device=device))
         if spec in ("image", "text"):
             return self._role_mask(spec, absolute, site)
         if spec == "all":
@@ -196,6 +210,14 @@ class HookManager:
         """h: (B, T, d). Returns edited copy."""
         if h.dim() == 2:                                  # Qwen-VL's vision blocks are unbatched: (patches, d)
             return self._apply(iv, h[None])[0]
+        if h.dim() == 4:                                  # UNet feature map: every pixel is a "token"
+            B, C, H, W = h.shape
+            flat = h.permute(0, 2, 3, 1).reshape(B, H * W, C)
+            new = self._apply(iv, flat)
+            if new is flat:
+                return h
+            # clone keeps h's memory layout (attention outputs are channels-last): another one changes later rounding
+            return h.clone().copy_(new.reshape(B, H, W, C).permute(0, 3, 1, 2))
         B, T, d = h.shape
         mask = self._positions(iv.positions, T, h.device, iv.site)
         if not mask.any():
@@ -241,7 +263,7 @@ class HookManager:
             delta = (val - z[..., f])[..., None] * sae.decoder_dir(f, model_space=True).to(x.device)
             x = x + delta
         elif k == "ablate_heads":
-            hd = self.s.head_dim
+            hd = self.s.head_dim_at(iv.layer)
             mean = p.get("mean")
             for hh in p["heads"]:
                 sl = slice(int(hh) * hd, (int(hh) + 1) * hd)
@@ -408,11 +430,26 @@ class HookManager:
 
     def _register(self, layer: int, site: str, fn) -> torch.utils.hooks.RemovableHandle:
         mod = self.s.module_for(layer, site)
+        site = self.s.canon_site(site)
+        if site == "skip_in":                             # only the skip part of the input (its last channels)
+            fn = self._skip_part(fn, self.s.layers[layer].meta["skip_ch"])
         if site not in self.s.VIS_SITES and site not in self.s.PROJ_SITES:
             fn = self._batched(fn)
-        if site in ("resid_pre", "attn_heads", "mlp_neurons", "mlp_in", "vis_resid_pre", "vis_mlp_in", "vis_mlp_neurons", "vis_attn_heads"):
+        if site in ("block_in", "res_neurons", "skip_in", "resid_pre", "attn_heads", "mlp_neurons", "mlp_in", "vis_resid_pre", "vis_mlp_in", "vis_mlp_neurons", "vis_attn_heads"):
             return mod.register_forward_pre_hook(self._pre_hook(fn), with_kwargs=True)
         return self._output_hook(mod, self._post_hook(fn))
+
+    @staticmethod
+    def _skip_part(fn, k: int):
+        def wrapped(h):
+            part = h[:, -k:]
+            new = fn(part)
+            if new is None or new is part:
+                return None
+            out = h.clone()
+            out[:, -k:] = new
+            return out
+        return wrapped
 
     def _output_hook(self, mod, hook, **kw) -> torch.utils.hooks.RemovableHandle:
         """Forward hook that runs before everybody else's but after the ones registered here earlier. Before: transformers' own
@@ -432,6 +469,8 @@ class HookManager:
         in place for this run and return undo() that restores the exact original values."""
         p = iv.params
         w = self.s.model.get_submodule(p["module"]).weight
+        if w.dim() == 4:                                   # conv: a VIEW as out x (in*kh*kw), so edits land in the weight
+            w = w.view(w.shape[0], -1)
         old = w.detach().clone()
         if iv.kind == "weight_edit":
             for r, c, d in p["edits"]:
@@ -545,6 +584,8 @@ class HookManager:
         """bypass: the whole decoder layer returns its own input (identity), or the attention / MLP-MoE block returns zeros (it adds
         nothing to the residual stream). The block still runs (KV cache, hooks upstream stay valid); only its output is replaced."""
         part = iv.params.get("part", "block")
+        if self.s.kind == "unet":
+            return self._unet_bypass(iv.layer, part)
         mod = self.s.module_for(iv.layer, self.BYPASS_SITE[part])
 
         def hook(module, args, kwargs, out):
@@ -553,7 +594,19 @@ class HookManager:
                 x = args[0] if args else kwargs.get("hidden_states")
                 return rebuild(x) if x is not None else None
             return rebuild(torch.zeros_like(h))
-        return self._output_hook(mod, hook, with_kwargs=True)
+        return [self._output_hook(mod, hook, with_kwargs=True)]
+
+    def _unet_bypass(self, layer: int, part: str) -> list:
+        """block = resnet and attention add nothing (the shortcut still runs); mlp = the resnet part; attn."""
+        u = self.s.layers[layer]
+        res = u.resnet.conv2 if hasattr(u, "resnet") else None
+        att = u.attn.to_out[0] if hasattr(u, "attn") else None
+        mods = {"block": [res, att], "attn": [att], "mlp": [res]}[part]
+        mods = [m for m in mods if m is not None]
+        if not mods:
+            what = "a sampler cannot be skipped" if res is None else "it has no attention"
+            raise ValueError(f"cannot bypass {part} of unit {layer} ({u.meta['label']}): {what}")
+        return [self._output_hook(m, self._post_hook(torch.zeros_like)) for m in mods]
 
     def _expert_mask_hook(self, iv: Intervention):
         """expert_mask: the MoE router of one layer may not pick these experts; the others share the weight. All tokens."""
@@ -634,6 +687,13 @@ class HookManager:
         return self._output_hook(experts_of(layer)[0], hook, with_kwargs=True)
 
     def _offset_hook(self):
+        if self.s.kind == "unet":                          # args[0] is the noisy picture, not token ids
+            def unet_hook(module, args, kwargs):
+                x = args[0] if args else kwargs["sample"]
+                self._offset, self._batch, self._img = 0, x.shape[0], None
+                return None
+            return unet_hook
+
         def hook(module, args, kwargs):
             cp = kwargs.get("cache_position")
             if cp is not None and cp.numel():
@@ -664,15 +724,21 @@ class HookManager:
     @contextmanager
     def run(self, use_stack: bool = True, extra: list[Intervention] | None = None,
             capture: list[tuple[int, str]] | None = None, prompt_len: int | None = None,
-            capture_last_only: bool = False, sink=None):
+            capture_last_only: bool = False, sink=None, step: int | None = None):
         """Apply the stack (+extra) and optionally capture activations.
 
         Yields a dict {(layer, site): [tensor per forward call]}; captures are taken
         AFTER the interventions at the same site (i.e. what the model actually saw).
         sink: (B,) index of each row's first real token, for left-padded batches (edits with keep_sink skip it).
+        step: the denoising step; items limited to other steps are left out.
         """
         self.s.require()
         ivs = [i for i in (self.stack if use_stack else []) if i.enabled] + list(extra or [])
+        ivs = [i for i in ivs if i.steps is None or step in i.steps]
+        if self.s.kind == "unet":
+            other = sorted({i.kind for i in ivs if i.kind not in UNET_KINDS})
+            if other:
+                raise ValueError(f"{', '.join(other)} works on language models; the loaded model is an image UNet")
         handles = [self.s.model.register_forward_pre_hook(self._offset_hook(), with_kwargs=True)]
         self._prompt_len = prompt_len if prompt_len is not None else 10 ** 9
         self._auto_len = prompt_len is None
@@ -701,7 +767,7 @@ class HookManager:
                     from .moe_train import apply_patch
                     undo.append(apply_patch(int(iv.params["artifact"])))
                 elif iv.kind == "bypass":
-                    handles.append(self._bypass_hook(iv))
+                    handles += self._bypass_hook(iv)
                 elif iv.kind == "expert_mask":
                     handles.append(self._expert_mask_hook(iv))
                 elif iv.kind == "expert_scale":

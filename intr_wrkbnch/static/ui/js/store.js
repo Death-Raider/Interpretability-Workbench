@@ -89,8 +89,22 @@ export function parseId(id) {
 }
 
 /** Where a stack edit sits, as a short label: "L5" (language-model layer), "V5" (vision block), "proj" (the projector). Text-only models always get "L<n>". */
+export const modelKind = () => store.state.model?.kind || (store.state.model?.vlm ? 'vlm' : 'lm');
+/** Does this tool work on the loaded kind of model? ('lm' covers text and vision-language models) */
+export const kindOk = t => !t?.kinds || t.kinds.includes(modelKind() === 'unet' ? 'unet' : 'lm');
+export const unitOf = i => store.state.structure?.layers?.[i]?.unit;
+/** [0,1,2,5] -> '0-2,5' */
+export function stepsText(steps) {
+  const out = [];
+  for (const s of [...[].concat(steps ?? [])].sort((a, b) => a - b)) { const r = out.at(-1); if (r && s === r[1] + 1) r[1] = s; else out.push([s, s]); }
+  return out.map(([a, b]) => a === b ? `${a}` : `${a}-${b}`).join(',');
+}
 export const stackSite = iv => iv.kind === 'expert_scale' && iv.params?.expert != null ? `expert ${iv.params.expert}` : iv.site;
 export function stackWhere(iv) {
+  if (store.state.structure?.kind === 'unet') {                              // a UNet's "layers" are named units: D1.0, M.0, U3.2
+    const m = /^model\.layers\.(\d+)\./.exec(iv.params?.module || iv.params?.param || '');
+    return (m ? [+m[1]] : [].concat(iv.layer ?? [])).map(i => unitOf(i)?.label ?? `unit ${i}`).join(',');
+  }
   const vs = store.state.structure?.vision, site = String(iv.site || ''), lp = vs?.layers_path;
   if (site === 'proj_out') return 'proj';
   if (site.startsWith('vis_')) return `V${[].concat(iv.layer).join(',')}`;

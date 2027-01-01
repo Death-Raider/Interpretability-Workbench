@@ -45,17 +45,28 @@ class ToolSpec:
     fn: Callable
     long: bool = False          # run in background as a job
     needs_model: bool = True    # hold the model lock while running
+    kinds: tuple | None = ("lm",)   # model kinds it works on ("lm" covers vision-language); None = any
 
     def schema(self) -> dict:
         return {"name": self.name, "group": self.group, "title": self.title, "desc": self.desc,
                 "long": self.long, "needs_model": self.needs_model,
+                "kinds": None if self.kinds is None else list(self.kinds),
                 "schema": self.Inputs.model_json_schema()}
+
+    def check_kind(self):
+        """Refuse a model of the wrong kind. Nothing loaded passes: the tool's own require() says so."""
+        kind = SESSION.kind
+        if self.kinds is None or SESSION.model is None or ("lm" if kind == "vlm" else kind) in self.kinds:
+            return
+        on = "language models" if "lm" in self.kinds else "image UNets"
+        got = "an image UNet" if kind == "unet" else "a language model"
+        raise ValueError(f"{self.title} works on {on}; the loaded model is {got}")
 
 
 def tool(name: str, group: str, title: str, desc: str, Inputs: type[BaseModel],
-         long: bool = False, needs_model: bool = True):
+         long: bool = False, needs_model: bool = True, kinds: tuple | None = ("lm",)):
     def deco(fn):
-        TOOLS[name] = ToolSpec(name, group, title, desc, Inputs, fn, long, needs_model)
+        TOOLS[name] = ToolSpec(name, group, title, desc, Inputs, fn, long, needs_model, kinds if needs_model else None)
         return fn
     return deco
 
@@ -178,6 +189,7 @@ def _execute(spec: ToolSpec, inputs: BaseModel, ctx: Ctx, run_id: int) -> dict:
             try:
                 # the stack may have changed while this run waited for the lock: log the one it really uses
                 db.q("UPDATE runs SET stack=?, model=? WHERE id=?", (json.dumps(STACK.describe()), SESSION.source, run_id))
+                spec.check_kind()      # here, under the lock: the model may have changed while it waited
                 res = spec.fn(inputs, ctx) or {}
             finally:
                 SESSION.lock.release()

@@ -20,7 +20,7 @@ class LoadIn(BaseModel):
     restore: bool = Field(False, description="bring back the Stack, image and LoRAs you last had on this model")
 
 
-@tool("load_model", "Model", "Load model", "Load any HF causal LM (replaces the current one).", LoadIn, long=True)
+@tool("load_model", "Model", "Load model", "Load a Hugging Face language model, vision-language model or image UNet (replaces the current one).", LoadIn, long=True, kinds=None)
 def load_model(inp: LoadIn, ctx):
     src = inp.source.strip()
     up = db.DATA / "uploads" / src
@@ -33,7 +33,7 @@ def load_model(inp: LoadIn, ctx):
             with zipfile.ZipFile(up) as z:
                 z.extractall(dest)
         # the zip may hold one top folder
-        cfgs = list(dest.rglob("config.json"))
+        cfgs = list(dest.rglob("model_index.json")) or list(dest.rglob("config.json"))     # a diffusers pipeline: its root
         src = str(cfgs[0].parent if cfgs else dest)
     ctx.log(f"loading {src} ...")
     persist.flush()     # the old model's last change, before it is gone
@@ -59,7 +59,7 @@ class NoIn(BaseModel):
     pass
 
 
-@tool("model_info", "Model", "Model info", "Architecture summary and per-layer modules.", NoIn)
+@tool("model_info", "Model", "Model info", "Architecture summary and per-layer modules.", NoIn, kinds=None)
 def model_info(inp: NoIn, ctx):
     info = SESSION.info()
     if not info["loaded"]:
