@@ -4,6 +4,20 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.2.1] - 2027-01-01
+
+Open a `.safetensors` or `.gguf` model file and look at it. Nothing runs. Text, vision-language and UNet models behave as before. See `docs/MODEL_FILES.md`.
+
+### Added
+
+- `load_model` with the path of a model file opens it view-only. Its repeated blocks are drawn in the 3D view and the weight views read the real values from disk.
+- Model folders: set `WB_MODEL_DIRS` or add folders in the app. The folders are only read.
+- New tools: `model_folder`, `model_file_part`, `file_report`.
+
+### Not yet
+
+Running, editing or training a model opened from a file.
+
 ## [1.2.0] - 2027-01-01
 
 Unconditional pixel UNets (`diffusers` `UNet2DModel`, e.g. `google/ddpm-cifar10-32`). Text and vision-language models behave as before. See `docs/DIFFUSION.md`.
@@ -137,7 +151,8 @@ First release, on PyPI as `interpretability-workbench`.
 - Verification against TransformerLens on Qwen3-0.6B: 48 of 48 comparisons within tolerance ([docs/VERIFICATION.md](docs/VERIFICATION.md)).
 - The in-app Learning tab with lessons, and guides for every tool.
 
-[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.0.1...v1.1.0

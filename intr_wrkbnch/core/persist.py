@@ -145,7 +145,7 @@ def path_for(source: str) -> Path:
 def changed():
     """Call after the user changed the Stack, the image or the applied LoRAs."""
     global _pending
-    if not _on or getattr(_local, "quiet", 0) or SESSION.model is None:
+    if not _on or getattr(_local, "quiet", 0) or SESSION.model is None or SESSION.kind == "file":
         return
     _pending = SESSION.source
     _schedule(DELAY)
@@ -234,7 +234,7 @@ def has_state() -> bool:
 
 def restore() -> dict | None:
     """Bring back what was saved for the loaded model: {"n", "image", "loras", "skipped"}, or None. Never raises."""
-    if not _on:
+    if not _on or SESSION.kind == "file":      # nothing is kept for a view-only model
         return None
     flush()
     skipped: list[str] = []

@@ -6,8 +6,8 @@ Version 1.0.0 (PyPI) released text causal language models (decoder-only, Hugging
 |---------|-------|--------|
 | 1.0, 1.1 | Text and vision-language models (LLaVA, InternVL, Qwen-VL, Gemma 4) | **released; gaps below** |
 | 1.1.1 | README and roadmap | released |
-| 1.2.0 | UNet image diffusion and denoising steps ([docs/DIFFUSION.md](docs/DIFFUSION.md)) | this release |
-| 1.2.1 | Open any model file (GGUF, safetensors, ComfyUI-style checkpoints) and view it without running it | planned |
+| 1.2.0 | UNet image diffusion and denoising steps ([docs/DIFFUSION.md](docs/DIFFUSION.md)) | released |
+| 1.2.1 | Open any model file (GGUF, safetensors, ComfyUI-style checkpoints) and view it without running it ([docs/MODEL_FILES.md](docs/MODEL_FILES.md)) | this release |
 | 1.3.x | VAE, in both meanings: image VAEs, and a VAE trained on any layer, like an SAE or transcoder | planned |
 | 1.4.x | DiT blocks and a text encoder: Qwen-Image 2.1 first, then MOSS-Image, then text-guided UNets | planned |
 | 1.5.x | Video models: LTX 2.5, and MiniMax H3 if it fits | planned |
@@ -16,19 +16,19 @@ Version 1.0.0 (PyPI) released text causal language models (decoder-only, Hugging
 
 ## Checks per model family
 
-A family is done only when each check has passed.
+A family is done only when each check has passed. "Opens" and "looks clean" are checked in the 3D view from the file alone (1.2.1); "matches a reference" means the unpacked weights until the model can run.
 
 | Model family | Planned | Opens | Looks clean | Matches a reference | Runs at size | Time and memory |
 |--------------|---------|-------|-------------|---------------------|--------------|-----------------|
 | Small DDPM UNet (`google/ddpm-cifar10-32`) | 1.2.0 | yes | yes | yes, equal to the `diffusers` DDIM and DDPM pipelines | 32×32 | 20 steps in about 1 s on a laptop RTX 2050 |
-| Flux2 VAE | 1.3.x | not yet | not yet | not yet | not yet | not yet |
-| Qwen-Image VAE | 1.3.x | not yet | not yet | not yet | not yet | not yet |
-| Text encoders | 1.4.x | not yet | not yet | not yet | not yet | not yet |
-| Qwen-Image 2.1 | 1.4.x | not yet | not yet | not yet | not yet | not yet |
-| MOSS-Image | 1.4.x | not yet | not yet | not yet | not yet | not yet |
-| LTX 2.5 | 1.5.x | not yet | not yet | not yet | not yet | not yet |
-| MiniMax H3 | 1.5.x, if it fits | not yet | not yet | not yet | not yet | not yet |
-| Wan 2.1 14B (view only for now) | 1.2.1 | not yet | not yet | not yet | not yet | not yet |
+| Flux2 VAE | 1.3.x | yes | yes | plain weights | not yet | not yet |
+| Qwen-Image VAE | 1.3.x | yes | yes | plain weights | not yet | not yet |
+| Text encoders (Qwen3-VL, Qwen3.5, Gemma 4) | 1.4.x | yes | yes | nvfp4 weights equal a reference decoder | not yet | not yet |
+| Qwen-Image 2.1 | 1.4.x | yes | yes | GGUF weights equal the `gguf` package | not yet | not yet |
+| MOSS-Image | 1.4.x | yes | yes | int8 weights within 1% of the bf16 file | not yet | not yet |
+| LTX 2.5 | 1.5.x | yes | yes | GGUF weights equal the `gguf` package | not yet | not yet |
+| MiniMax H3 | 1.5.x, if it fits | yes | yes | not yet | not yet | not yet |
+| Wan 2.1 14B (view only for now) | 1.2.1 | yes | yes | GGUF weights equal the `gguf` package | not yet | not yet |
 
 ## Open 1.x items
 

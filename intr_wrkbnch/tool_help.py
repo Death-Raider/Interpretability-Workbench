@@ -155,6 +155,48 @@ HELP["model_info"] = r"""
 **Next step.** `generate` to try the model, or `layer_stats` to see how the residual stream grows with depth.
 """
 
+HELP["model_folder"] = r"""
+**What it does.** Adds or removes a folder of model files (`.safetensors`, `.gguf`) and lists every file below the folders, with its kind, size, format and architecture. Only the file headers are read; nothing in the folders is ever written.
+
+**When to use it**
+- Looking at the files of a tool that keeps many models in one place, such as an image or video generator.
+
+**Inputs that matter**
+- `path`: a folder. Empty just lists. Folders can also be set with the `WB_MODEL_DIRS` environment variable.
+- `remove`: takes a folder you added off the list. The files stay where they are.
+
+**How to read the output.** One row per file. A file with a problem says so in the last columns.
+
+**Next step.** `load_model` with the path of a file: it opens view-only.
+"""
+
+HELP["model_file_part"] = r"""
+**What it does.** For an open model file, switches which list of repeated blocks is shown (a file can hold several, for example a main stack and a small refiner).
+
+**When to use it**
+- After opening a file with more than one part. The longest is shown first.
+
+**Inputs that matter**
+- `part`: the name of the list, as `model_info` shows it.
+
+**How to read the output.** The 3D view and the weight names (`model.layers.N...`) now refer to the blocks of that part.
+"""
+
+HELP["file_report"] = r"""
+**What it does.** Reads an open model file and reports, per part and role (attention, MLP, modulation, norms, other), the number of blocks, tensors and parameters, the size on disk and the storage format. A heatmap shows the weight RMS of every block and role.
+
+**When to use it**
+- Getting an overview of a file before looking at single matrices.
+- Spotting blocks that differ from the rest (a merged LoRA, a block that was not quantised).
+
+**Inputs that matter**
+- `part`: the part drawn in the heatmap. Empty is the one shown.
+
+**How to read the output.** One row per part and role, plus one for the tensors outside the parts. In the heatmap a column is a block and a row a role. Tensors in a format the workbench cannot read are counted but left out of the heatmap. Reading a large file takes a while; it can be cancelled.
+
+**Next step.** Click a block in the 3D view, or ask for one matrix in the weight view.
+"""
+
 HELP["generate"] = r"""
 **What it does.** Generates text from a prompt with the current intervention stack and any attached LoRAs switched on, and (by default) also with everything switched off, so you can see the difference side by side.
 

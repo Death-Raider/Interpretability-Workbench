@@ -138,6 +138,8 @@ class HookManager:
 
     # ---------- stack management ----------
     def add(self, iv: Intervention) -> Intervention:
+        if self.s.kind == "file":
+            raise self.s.view_only("A Stack edit")
         self.stack.append(iv)
         self._changed()
         return iv

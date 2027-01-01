@@ -40,7 +40,7 @@ SAE_GROUP = "SAE"
 
 
 def _dev() -> str:
-    return SESSION.device if SESSION.model is not None else ("cuda" if torch.cuda.is_available() else "cpu")
+    return SESSION.device if SESSION.model is not None and SESSION.kind != "file" else ("cuda" if torch.cuda.is_available() else "cpu")
 
 
 def _new_artifact_dir(type_: str, name: str, meta: dict, model: str | None):

@@ -3,7 +3,7 @@
 // ("reading the router…") are not legend: they show as a small note at the bottom left while they last.
 import {esc} from './ui.js';
 
-export const SW = {attn: '#d99ab5', mlp: '#8fc98f', stream: 'linear-gradient(90deg,#8fc98f,#e58fb4)', resid: '#7fb8d8', norm: '#c9b48f', ring: 'radial-gradient(circle,transparent 0 26%,#fff 32% 52%,transparent 58%)', vis: 'linear-gradient(90deg,#1d3a5c,#e0b050)', dots: 'radial-gradient(circle,#fff 0 28%,#8fc98f 32% 60%,transparent 64%)', arcs: 'linear-gradient(90deg,#8fc98f 0 50%,#e58fb4 50%)'};
+export const SW = {attn: '#d99ab5', mlp: '#8fc98f', stream: 'linear-gradient(90deg,#8fc98f,#e58fb4)', resid: '#7fb8d8', norm: '#c9b48f', ring: 'radial-gradient(circle,transparent 0 26%,#fff 32% 52%,transparent 58%)', cross: '#a99be0', mod: '#6fc0cc', other: '#a8a49c', vis: 'linear-gradient(90deg,#1d3a5c,#e0b050)', dots: 'radial-gradient(circle,#fff 0 28%,#8fc98f 32% 60%,transparent 64%)', arcs: 'linear-gradient(90deg,#8fc98f 0 50%,#e58fb4 50%)'};
 
 const KEYS = [['wheel', 'zoom to the cursor'], ['drag', 'orbit'], ['right / middle drag, WASD QE', 'pan'], ['alt + wheel', 'slide along the layers'], ['double-click', 'orbit around that point; on a block: open its parts'],
   ['arrows', 'move from part to part'], ['Home', 'whole model'], ['Esc', 'close the last thing opened'], ['?', 'this panel']];

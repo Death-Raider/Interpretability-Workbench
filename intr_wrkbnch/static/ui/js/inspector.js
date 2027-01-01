@@ -8,6 +8,7 @@ import {mountMatrix, mountSphere} from './rotview.js';
 import {weightView} from './wview.js';
 import {outputView} from './outview.js';
 import {buildUnit} from './unet.js';
+import {buildFileBlock, buildFileInfo} from './modelfile.js';
 import {buildTutorialPanel, buildLearnPanel, lessonButtons} from './tutorial.js';
 
 const MAX_WINDOWS = 3, WIDTH = 440, TENSOR_N = 16, TENSOR_BIG = 48;
@@ -163,7 +164,9 @@ async function build(w) {
   const live = () => w.token === t;
   try {
     if (p.kind === 'mod' && st().structure?.kind === 'unet') buildUnit(w, p, {section, setTitle, kv, actions, openAction, weightView});
+    else if (['mod', 'resid'].includes(p.kind) && st().structure?.kind === 'file') buildFileBlock(w, p, {section, setTitle, kv, weightView});
     else if (['mod', 'resid', 'embed', 'unembed', 'final_norm'].includes(p.kind)) buildModel(w, p);
+    else if (p.kind === 'model' && st().model?.kind === 'file' && st().structure?.kind === 'file') buildFileInfo(w, {section, setTitle, kv, actions, weightView});
     else if (p.kind === 'vis' || p.kind === 'vproj') buildVision(w, key);
     else if (p.kind === 'iv') buildIv(w, p.id);
     else if (p.kind === 'art') buildArt(w, p.id);
@@ -871,7 +874,14 @@ export function initInspector(container) {
   store.on('selection', id => { if (id) open(id); });
   store.on('openTool', ({name, inputs, note}) => open(`tool:${name}`, {inputs, note}));
   let wasUnet = false;
+  let wasFile = '';                                                          // 'source|part' of the view-only file shown last
   store.on('structure', st => {
+    const isFile = st?.kind === 'file' ? `${st.model?.source}|${st.part}` : '';
+    if (isFile !== wasFile) {                                                // to, from or between files: block windows and tools of the other kind go
+      for (const w of wins.filter(w => /^(mod|resid|embed|unembed|final_norm|vis|vproj):?/.test(w.key) || (w.key?.startsWith('tool:') && !kindOk(store.state.tools[w.key.slice(5)])))) closeWin(w);
+      wasFile = isFile;
+      wins.filter(w => w.key === 'model').forEach(build);
+    }
     if (wasUnet !== (st?.kind === 'unet')) for (const w of wins.filter(w => /^(mod|resid):\d+/.test(w.key))) closeWin(w);      // text layers and UNet units share ids
     wasUnet = st?.kind === 'unet';
     const nVis = st?.vision?.n_layers | 0, nL = st?.layers?.length | 0;

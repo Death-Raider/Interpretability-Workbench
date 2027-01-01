@@ -11,6 +11,7 @@ import os
 import re
 import threading
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import torch
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
@@ -80,6 +81,15 @@ def _get(obj, path):
     return obj
 
 
+MODEL_FILES = (".safetensors", ".gguf")
+
+
+def _model_file(source: str) -> Path | None:
+    """The path when `source` is an existing .safetensors / .gguf file (opened view-only)."""
+    p = source.strip().strip('"')
+    return Path(p).expanduser().resolve() if p.lower().endswith(MODEL_FILES) and Path(p).expanduser().is_file() else None
+
+
 @dataclass
 class ModelSession:
     model: torch.nn.Module | None = None
@@ -98,9 +108,14 @@ class ModelSession:
     _units: list | None = None          # image UNets: the units the workbench calls layers (core/diffusion.py)
     _skips: list | None = None
     scheduler_config: dict | None = None
+    part: str | None = None             # model files: the part shown
+    _file: dict | None = None           # model files: header summary (kind "file", model is a core.modelfile.ModelFile)
 
     # ---------- loading ----------
     def load(self, source: str, device: str | None = None, dtype: str = "bfloat16"):
+        path = _model_file(source)
+        if path is not None:
+            return self._load_file(path)
         shown = ref = parse_hf_ref(source)
         ref, shown = resolve_local(ref)       # a complete copy in the HF cache is loaded from disk, never re-downloaded
         device = device or os.environ.get("WB_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -178,7 +193,7 @@ class ModelSession:
         return self.info()
 
     def _make_room(self, model, device):
-        if str(device).startswith("cuda") and self.model is not None:
+        if str(device).startswith("cuda") and self.model is not None and self._file is None:
             # Keeping the old model until the new one works needs room for both. On a small GPU there is
             # none (a CUDA out-of-memory can leave the GPU unusable until restart), so free the old one first.
             need = sum(t.numel() * t.element_size() for t in list(model.parameters()) + list(model.buffers()))
@@ -219,12 +234,64 @@ class ModelSession:
             print(f"structure trace failed: {type(e).__name__}: {e}")
         return self.info()
 
+    # ---------- model files, view only (docs/MODEL_FILES.md) ----------
+    def _load_file(self, path: Path) -> dict:
+        from .modelfile import ModelFile
+        with self.lock:
+            mf = None
+            try:
+                mf = ModelFile(str(path))
+                parts, formats = mf.parts(), mf.formats()
+                head = {"file_kind": mf.file_kind, "arch": mf.arch, "size_gb": round(mf.size / 1e9, 2), "formats": formats,
+                        "parts": parts, "params_M": round(mf.numel() / 1e6, 1), "d_model": None,
+                        "dtype": max(formats, key=formats.get) if formats else None}
+                if parts and mf.file_kind != "lora":       # the width: what the first attention weight takes in
+                    names = [n for g in mf.blocks(parts[0]["id"])[0]["groups"] if g["name"] == "attn" for n in g["tensors"]]
+                    head["d_model"] = next((int(mf.shape(n)[1]) for n in names if len(mf.shape(n)) == 2), None)
+            except Exception as e:
+                if mf is not None:
+                    mf.close()
+                raise ValueError(f"{path.name} could not be opened as a model file ({type(e).__name__}: {str(e)[:300]})") from e
+            self.unload()
+            self.model, self._file, self.source, self.device, self._paths = mf, head, str(path), "disk", None
+            self.part = parts[0]["id"] if parts else None
+            self.image_version += 1          # also what tells two opened files apart in caches
+            self._clear_activity()
+            from .conditions import invalidate_original_copy
+            invalidate_original_copy()
+        return self.info()
+
+    def set_part(self, part: str) -> dict:
+        with self.lock:
+            if self._file is None:
+                raise ValueError("parts belong to model files: open a .safetensors or .gguf file first")
+            ids = [p["id"] for p in self._file["parts"]]
+            if part not in ids:
+                raise ValueError(f"no part {part!r}: this file has {', '.join(ids) or 'no repeated blocks'}")
+            self.part = part
+            self._clear_activity()
+        return self.info()
+
+    def view_only(self, what: str | None = None) -> RuntimeError:
+        """The error for anything that would need to run an open model file."""
+        name = Path(str(self.source)).name
+        return RuntimeError(f"{what} needs a model that can run; {name} is open for viewing only" if what
+                            else f"view only: {name} can be looked at but not run")
+
+    def _clear_activity(self):
+        act = ModelSession.ACT
+        for k in ("step", "n_steps", "vis", "proj", "phase", "vforwards"):
+            act.pop(k, None)
+        act.update(layer=None, t=0.0)
+
     # ---------- image UNets ----------
     @property
     def kind(self) -> str:
-        """"lm" (also when nothing is loaded) | "vlm" | "unet"."""
+        """"lm" (also when nothing is loaded) | "vlm" | "unet" | "file" (view only)."""
         if self.model is None:
             return "lm"
+        if self._file is not None:
+            return "file"
         return "unet" if self._units is not None else "vlm" if self.is_vlm else "lm"
 
     def unet_units(self) -> list[dict]:
@@ -315,6 +382,11 @@ class ModelSession:
         return out
 
     def unload(self):
+        if self._file is not None:
+            from . import structure
+            self.model.close()               # releases the file: Windows locks mapped files
+            self._file = self.part = None
+            structure._CACHE.clear()
         self.model = None
         self.tok = None
         self.processor = None
@@ -336,6 +408,8 @@ class ModelSession:
     def require(self):
         if self.model is None:
             raise RuntimeError("No model loaded. Run 'load_model' first.")
+        if self._file is not None:
+            raise self.view_only()
 
     # ---------- structure ----------
     @property
@@ -357,6 +431,8 @@ class ModelSession:
 
     @property
     def n_layers(self) -> int:
+        if self._file is not None:
+            return next((p["n"] for p in self._file["parts"] if p["id"] == self.part), 0)
         return len(self.layers)
 
     @property
@@ -371,11 +447,18 @@ class ModelSession:
 
     @property
     def d_model(self) -> int:
+        if self._file is not None:
+            return self._file["d_model"]
         return max(self.model.config.block_out_channels) if self._units is not None else self.cfg.hidden_size
 
     def info(self) -> dict:
         if self.model is None:
             return {"loaded": False}
+        if self._file is not None:
+            f = self._file
+            return {**f, "loaded": True, "source": self.source, "kind": "file", "view_only": True,
+                    "class": f["arch"] or f["file_kind"], "device": "disk", "n_layers": self.n_layers, "part": self.part,
+                    "n_heads": None, "n_kv_heads": None, "vocab": None}
         if self._units is not None:
             m = self.model.config
             return {"loaded": True, "source": self.source, "class": type(self.model).__name__, "device": self.device,
