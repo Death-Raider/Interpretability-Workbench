@@ -1,7 +1,8 @@
 /* Model files opened view-only (js/modelfile.js): the top bar mark, the Part menu, the library section and inspector lists. */
 .model-btn.file { max-width: 30ch; min-width: 0; }
 #view-only { white-space: nowrap; color: var(--text-2); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; font-size: var(--fs-xs); }
-#view-only[hidden] { display: none; }
+#view-only[hidden], #run-vae[hidden] { display: none; }
+#run-vae { white-space: nowrap; font-size: var(--fs-xs); padding: 3px 10px; }
 #app.view-only .sc-over { display: none; }      /* lines of old runs belong to models that can run */
 #app.view-only #status-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sc-part { max-width: 220px; }

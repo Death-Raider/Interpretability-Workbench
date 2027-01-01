@@ -36,6 +36,11 @@ class Unit(torch.nn.Module):
     def last(self) -> torch.nn.Module:
         return list(self.children())[-1]
 
+    @property
+    def attn_proj(self) -> torch.nn.Module:
+        """The attention's output projection (Qwen-Image's image VAE calls it proj)."""
+        return self.attn.to_out[0] if hasattr(self.attn, "to_out") else self.attn.proj
+
 
 def sample_hw(model) -> tuple[int, int]:
     s = model.config.sample_size or 32

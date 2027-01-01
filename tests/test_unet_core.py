@@ -219,7 +219,7 @@ def test_bypass():
 
 def test_tool_kinds():
     assert TOOLS["generate"].schema()["kinds"] == ["lm"] and TOOLS["load_model"].schema()["kinds"] is None
-    assert TOOLS["stack_add"].schema()["kinds"] == ["lm", "unet"]
+    assert TOOLS["stack_add"].schema()["kinds"] == ["lm", "unet", "image_vae"]
     res = run_tool("set_image", {})
     assert res["status"] == "error" and "Set image works on language models; the loaded model is an image UNet" in res["error"]
     assert run_tool("model_info", {})["status"] == "done"

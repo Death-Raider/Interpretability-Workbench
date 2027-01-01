@@ -244,7 +244,7 @@ def model_tensor(name: str, r0: int = 0, c0: int = 0, rows: int = 16, cols: int 
         return _file_slice(name, r0, c0, max(1, min(rows, 64)), max(1, min(cols, 64)))
     p = _param(name)
     t = p.detach()
-    t2 = t if t.dim() == 2 else t.reshape(t.shape[0], -1) if t.dim() == 4 and SESSION.kind == "unet" else t.reshape(1, -1)
+    t2 = t if t.dim() == 2 else t.reshape(t.shape[0], -1) if t.dim() == 4 and SESSION.has_units else t.reshape(1, -1)
     rows, cols = max(1, min(rows, 64)), max(1, min(cols, 64))
     sl = t2[r0:r0 + rows, c0:c0 + cols].float().cpu()
     f = t.float()
@@ -383,7 +383,7 @@ def _view2d(name: str, expert: int):
         t = t[e]
     if t.dim() == 2:
         return p, t, t
-    if t.dim() == 4 and SESSION.kind == "unet":     # a conv weight: out x (in*kh*kw)
+    if t.dim() == 4 and SESSION.has_units:          # a conv weight: out x (in*kh*kw)
         return p, t, t.reshape(t.shape[0], -1)
     n = t.numel()                                   # a vector (norm weight, bias) is shown as the squarest A x B grid
     A = max(d for d in range(1, int(_math.isqrt(n)) + 1) if n % d == 0)
@@ -1212,12 +1212,7 @@ def diffusion_maps(step: int = 0, i: int = 0):
     from intr_wrkbnch.core import diffusion
     _need_unet()
     pairs = [(l, "block_out") for l in range(SESSION.n_layers)]
-    maps = diffusion.features(step, pairs, i=i)
-    units = []
-    for l, site in pairs:
-        a = maps[(l, site)].pow(2).mean(0).sqrt()
-        lo, hi = float(a.min()), float(a.max())
-        units.append({"index": l, "h": a.shape[0], "w": a.shape[1], "lo": lo, "hi": hi, "data": _u8(a, lo, hi)})
+    units = _unit_maps(diffusion.features(step, pairs, i=i), pairs)
     return {"step": step, "t": diffusion.LAST.timesteps[step], "units": units}
 
 
@@ -1229,12 +1224,84 @@ def diffusion_site_out(layer: int, site: str = "block_out", step: int = 0, k: in
     _need_unet()
     if not 0 <= layer < SESSION.n_layers:
         raise HTTPException(400, f"layer {layer} out of range (0-{SESSION.n_layers - 1})")
-    a = diffusion.features(step, [(layer, site)], i=i)[(layer, site)].float()
+    return _site_channels(diffusion.features(step, [(layer, site)], i=i)[(layer, site)], k)
+
+
+def _unit_maps(maps: dict, pairs: list) -> list:
+    """RMS over channels of every unit's output, per position, as 8-bit."""
+    units = []
+    for l, site in pairs:
+        a = maps[(l, site)].pow(2).mean(0).sqrt()
+        lo, hi = float(a.min()), float(a.max())
+        units.append({"index": l, "h": a.shape[0], "w": a.shape[1], "lo": lo, "hi": hi, "data": _u8(a, lo, hi)})
+    return units
+
+
+def _site_channels(a, k: int) -> dict:
+    """The k strongest channels of one (C, H, W) map."""
+    a = a.float()
     rms = a.flatten(1).pow(2).mean(1).sqrt()
     top = rms.topk(max(1, min(k, len(rms)))).indices.tolist()
     return {"h": a.shape[1], "w": a.shape[2], "n_channels": a.shape[0], "rms": rms.tolist(),
             "channels": [{"c": c, "rms": float(rms[c]), "lo": float(a[c].min()), "hi": float(a[c].max()),
                           "data": _b64(a[c].contiguous(), "float32")} for c in top]}
+
+
+# ---------- image VAEs: the current picture (core/image_vae.py) ----------
+def _need_image_vae(run: bool = True):
+    from intr_wrkbnch.core import image_vae
+    if SESSION.kind != "image_vae":
+        raise HTTPException(404, "the loaded model is not an image VAE")
+    if run and image_vae.LAST is None:
+        raise HTTPException(404, "no picture yet: run Encode picture first")
+    return image_vae
+
+
+@app.get("/api/imgvae/state")
+@_needs_run
+def imgvae_state():
+    return _need_image_vae(run=False).state()
+
+
+@app.get("/api/imgvae/picture")
+@_needs_run
+def imgvae_picture(which: str = "edited"):
+    from fastapi.responses import Response
+    from intr_wrkbnch.core.diffusion import png_bytes
+    image_vae = _need_image_vae()
+    if which not in ("input", "plain", "edited", "diff"):
+        raise HTTPException(400, "which must be input, plain, edited or diff")
+    return Response(png_bytes(image_vae.picture(which)), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/imgvae/latent")
+@_needs_run
+def imgvae_latent(which: str = "edited"):
+    run = _need_image_vae().LAST
+    if which not in ("mean", "std", "edited"):
+        raise HTTPException(400, "which must be mean, std or edited")
+    z = {"mean": run.mean, "std": run.std, "edited": run.z}[which][0]
+    return {"c": z.shape[0], "h": z.shape[1], "w": z.shape[2], "dtype": "f32", "data": _b64(z.contiguous(), "float32"),
+            "rms": z.flatten(1).pow(2).mean(1).sqrt().tolist(), "lo": float(z.min()), "hi": float(z.max())}
+
+
+@app.get("/api/imgvae/maps")
+@_locked
+@_needs_run
+def imgvae_maps():
+    image_vae = _need_image_vae()
+    pairs = [(l, "block_out") for l in range(SESSION.n_layers)]
+    return {"units": _unit_maps(image_vae.features(pairs), pairs)}
+
+
+@app.get("/api/imgvae/site_out")
+@_locked
+@_needs_run
+def imgvae_site_out(layer: int, site: str = "block_out", k: int = 24):
+    image_vae = _need_image_vae()
+    if not 0 <= layer < SESSION.n_layers:
+        raise HTTPException(400, f"layer {layer} out of range (0-{SESSION.n_layers - 1})")
+    return _site_channels(image_vae.features([(layer, site)])[(layer, site)], k)
 
 
 @app.get("/api/tools")
@@ -1379,7 +1446,7 @@ def choices(kind: str):
     if kind == "parts":
         return [{"value": p["id"], "label": f"{p['title']} ({p['n']})"} for p in SESSION.info().get("parts", [])]
     if kind == "layers":
-        if SESSION.kind == "unet":
+        if SESSION.has_units:
             return [{"value": i, "label": f"{i} {u['label']}"} for i, u in enumerate(SESSION.unet_units())]
         return [{"value": i, "label": str(i)} for i in range(SESSION.n_layers)] if SESSION.model else []
     if kind == "wdirs":
@@ -1389,6 +1456,8 @@ def choices(kind: str):
         out += [{"value": f"wdir:{a['id']}", "label": f"wdir #{a['id']} {a['name']}"} for a in db.list_artifacts("wdir")]
         return out
     if kind == "sites":
+        if SESSION.kind == "image_vae":                  # no skip connections
+            return [{"value": s, "label": s} for s in UNET_SITES if s != "skip_in"]
         sites = UNET_SITES if SESSION.kind == "unet" else ("resid_post", "resid_pre", "attn_out", "mlp_out", "attn_heads", "mlp_neurons")
         return [{"value": s, "label": s} for s in sites]
     if kind == "sites:transcoder":

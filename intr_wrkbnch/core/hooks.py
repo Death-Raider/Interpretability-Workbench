@@ -12,6 +12,7 @@ Positions (absolute token indices, so they stay correct with a KV cache):
 
 Image UNets (docs/PLAN_1.2.md): a feature map (B, C, H, W) is edited as (B, H*W, C), positions are flat indices
 (row * W + col) or "all", and Intervention.steps limits an item to some denoising steps.
+Image VAEs (docs/PLAN_1.3.1.md) use the same, without steps; a one-frame map (B, C, 1, H, W) is treated as (B, C, H, W).
 
 Kinds and params:
   add        vector (d,), coef          h += coef * vector
@@ -191,10 +192,10 @@ class HookManager:
 
     def _positions(self, spec, T: int, device, site: str = "resid_post") -> torch.Tensor:
         absolute = torch.arange(self._offset, self._offset + T, device=device)
-        if self.s.kind == "unet":
+        if self.s.has_units:
             if isinstance(spec, str):
                 if spec != "all":
-                    raise ValueError(f"positions {spec!r} is for language models: on an image UNet use all or flat "
+                    raise ValueError(f"positions {spec!r} is for language models: on an image UNet or VAE use all or flat "
                                      "positions (row * width + col)")
                 return torch.ones(T, dtype=torch.bool, device=device)
             return torch.isin(absolute, torch.tensor([p if p >= 0 else T + p for p in spec], device=device))
@@ -353,7 +354,7 @@ class HookManager:
         else:
             raise ValueError(f"unknown transcoder kind {k!r}")
         h[:, mask] = y.to(h.dtype)
-        return self._restore_sink(iv, h, h_in, force=k in ("vae_replace", "vae_steer") and self.s.kind != "unet")
+        return self._restore_sink(iv, h, h_in, force=k in ("vae_replace", "vae_steer") and not self.s.has_units)
 
     def _register_mlp_io(self, layer: int, fn, site: str = "mlp_out") -> torch.utils.hooks.RemovableHandle:
         mod = self.s.module_for(layer, site)
@@ -466,9 +467,21 @@ class HookManager:
             fn = self._skip_part(fn, self.s.layers[layer].meta["skip_ch"])
         if site not in self.s.VIS_SITES and site not in self.s.PROJ_SITES:
             fn = self._batched(fn)
+        if self.s.has_units:
+            fn = self._one_frame(fn)
         if site in ("block_in", "res_neurons", "skip_in", "resid_pre", "attn_heads", "mlp_neurons", "mlp_in", "vis_resid_pre", "vis_mlp_in", "vis_mlp_neurons", "vis_attn_heads"):
             return mod.register_forward_pre_hook(self._pre_hook(fn), with_kwargs=True)
         return self._output_hook(mod, self._post_hook(fn))
+
+    @staticmethod
+    def _one_frame(fn):
+        """Qwen-Image's image VAE works on (B, C, 1, H, W): give fn (B, C, H, W) and put the frame back."""
+        def wrapped(h):
+            if h.dim() != 5:
+                return fn(h)
+            new = fn(h.squeeze(2))
+            return None if new is None else new.unsqueeze(2)
+        return wrapped
 
     @staticmethod
     def _skip_part(fn, k: int):
@@ -615,7 +628,7 @@ class HookManager:
         """bypass: the whole decoder layer returns its own input (identity), or the attention / MLP-MoE block returns zeros (it adds
         nothing to the residual stream). The block still runs (KV cache, hooks upstream stay valid); only its output is replaced."""
         part = iv.params.get("part", "block")
-        if self.s.kind == "unet":
+        if self.s.has_units:
             return self._unet_bypass(iv.layer, part)
         mod = self.s.module_for(iv.layer, self.BYPASS_SITE[part])
 
@@ -631,11 +644,12 @@ class HookManager:
         """block = resnet and attention add nothing (the shortcut still runs); mlp = the resnet part; attn."""
         u = self.s.layers[layer]
         res = u.resnet.conv2 if hasattr(u, "resnet") else None
-        att = u.attn.to_out[0] if hasattr(u, "attn") else None
+        att = u.attn_proj if hasattr(u, "attn") else None
         mods = {"block": [res, att], "attn": [att], "mlp": [res]}[part]
         mods = [m for m in mods if m is not None]
         if not mods:
-            what = "a sampler cannot be skipped" if res is None else "it has no attention"
+            what = ("a sampler cannot be skipped" if hasattr(u, "sampler") else "only resnet and attention parts can be skipped"
+                    ) if res is None else "it has no attention"
             raise ValueError(f"cannot bypass {part} of unit {layer} ({u.meta['label']}): {what}")
         return [self._output_hook(m, self._post_hook(torch.zeros_like)) for m in mods]
 
@@ -718,7 +732,7 @@ class HookManager:
         return self._output_hook(experts_of(layer)[0], hook, with_kwargs=True)
 
     def _offset_hook(self):
-        if self.s.kind == "unet":                          # args[0] is the noisy picture, not token ids
+        if self.s.has_units:                               # args[0] is a picture or latent, not token ids
             def unet_hook(module, args, kwargs):
                 x = args[0] if args else kwargs["sample"]
                 self._offset, self._batch, self._img = 0, x.shape[0], None
@@ -766,10 +780,11 @@ class HookManager:
         self.s.require()
         ivs = [i for i in (self.stack if use_stack else []) if i.enabled] + list(extra or [])
         ivs = [i for i in ivs if i.steps is None or step in i.steps]
-        if self.s.kind == "unet":
+        if self.s.has_units:
             other = sorted({i.kind for i in ivs if i.kind not in UNET_KINDS})
             if other:
-                raise ValueError(f"{', '.join(other)} works on language models; the loaded model is an image UNet")
+                what = "VAE" if self.s.kind == "image_vae" else "UNet"
+                raise ValueError(f"{', '.join(other)} works on language models; the loaded model is an image {what}")
         handles = [self.s.model.register_forward_pre_hook(self._offset_hook(), with_kwargs=True)]
         self._prompt_len = prompt_len if prompt_len is not None else 10 ** 9
         self._auto_len = prompt_len is None

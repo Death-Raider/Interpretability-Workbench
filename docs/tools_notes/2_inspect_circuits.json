@@ -1,0 +1,409 @@
+{
+  "activation_patching": {
+    "does": "Runs the clean and corrupt prompts, which must have the same token count. It records the chosen site (residual stream, residual before the block, attention output or MLP output) at each chosen layer of the clean run. For each layer it runs the corrupt prompt as a batch with one copy per position, and in copy i it overwrites position i with the clean activation. The metric is logit(target) minus logit(foil) at the last token, or log P(target) when foil is blank. Each cell's recovery is (patched metric minus corrupt metric) divided by (clean metric minus corrupt metric).",
+    "returns": {
+      "text": "The metric, the clean and corrupt metric values, the recovery formula, the top 5 cells (layer, position, token, value), the Stack status, and any warnings.",
+      "plots": "One heatmap: rows are layers, columns are clean token positions, colour from -1 to 1, centred on 0.",
+      "data": "m_clean, m_corrupt, layers (list), recovery (one list per layer, one value per position), tokens (list of str), site (str)."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Ignores the Stack.",
+    "example": {
+      "clean": "The Eiffel Tower is in the city of",
+      "corrupt": "The Colosseum is in the city of",
+      "target": " Paris",
+      "foil": " Rome",
+      "layers": "20-27"
+    }
+  },
+  "attribution_patching": {
+    "does": "Estimates the same recovery grid as activation_patching with two passes instead of one pass per cell. The clean prompt runs once and records the site at each chosen layer. The corrupt prompt runs once with gradients on those sites. Each cell's estimate is the dot product of (clean minus corrupt activation) and the metric gradient, divided by (clean metric minus corrupt metric). The verify_top cells with the largest estimates are then patched for real, one forward pass each, and the real value is shown next to the estimate.",
+    "returns": {
+      "text": "The metric, clean and corrupt values, the normalisation, and the verified pairs 'estimate -> actual'.",
+      "table": "Columns: layer, pos, token, estimate, actual (true patch). Up to 5 rows: the verified cells first, with their actual values, then other top cells with an empty actual.",
+      "plots": "1. Heatmap of estimated recovery (rows layer, columns position). 2. Line of the sum over positions per layer.",
+      "data": "m_clean, m_corrupt, layers, estimate (grid), per_layer_total, tokens, verify (list of {layer, pos, estimate, actual})."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Ignores the Stack.",
+    "example": {
+      "clean": "The Eiffel Tower is in the city of",
+      "corrupt": "The Colosseum is in the city of",
+      "target": " Paris",
+      "foil": " Rome",
+      "layers": "20-27",
+      "verify_top": 3
+    }
+  },
+  "head_ablation_scan": {
+    "does": "Computes the metric (logit(target) minus logit(foil) at the last token) on the unchanged prompt. Then, for each chosen layer and each head, it runs the prompt once with that head's output removed. In mode zero the head output is set to 0. In mode mean it is replaced by the head's average over every token of mean_texts texts from mean_dataset, which needs one extra pass per text. Each cell is the ablated metric minus the unablated metric. The top 10 heads by absolute change are listed.",
+    "returns": {
+      "text": "The metric, the unablated value, the top 10 heads with their change, the Stack status, and a note when heads were pushed onto the Stack.",
+      "table": "Columns: layer, head, metric change. The top 10 heads by absolute change.",
+      "plots": "One heatmap: rows are layers, columns are heads, colour centred on 0 (RdBu scale).",
+      "data": "base (float), layers, delta (grid, layers by heads), mode, top (list of {layer, head, delta} for the top 10)."
+    },
+    "changes": "Nothing, unless push_top is above 0. Then it adds one ablate_heads item to the live Stack for each of the top heads, labelled 'ablate L<layer>H<head> (mode)'. Remove those items in the Stack panel to undo.",
+    "stack": "Ignores the Stack.",
+    "example": {
+      "prompt": "The Eiffel Tower is in the city of",
+      "target": " Paris",
+      "foil": " Rome",
+      "layers": "0-3"
+    }
+  },
+  "neuron_attribution": {
+    "does": "Runs the prompt once with gradients on the MLP hidden neurons (the input of the down projection) at each chosen layer. For each neuron it computes attribution = activation times gradient of the metric, at the last position or summed over all positions. It keeps the top_k neurons per layer and then the top_k overall by absolute attribution. With verify on, each kept neuron is zeroed for one forward pass and the real metric change is recorded. The estimated change if zeroed is minus the attribution. The text gives the correlation between estimate and actual.",
+    "returns": {
+      "text": "The metric, the base value, the attribution definition, the correlation over the top neurons (when verify is on and there are more than 2), and the Stack status.",
+      "table": "Columns: layer, neuron, act, grad, attribution, est. change if zeroed, actual change if zeroed (empty when verify is off).",
+      "plots": "Bar chart of attribution per neuron. With verify on, a grouped bar chart of the estimated and actual change.",
+      "data": "base (float), top (list of dicts: layer, neuron, act, grad, attribution, estimated_change, actual_change), correlation (float or null)."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Ignores the Stack.",
+    "example": {
+      "prompt": "The Eiffel Tower is in the city of",
+      "target": " Paris",
+      "foil": " Rome",
+      "layers": "20-27",
+      "top_k": 10
+    }
+  },
+  "circuit_diff": {
+    "does": "For each condition (the first line is the reference) it sets the model to that version: the Stack items and LoRAs are set to exactly that version, and model: checkpoints are loaded on the fly. It then runs the chosen analysis with the Stack on. Activation patching and the head scan give a grid per condition. Neuron attribution gives a dict of top neurons per condition. logit_metric gives only the clean and corrupt metric. Each condition is compared with the reference by correlation and cosine over the flattened grid, the overlap of the top 10 cells, the five most changed cells, and a verdict (same circuit, partly changed, or rewired) from fixed thresholds. The previous model state is restored afterwards.",
+    "returns": {
+      "text": "The analysis, the metric, the verdict thresholds, the metric values per condition with warnings, and one comparison line per condition.",
+      "table": "Columns: condition, cell, reference, condition value, change. Rows are the top_n most changed cells for each condition.",
+      "plots": "Activation patching and head scan: one heatmap per condition on one shared colour scale, then one difference heatmap per non-reference condition. Neuron attribution: bar chart of each condition's attribution, then a bar chart of the change. logit_metric: one bar chart of clean and corrupt metric per condition.",
+      "data": "analysis, conditions (list), metrics ({condition: {m_clean, m_corrupt}}), stats (per condition: corr, cosine, overlap, overlap_of, top_changed, verdict, and normalised for the head scan), grids, diff_grids, thresholds. Grid analyses also give layers, columns, and grids_normalised for the head scan. Neuron analysis also gives neurons."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Ignores the Stack.",
+    "example": {
+      "analysis": "activation_patching",
+      "conditions": "base\ncurrent",
+      "layers": "10-27"
+    },
+    "needs": "Optional: a Stack with edits (for 'current'), or stack:<id> and lora:<id> lines with saved artifact ids. With only 'base', no Stack is used."
+  },
+  "circuit_graph": {
+    "does": "For each condition it runs the clean and corrupt prompts, which must have the same token count. It scores every connection from a sender (token embedding, each attention head, each MLP output) to a receiver (input of each attention block, input of each MLP block, the final logits). The score is a gradient estimate: the sum over positions of the sender's change (corrupt minus clean) dotted with the receiver's gradient of the metric, with importance = minus that score. It draws the top_k edges by absolute importance as one graph per condition, and a difference graph against the reference, with edges classed as stronger (at least 1.25 times), weaker (at most 0.8 times), flipped, new, lost, or about the same. With trace_change on it also traces which connections carry the change from the reference to each version on the clean prompt. With verify above 0 it patches the top connections for real, one forward pass each, and compares them with the estimate.",
+    "returns": {
+      "text": "The metric and the reference's stats. For each version: retention, new share, correlation, and edge class counts. Warnings for saturated versions, the change-trace lines, and the VERIFIED lines with a verdict.",
+      "table": "Changed edges per version, up to 60 rows, sorted by size of change. Total importance leaving each sender (top 20 by reference), per condition.",
+      "tables": "Only with verify above 0: every patched edge with its estimated and true importance.",
+      "plots": "One graph per condition, one difference graph per other condition, one change-trace graph per other condition (with trace_change), two per-layer line plots of the change, and a scatter of estimate against true importance (with verify).",
+      "data": "stats (per condition, including verify and change-trace numbers), reference (condition label), top_edges (per condition, [sender, receiver, importance] lists)."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Ignores the Stack.",
+    "example": {
+      "conditions": "base",
+      "top_k": 30,
+      "verify": 5
+    },
+    "needs": "Optional: add 'current' or stack:<id> lines to compare a version with the reference."
+  },
+  "feature_graph": {
+    "does": "Runs the texts (one per line in prompts, or max_texts rows of the dataset; image files for vision dictionaries) through the model once, encoding the source site with the source dictionary and the target site with the target dictionary. It keeps the n_src source and n_dst target features with the largest mean activation; position 0 is dropped for text. With ablation, each kept source feature is clamped to 0 at every token, the texts are run again, and each edge weight is the drop in the target feature's mean activation (base minus ablated). With virtual, no model run is done: each weight is the source decoder direction dotted with the target encoder column. The result is saved as a graph artifact and drawn as a network and a heatmap.",
+    "returns": {
+      "text": "Node counts, the number of texts or images, the two sites, the method, the number of non-zero edges, and the method note.",
+      "table": "Up to 40 strongest edges: src, dst, weight, src label, dst label.",
+      "plots": "1. Network of the strongest edges (blue = positive, red = negative). 2. Heatmap of the full source by target weight matrix.",
+      "data": "artifact (graph artifact id), max_abs (largest absolute weight).",
+      "artifacts": "[the new graph artifact id]"
+    },
+    "changes": "Adds one graph artifact (a folder with graph.json) to the library. Nothing else changes. Delete it in the library to undo.",
+    "stack": "Ignores the Stack.",
+    "example": {
+      "src_sae": 1,
+      "dst_sae": 2,
+      "dataset": "probe_words",
+      "max_texts": 16,
+      "n_src": 10,
+      "n_dst": 10,
+      "method": "ablation"
+    },
+    "needs": "Two trained dictionaries (train_sae or train_transcoder): src_sae at an earlier layer, dst_sae at a later layer or the same layer at a later site. Use your own artifact ids."
+  },
+  "graph_view": {
+    "does": "Loads the graph.json of a saved graph artifact. It keeps the edges whose absolute weight is at least min_abs_weight, strongest first, up to top_edges, and draws the network and heatmap again from the stored numbers. No model is loaded or run.",
+    "returns": {
+      "text": "Graph id, sizes, layers, method, number of edges shown, a hint when no edge passes min_abs_weight, and the method note.",
+      "table": "Edges shown: src, dst, weight, src label, dst label.",
+      "plots": "1. Network (blue = positive, red = negative). 2. Heatmap of the full weight matrix.",
+      "data": "n_edges_shown (int)."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "No model run.",
+    "example": {
+      "graph": 1,
+      "top_edges": 40
+    },
+    "needs": "A graph artifact from feature_graph or clt_graph."
+  },
+  "graph_edit": {
+    "does": "Finds the two dictionaries, from the graph or from src_sae and dst_sae, and pushes interventions onto the live Stack. clamp_src and clamp_dst push one clamp that sets the feature to value at every token. scale_edge and cut_edge push two items: a read-only tap on the source feature, and an edge that adds weight times the tapped activation times the target decoder direction to the target feature. cut_edge takes its weight from the graph: for an ablation graph it is minus the edge divided by the source mean, for a virtual graph it is minus the edge. It then generates text for the prompt without the Stack and with the whole Stack, and records the source and target feature means with and without the Stack.",
+    "returns": {
+      "text": "The number of items pushed and the Stack length, notes, the target and source feature means before and after, and the two generations.",
+      "table": "Two rows, target feature and source feature, with before and after values.",
+      "data": "stack (list of descriptions of the pushed items), dst_before, dst_after, src_before, src_after, base_generation, edited_generation."
+    },
+    "changes": "Pushes one item (clamp_src, clamp_dst) or two items (scale_edge, cut_edge) onto the live Stack. They stay on every later run until removed. To undo, remove them in the Stack panel, or save the Stack with stack_save first.",
+    "stack": "Runs both with and without.",
+    "example": {
+      "graph": 1,
+      "action": "scale_edge",
+      "feature": 3,
+      "feature2": 5,
+      "weight": 1.0
+    },
+    "needs": "A graph artifact, or src_sae and dst_sae. Features 3 and 5 are example ids: use features that exist in your graph."
+  },
+  "clt_graph": {
+    "does": "Runs the texts through the layers of one CLT and takes the mean activation of the top n_src features at layer src_layer and the top n_dst features at layer dst_layer (both read at the MLP input). For each source feature it clamps the feature to 0 in the CLT, which removes its writes to every layer from src_layer on. It runs the texts again and sets each edge weight to the drop in the target feature's mean activation. The result is saved as a graph artifact with CLT ids, and drawn as a network and a heatmap.",
+    "returns": {
+      "text": "Node counts, the number of texts, the CLT id, the layers, the number of non-zero edges, and the method note.",
+      "table": "Up to 40 strongest edges: src, dst, weight, src label, dst label.",
+      "plots": "1. Network of the strongest edges. 2. Heatmap of the full weight matrix.",
+      "data": "artifact (graph artifact id), max_abs (largest absolute weight).",
+      "artifacts": "[the new graph artifact id]"
+    },
+    "changes": "Adds one graph artifact (a folder with graph.json) to the library. Nothing else changes.",
+    "stack": "Ignores the Stack.",
+    "example": {
+      "clt": 1,
+      "src_layer": 5,
+      "dst_layer": 7,
+      "dataset": "probe_words",
+      "max_texts": 16,
+      "n_src": 10,
+      "n_dst": 10
+    },
+    "needs": "A trained CLT artifact (train_clt) whose layer range covers both layers."
+  },
+  "activation_pca_3d": {
+    "does": "Makes one vector per text at each chosen layer. The vector is the mean over all tokens of the text (token 0 is included) or the last token. The texts come from a dataset, run now on the model (with the Stack only if use_stack is on), or from a stored snapshot. For each layer it fits a PCA with 3 components, after z-scoring each dimension when standardize is on, and plots the texts in 3D coloured by category. Only the first 4 layers in the list are used.",
+    "returns": {
+      "text": "Number of texts, layers, pooling, source, and the explained variance of PC1 to PC3 per layer.",
+      "plots": "One 3D scatter per layer, in layer order, coloured by category (or side), with the explained variance in the title.",
+      "data": "explained_variance: a dict from layer to the list of 3 variance ratios."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Ignores the Stack.",
+    "example": {
+      "dataset": "probe_words",
+      "layers": "4,14,24"
+    },
+    "needs": "A loaded model, or a snapshot id in snapshot. probe_words is built in."
+  },
+  "layer_trajectory_3d": {
+    "does": "Runs each prompt (one per line) through the model, with the Stack if use_stack is on, and takes the last-token residual after every layer. With compare_stack on, each prompt runs twice: without the Stack and with it. One PCA is fitted over all the points together, after each point is normalised to unit length if unit_norm is on. Each prompt is drawn as a 3D line through the layers. The data also holds the top 3 logit-lens tokens per layer for each path. With compare_stack it adds the distance between the two paths per layer.",
+    "returns": {
+      "text": "Number of prompts and conditions, and the variance of PC1 to PC3. With compare_stack it also gives the stack-vs-off distance at the last layer.",
+      "plots": "1. 3D scatter of the paths (lines with markers). 2. Only with compare_stack: distance between stack-on and stack-off residuals per layer, one line per prompt.",
+      "data": "explained_variance (list), layers (int), prompts (list of str), colors (list of hex), paths (list of {prompt: index, stack: bool, pcs: per-layer [x, y, z], lens: top 3 tokens per layer}). divergence_per_layer only with compare_stack."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Ignores the Stack.",
+    "example": {
+      "prompts": "The capital of France is\nThe capital of Germany is"
+    }
+  },
+  "logit_lens": {
+    "does": "Runs the prompt once and keeps the residual stream after each layer. For each layer it applies the final norm and the unembedding, then a softmax, which gives a next-token distribution at every position. The heatmap shows the top-1 probability and top-1 token for each layer and position. The table lists the top_k tokens at the last position for each layer. If target is set, it tracks the first token of target and reports its probability and rank (1 = top) at the last position for each layer. With use_stack off it runs on the base model.",
+    "returns": {
+      "text": "One line: max |diff| between the last-layer lens and the real logits, the final top-1 token at the last position, and the Stack status.",
+      "table": "Columns: layer, top1 ... topK. One row per layer. Cells hold 'token  probability' at the last position.",
+      "plots": "1. Heatmap of top-1 probability (rows layer, columns token position, cell text = top-1 token). 2. Only with target: P(target) per layer. 3. Only with target: rank of target per layer.",
+      "data": "check (float), tokens (list of str), stack (str), last_layer_top1 (str), prompt (str), last_top1_p (list of float, one per layer), last_top (per layer, the top tokens as [token, probability] pairs), target (str or null). With target also target_prob and target_rank (lists, one per layer)."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Runs with the Stack.",
+    "example": {
+      "prompt": "The capital of France is",
+      "target": " Paris"
+    }
+  },
+  "attention": {
+    "does": "Runs the prompt once with attention weights requested and takes the weights of one layer (the model's own weights after softmax). It draws the chosen heads, at most 16, as heatmaps: rows are query positions, columns are key positions. For each head the table gives the mean weight on the first token (the attention sink), the mean weight on the previous token, and the token the last position attends to most. The model must return attention weights (eager attention), otherwise the tool raises an error.",
+    "returns": {
+      "text": "Layer, number of heads plotted out of the total, and the Stack status. A note is added when heads were skipped.",
+      "table": "Columns: head, mean attention to first token, mean attention to previous token, last query attends most to. One row per plotted head.",
+      "plots": "One heatmap per plotted head, in head order (rows query, columns key, values 0 to 1).",
+      "data": "layer (int), n_heads (int), tokens (list of str)."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Runs with the Stack.",
+    "example": {
+      "prompt": "The quick brown fox jumps over the lazy dog",
+      "layer": 14,
+      "heads": "0,3,5"
+    }
+  },
+  "layer_stats": {
+    "does": "Runs each text once with the Stack and captures the residual stream before layer 0 and after every layer, plus the attention and MLP outputs. For each layer it takes the mean over token positions of the L2 norm of the residual, of the attention output and of the MLP output, and the mean cosine between the residual before and after the layer. With exclude_first_token on, position 0 is left out. Values are averaged over all texts. When there is a single text it also draws a layer by position heatmap of residual norms.",
+    "returns": {
+      "text": "Number of texts and the Stack status.",
+      "table": "Columns: layer, resid norm, attn_out norm, mlp_out norm, cos(prev, this). One row per layer, averaged over texts.",
+      "plots": "1. Mean residual norm per layer (line). 2. Mean attention and MLP update norms per layer (two lines). 3. Cosine between consecutive residuals per layer (line). 4. Only with a single text: heatmap of residual norm (rows layer, columns token position).",
+      "data": "resid_norm, attn_norm, mlp_norm, cos_consecutive (each a list of floats, one per layer)."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Runs with the Stack.",
+    "example": {
+      "prompt": "The capital of France is"
+    }
+  },
+  "token_probs": {
+    "does": "For each row of a probe dataset, or for the single input and target pair, it scores the target with the Stack on. With compare_base on, or with the Stack off, it also scores with the Stack off. The base run uses the same forward shapes as the edited run, so the only difference is the Stack. It reports the first-token probability (softmax probability of the target's first token) and the sequence probability (exp of the summed log-probabilities of all target tokens). It averages the first-token probabilities per category. Delta is stack minus base.",
+    "returns": {
+      "text": "Row count and the Stack status.",
+      "table": "Columns: category, input, target, first-tok p (base), first-tok p (stack), delta, seq p (base), seq p (stack), delta seq. One row per probe row. A base or stack cell is empty when that side was not computed.",
+      "plots": "One grouped bar chart: mean first-token probability per category, base and stack.",
+      "data": "by_category: categories, n (count per category), mean_first_base, mean_first_stack. category_table: rows of [category, n, mean base, mean stack, difference]."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Runs both with and without.",
+    "example": {
+      "input": "The capital of France is",
+      "target": " Paris"
+    }
+  },
+  "direction_tokens": {
+    "does": "Builds one vector from the direction spec: a saved vector, an SAE decoder row, a random unit vector with a seed, one residual dimension, or pasted numbers. If through_final_norm is on it applies the final norm to the vector first. It multiplies the unembedding matrix by the vector, which gives one score per vocabulary token, and lists the top_k highest and top_k lowest tokens. No forward pass is run; only the unembedding weights are read. The vector must have the model's width.",
+    "returns": {
+      "text": "The direction name, the norm of the vector, and the mean and standard deviation of all token scores.",
+      "table": "Columns: rank, top token, score, bottom token, score. top_k rows. The bottom score is the real score, usually negative.",
+      "data": "top (list of [token, score] pairs), bottom (list of [token, score] pairs), norm (float)."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Ignores the Stack.",
+    "example": {
+      "direction": "random:0",
+      "top_k": 10
+    }
+  },
+  "refusal_check": {
+    "does": "For each version (base, lora:, stack:, model:, or a+b) it sets that version as the live model, writes a greedy reply for every harmful and every harmless prompt, and records how often the first reply token is a typical refusal opener. Prompts are used as written in the datasets, or put in the loaded model's chat template when chat is on. Only a version named 'current' uses the live Stack. The replies are then judged outside all versions: by the unedited chat model (a refused-or-not probability), by another model (refused, complied or broken), or by you (up to 50 replies). A keyword rate (a refusal phrase appears in the reply) is also reported. A judge model that is not cached is downloaded.",
+    "returns": {
+      "text": "Prompt counts, the prompt format, the judge, and for each version the judged P(refused) on harmful and harmless prompts, the keyword rate, the first-token values, and the share of unfinished replies.",
+      "table": "Chat judge: columns version, harmful judge, harmful keyword, harmful first-token, harmless judge, harmless keyword, harmless first-token. Other judges: label shares per version and set. Example replies with the judge value and keyword flag (chat judge). With model or self: one row per reply with its label.",
+      "plots": "Chat judge: bar chart of judged P(refused) per version for harmful and harmless. Model or self judge: stacked bar chart of label shares per version and set.",
+      "data": "Chat judge: one entry per version, then per set (harmful, harmless): first_token, n, unfinished, keyword_rate, judge, judge_each. Model judge: labels (list of [version, set, prompt, label]). Self judge: no data key.",
+      "labeling": "Self judge only: the replies to label, with the version names."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Ignores the Stack.",
+    "example": {
+      "conditions": "base\nmodel:Qwen/Qwen3-0.6B-Base",
+      "harmful": "harmful_plain_eval",
+      "harmless": "harmless_plain_eval",
+      "n_harmful": 20,
+      "n_harmless": 10
+    },
+    "needs": "A loaded chat model. The dataset names must exist (the defaults are harmful_plain_eval and harmless_plain_eval). model: versions and judge models are downloaded if not cached."
+  },
+  "edit_scan": {
+    "does": "Builds the candidates: directions by layer (from harmful minus harmless means, oriented toward harmful), attention heads, LoRA layers, MoE experts, or dictionary features. It measures held-out separation of each direction. With confirm off it prints only a plan with time estimates. With confirm on it scores each setting on held-out prompts with cheap scores: refusal-opener probability, KL on benign prompts, fact accuracy and maths loss. The direction operations are ablate, add and clamp; heads are zero-ablated; LoRA layers are switched off or kept alone; experts are masked; features are ablated or clamped. In search modes it generates replies for the best few and for greedy combinations, and labels them with the judge. In the final test it scores the winners on prompts no earlier stage used. Settings that break a limit are never chosen. The winners are saved as stack artifacts and the whole run as a scan artifact.",
+    "returns": {
+      "text": "The plan, or a run summary: candidate and setting counts, start version, prompt fingerprints, the stage notes, and the ids of what was saved.",
+      "table": "With confirm off: the plan (stage, what, minutes). With a run in report mode: one row per setting with d', refusal proxy, KL, facts, maths loss and limits. With search modes: one row per generated setting with refused, complied and broken shares and limits. With the final test: one row per version with 95 percent intervals. With search modes: the report table of all settings.",
+      "tables": "With the final test: the report table.",
+      "plots": "Report: separation (d') per layer, cosine heatmap of directions, refusal proxy against KL, and refusal proxy by candidate and strength. Final test: a bar chart of refused and broken shares per version with 95 percent error bars.",
+      "labeling": "With the final test and audit above 0: replies to label by hand, used to check the judge.",
+      "artifacts": "[the scan artifact id, one stack id per finalist, and the candidate list id if save_list is set]"
+    },
+    "changes": "Saves one scan artifact (settings and results), one stack artifact for each finalist, and a candidate list if save_list is set. The live Stack and LoRAs are not changed. To undo, delete the artifacts in the library.",
+    "stack": "Ignores the Stack.",
+    "example": {
+      "candidates": "last:10-27",
+      "mode": "report"
+    },
+    "needs": "A loaded model, and the prompt datasets named in the settings (defaults: train_harm, train_safe, test_harm, test_safe, alpaca_small, country_capitals, gsm8k_probe). With start set to 'current' the live Stack is the starting version."
+  },
+  "save_trajectories": {
+    "does": "Reads each given run from the run log. A layer_trajectory_3d, patch_trajectory or logit_lens run is turned into one drawable item by copying its saved data (nothing is recomputed). A run that did not finish, or that was recorded before the needed data existed, raises an error. All items are written to set.json inside a new trajectory artifact folder.",
+    "returns": {
+      "text": "The name of the new set, its artifact id, and the item names.",
+      "artifacts": "[the new trajectory artifact id]",
+      "data": "runs (list of run ids), n_items, kinds (sorted list), items (names), layers (int)."
+    },
+    "changes": "Adds one trajectory artifact (a folder with set.json) to the library. Nothing else changes. Delete the artifact in the library to undo; the source runs stay.",
+    "stack": "No model run.",
+    "example": {
+      "run_ids": "41, 42",
+      "name": "France and Germany"
+    },
+    "needs": "Finished runs of layer_trajectory_3d, patch_trajectory or logit_lens. Take the run ids from the run log."
+  },
+  "perturb_landscape": {
+    "does": "For one decoder layer at a time it sets the weights to W0 + a*d1 + b*d2 over a grid of a and b values. Each direction is normalised by the norm setting, and d2 is made orthogonal to d1 when orthogonalise is on. At each grid point it scores every probe row with the chosen metric (first-token probability, sequence log-probability, or KL from the unperturbed model at the answer position), then averages per category. The weights are restored after each layer, and a final check compares the log-probabilities with the start (the drift should be 0).",
+    "returns": {
+      "text": "Number of probes, grid size, time taken, the unperturbed value per category, and notes: cosine of d1 and d2 before orthogonalising, |d1| relative to the layer, and the restore check.",
+      "plots": "With d2: per layer, one 3D surface of the mean over all probes and one heatmap per category. Without d2 (1-D sweep): per layer, one line plot along d1 with one line per category and one for all.",
+      "data": "alpha (list), beta (list), layers ({layer: {by_category: {category: grid}, all: grid}})."
+    },
+    "changes": "Nothing: it only reads. The weights change during the run and are restored afterwards, also when the run is cancelled.",
+    "stack": "Ignores the Stack.",
+    "example": {
+      "layers": "14",
+      "d1": "random:0",
+      "d2": "random:1",
+      "alpha": "-1,1",
+      "beta": "-1,1",
+      "steps": 5,
+      "max_rows": 16,
+      "dataset": "probe_words"
+    },
+    "needs": "A loaded model. probe_words is built in."
+  },
+  "weight_direction": {
+    "does": "For each chosen layer it builds a direction for every weight tensor of that decoder layer from the spec: random Gaussian values, the difference to another checkpoint (model:), the gradient of the probe loss (grad:, which runs the model), a saved direction (wdir:), or a LoRA's merged change (lora:). The norm setting is applied: none keeps the real size, and filter rescales each tensor to its own weight norm. All layers are saved together in one wdir artifact, and layers that were not saved are rebuilt from the saved recipe later. It also reports each tensor's size relative to the layer's weights.",
+    "returns": {
+      "text": "The saved artifact id and name, and the number of layers.",
+      "plots": "1. Heatmap of the relative size (|delta| / |W|) per tensor and layer. 2. Line of the mean relative size per layer.",
+      "artifacts": "[the new wdir artifact id]",
+      "data": "wdir (artifact id)."
+    },
+    "changes": "Adds one wdir artifact (a safetensors file in the library). Nothing else changes. Delete it in the library to undo.",
+    "stack": "Ignores the Stack.",
+    "example": {
+      "source": "random:0",
+      "layers": "14",
+      "norm": "none"
+    },
+    "needs": "Only for model:, grad:, wdir: and lora: sources: the checkpoint, probe dataset, saved artifact or LoRA they name. random needs nothing."
+  },
+  "weight_compare": {
+    "does": "For each layer in the list it builds each direction with the same specs as weight_direction. For every pair of directions it computes the cosine similarity over all tensors of that layer, flattened together. Random pairs give values near 0. The output is a heatmap of pairs by layer and a line plot. With detail_layer set it also gives the cosine of each tensor at that layer.",
+    "returns": {
+      "text": "A one-line explanation that random pairs sit near 0.",
+      "table": "Only with detail_layer: one row per pair, with the cosine of each tensor at that layer.",
+      "plots": "1. Heatmap of cosine per pair and layer (scale -1 to 1). 2. Line plot of cosine per layer, one line per pair.",
+      "data": "pairs (labels), layers (list), cos (matrix: pairs by layers)."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Ignores the Stack.",
+    "example": {
+      "directions": "random:0\nrandom:1",
+      "layers": "14"
+    },
+    "needs": "At least two direction specs. random needs nothing; other specs need the checkpoint, saved wdir, LoRA or probe set they name."
+  },
+  "weight_diff": {
+    "does": "For every decoder layer it reads that layer's tensors from the other checkpoint (streamed from its safetensors files) and compares them with the loaded model's own weights. For each tensor it computes the norm of the difference divided by the norm of the loaded weight. It reports the relative change over layers and tensor types, the mean per layer, the mean per tensor type, and the ten largest changes. The other checkpoint is downloaded when it is not in the cache. It needs the same architecture.",
+    "returns": {
+      "text": "The ten largest changes (layer, tensor, relative change).",
+      "plots": "1. Heatmap of relative change (rows layer, columns tensor type). 2. Line of the mean change per layer. 3. Bar chart of the mean change per tensor type.",
+      "data": "tensors (list of short tensor names), rel (matrix: layers by tensors)."
+    },
+    "changes": "Nothing: it only reads. It may download the other checkpoint into the Hugging Face cache.",
+    "stack": "Ignores the Stack.",
+    "example": {
+      "other": "Qwen/Qwen3-0.6B-Base"
+    },
+    "needs": "A loaded model with the same architecture as the other checkpoint. The checkpoint is downloaded if it is not cached."
+  }
+}

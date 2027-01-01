@@ -18,10 +18,11 @@ class LoadIn(BaseModel):
                                                    "or a .safetensors / .gguf file (opened view-only)")
     device: Literal["auto", "cuda", "cpu"] = "auto"
     dtype: Literal["bfloat16", "float16", "float32"] = "bfloat16"
+    run: bool = Field(False, description="a single .safetensors image VAE file: load it so that it can run (off: open it for viewing only)")
     restore: bool = Field(False, description="bring back the Stack, image and LoRAs you last had on this model")
 
 
-@tool("load_model", "Model", "Load model", "Load a Hugging Face language model, vision-language model or image UNet (replaces the current one).", LoadIn, long=True, kinds=None)
+@tool("load_model", "Model", "Load model", "Load a Hugging Face language model, vision-language model, image UNet or image VAE (replaces the current one).", LoadIn, long=True, kinds=None)
 def load_model(inp: LoadIn, ctx):
     src = inp.source.strip()
     up = db.DATA / "uploads" / src
@@ -40,7 +41,7 @@ def load_model(inp: LoadIn, ctx):
         src = str(up)
     ctx.log(f"loading {src} ...")
     persist.flush()     # the old model's last change, before it is gone
-    info = SESSION.load(src, None if inp.device == "auto" else inp.device, inp.dtype)   # raises: the old model stays
+    info = SESSION.load(src, None if inp.device == "auto" else inp.device, inp.dtype, run=inp.run)   # raises: the old model stays
     persist.drop_for_new_model()   # edits and adapters are tied to the old model's layers and modules
     text = f"Loaded {info['source']} on {info['device']}"
     if info.get("kind") == "file":

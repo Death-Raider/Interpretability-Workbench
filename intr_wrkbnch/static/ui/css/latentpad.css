@@ -11,7 +11,7 @@
 .lp-row label { flex: 1 1 130px; min-width: 0; }
 .lp-row label > span:not(.sr-only) { display: block; font-size: var(--fs-xs); color: var(--text-3); }
 .lp-row label.short { flex: 0 1 78px; }
-.lp-row input, .lp-row select { width: 100%; height: 28px; }
+.lp-row input, .lp-row select { width: 100%; height: 28px; padding: 2px 8px; }
 .lp-row .lp-prompt { flex: 1 1 200px; }
 .lp-row button { height: 28px; white-space: nowrap; }
 .lp-form details summary { cursor: pointer; color: var(--text-3); font-size: var(--fs-xs); }

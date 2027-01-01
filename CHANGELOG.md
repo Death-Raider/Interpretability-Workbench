@@ -4,9 +4,41 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.3.2] - 2027-01-01
+
+Steering through the latent of a VAE, always next to a plain steering vector, and a comparison of VAE, PCA, SAE and transcoder. See `docs/VAE.md`.
+
 ### Added
 
-- **Latent pad** (`latent_map`, `latent_pick`): a map to steer through a VAE latent, with the next word at every spot, next to plain steering of the same size of change. See `docs/VAE.md`.
+- **Latent pad** (`latent_map`, `latent_pick`): a map to steer through a VAE latent, with the next word at every spot, next to plain steering of the same size of change.
+- `vae_steer`: steer along a contrast inside the latent, next to a plain steering vector of the same size of change. Stack edit `vae_steer`.
+- `compare_coders`: put a VAE, PCA, an SAE and a transcoder at the same point and compare what the model loses.
+
+### Fixed
+
+- Scrolling a form with the mouse wheel no longer changes the number in the focused box.
+
+## [1.3.1] - 2027-01-01
+
+Run the VAE of an image model: picture, latent, picture. Other models behave as before. See `docs/IMAGE_VAE.md`.
+
+### Added
+
+- `load_model` runs `AutoencoderKL`, Flux2 and Qwen-Image 2.1 VAEs from a `diffusers` folder or repo, or from one `.safetensors` file with the new option `run`. Without it a file still opens view-only.
+- New tools: `encode_picture`, `latent_edit`, `latent_blend`, `latent_channels`, `image_vae_scan`.
+- Stack edits, weight edits and masks, bypass, and saved Stacks work on the blocks of an image VAE.
+- A 3D view of the whole path, with one tile per latent channel.
+- A "Run this VAE" button next to "view only" when the opened file is an image VAE.
+- `docs/TOOLS.md`: every tool with its inputs, outputs, effect on other tools, and how to run it in the app and in code.
+
+### Fixed
+
+- Small result pictures no longer leave a tall empty box under them.
+- Mistakes in the in-app help of several tools, for example `distil_stack`, `occlusion_scan` and `crosscoder_features`.
+
+### Not yet
+
+Video and audio VAEs, and training an SAE or a VAE on the blocks of an image VAE.
 
 ## [1.3.0] - 2027-01-01
 
@@ -173,7 +205,9 @@ First release, on PyPI as `interpretability-workbench`.
 - Verification against TransformerLens on Qwen3-0.6B: 48 of 48 comparisons within tolerance ([docs/VERIFICATION.md](docs/VERIFICATION.md)).
 - The in-app Learning tab with lessons, and guides for every tool.
 
-[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.3.2...HEAD
+[1.3.2]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.3.1...v1.3.2
+[1.3.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.1.1...v1.2.0

@@ -132,7 +132,7 @@ export function renderResult(r, el, labelAt) {
   if (typeof Plotly !== 'undefined') {
     el.querySelectorAll('.rx-plot').forEach((div, i) => {
       // a plot that asks for a fixed height gets a box that tall, otherwise it spills over the plot below it
-      const h = plots[i].layout?.height; if (h) div.style.height = `${h}px`;
+      const h = plots[i].layout?.height; if (h) { div.style.height = `${h}px`; if (h < 340) div.style.minHeight = '0'; }
       const lay = darkLayout(plots[i].layout); if (!lay.colorway) lay.colorway = COLORWAY;
       Plotly.newPlot(div, plots[i].data, lay, {responsive: true, displaylogo: false});
       plotTools(div, i, r);
@@ -186,7 +186,7 @@ function carried(name, value, cls) {
  *  Any other model: the schema as it is. */
 function forKind(tool) {
   const props = tool.schema?.properties || {}, s = store.state.structure;
-  if (modelKind() !== 'unet' || s?.kind !== 'unet') return props;
+  if (!['unet', 'image_vae'].includes(modelKind()) || s?.kind !== modelKind()) return props;
   if (tool.name === 'train_vae' || tool.name === 'vae_size_sweep') {
     const sites = k => ({...props[k], enum: props[k].unet_enum, default: props[k].unet_enum[0]});
     return {...props, in_site: sites('in_site'), out_site: sites('out_site')};
@@ -196,6 +196,7 @@ function forKind(tool) {
   if (out.site) out.site = {...out.site, enum: out.site.unet_enum || Object.keys(s.sites || {}), default: 'block_out', description: 'where in the unit'};
   if (out.kind?.enum) out.kind = {...out.kind, enum: out.kind.enum.filter(k => kinds.includes(k))};
   if (out.layers) out.layers = {...out.layers, default: '0', description: `unit index 0-${s.layers.length - 1}, as in the 3D view`};
+  if (out.steps && s.kind === 'image_vae') out.steps = {...out.steps, hidden: true};        // no denoising steps
   if (out.positions) out.positions = {...out.positions, description: 'all | pixels of the feature map, row × width + column, e.g. 0,1,33'};
   if (out.dims) out.dims = {...out.dims, description: 'channels, e.g. 5,99 (blank = all)'};
   return out;

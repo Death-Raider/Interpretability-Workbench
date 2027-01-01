@@ -447,7 +447,7 @@ def _pattern_item(text: str, name: str) -> Intervention:
 
 
 @tool("stack_save", "Steer", "Save stack", "Save the current intervention stack (with tensors) as a replayable artifact.", SaveIn,
-      kinds=("lm", "unet"))
+      kinds=("lm", "unet", "image_vae"))
 def stack_save(inp: SaveIn, ctx):
     only = bool(inp.pattern.strip())
     ivs = [_pattern_item(inp.pattern, inp.name)] if only else list(STACK.stack)
@@ -460,7 +460,7 @@ def stack_save(inp: SaveIn, ctx):
     torch.save(items, str(path))
     db.q("UPDATE artifacts SET path=? WHERE id=?", (str(path), aid))
     out = {"text": f"saved stack #{aid} ({len(items)} interventions)", "artifacts": [aid], "data": {"artifact": aid}}
-    if inp.safety_eval and not only and SESSION.kind != "unet":        # the check measures the live Stack, not a saved pattern
+    if inp.safety_eval and not only and not SESSION.has_units:         # the check measures the live Stack, not a saved pattern
         from .train import run_safety
         saf = run_safety(use_stack=True)
         out["text"] += "\n" + saf["summary"]
@@ -475,7 +475,7 @@ class LoadIn(BaseModel):
     replace: bool = Field(False, description="clear the current stack first")
 
 
-@tool("stack_load", "Steer", "Load stack", "Replay a saved stack onto the current stack.", LoadIn, kinds=("lm", "unet"))
+@tool("stack_load", "Steer", "Load stack", "Replay a saved stack onto the current stack.", LoadIn, kinds=("lm", "unet", "image_vae"))
 def stack_load(inp: LoadIn, ctx):
     a = db.get_artifact(inp.stack, "stack")
     items = torch.load(a["path"], weights_only=False)

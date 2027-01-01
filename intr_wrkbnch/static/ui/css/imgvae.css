@@ -1,0 +1,28 @@
+/* The image VAE view (js/imgvae.js). The stage, bar and labels are the UNet's (unet.css); this is what is its own. */
+.iv-root .sl.iv-stage { font: 600 12px var(--font); color: var(--text-2); letter-spacing: .04em; white-space: nowrap; }
+.iv-root .sl.iv-lat { font: 700 13px/1.35 var(--mono); white-space: pre; text-align: center; }      /* its name, and how much it squeezes */
+.iv-root .sl.iv-lat::first-line { font-size: 14px; }
+.iv-name { max-width: 18ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.iv-psnr { min-width: 11ch; color: var(--text-2); white-space: nowrap; }
+.iv-edits { color: var(--modified); display: inline-flex; align-items: center; gap: var(--sp-2); white-space: nowrap; }
+.iv-bar .ov-seg button:disabled { opacity: .4; }
+
+/* inspector: one latent channel */
+.iv-nav { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); }
+.iv-map { position: relative; max-width: 420px; }
+.iv-map canvas { display: block; width: 100%; aspect-ratio: 1; image-rendering: pixelated; cursor: crosshair; touch-action: none; border: 1px solid var(--border-strong); }
+.iv-box { position: absolute; pointer-events: none; border: 2px solid var(--modified); background: color-mix(in srgb, var(--modified) 22%, transparent); }
+.iv-read { margin: 4px 0; font-size: var(--fs-xs); }
+.iv-key { display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); }
+.iv-region { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-2); }
+.iv-region[hidden] { display: none; }
+.iv-scale { display: flex; align-items: center; gap: var(--sp-2); }
+.iv-scale input { flex: 1; accent-color: var(--accent); }
+.iv-scale output { min-width: 6ch; text-align: right; }
+.iv-btns { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-2); }
+
+@media (max-width: 760px) {
+  .iv-name, .iv-root .sl.iv-lat { font-size: 11px; }
+  .iv-root .sl.iv-lat::first-line { font-size: 12px; }
+  .iv-root .un-bar .faint { text-align: center; }
+}

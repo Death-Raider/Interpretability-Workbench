@@ -102,7 +102,7 @@ HELP["occlusion_scan"] = r"""
 - `metric`: `logprob` (default) or `logit`. Log-prob saturates when the model is already near-certain (P close to 1 hides any dependence); the raw logit does not, so use `logit` for confident answers.
 - `use_stack`: whether the current stack edits are applied in every run.
 
-**How to read the output.** Colour = clean minus ablated log-prob (or logit), so positive (red) means the model needed that block. The label sits on the middle patch of each block. The table lists the 10 blocks with the biggest drop. Values near 0 mean the answer does not depend on that region; negative values mean removing it made the target more likely. Needs a plain patch grid (not anyres tiles).
+**How to read the output.** Colour = clean minus ablated log-prob (or logit), so positive (red) means the model needed that block. Hover a block for its value. The table lists the 10 blocks with the biggest drop. Values near 0 mean the answer does not depend on that region; negative values mean removing it made the target more likely. Needs a plain patch grid (not anyres tiles).
 
 **Next step.** `image_attention` to see whether attention agrees, `stack_add` with `positions` `image` to edit those tokens.
 """
@@ -131,6 +131,7 @@ HELP["load_model"] = r"""
 
 **Inputs that matter**
 - `source`: a repo id such as `Qwen/Qwen3-0.6B`, a huggingface.co link, a folder, or an uploaded `.zip`.
+- `run`: only for a single `.safetensors` image VAE file. Off opens it for viewing; on loads it so that it can run.
 - `device`: `auto` picks the GPU if there is one. The test machine has a 4 GB GPU, so keep a single model loaded.
 - `dtype`: `bfloat16` is the default and what all reported numbers used.
 - `restore`: bring back the Stack, image and LoRAs you last had on this model. The server saves them as you change them and restores them by itself when it restarts (`WB_RESTORE=0` turns this off).
@@ -545,7 +546,7 @@ HELP["steer_curve"] = r"""
 - `units`: `abs` or `norm` (multiply by that layer's mean residual norm).
 - `mode`: `add` (shift by the curve) or `set` (force the projection to that value).
 - `compensate`: on subtracts what earlier layers' adds already carried forward.
-- `positions`: `last` by default (only the final prompt token is steered; generated tokens too, since `last` means the last token of each forward call).
+- `positions`: `last` by default: the last token of each forward call, so the final prompt token and then every generated token.
 - `push_to_stack`: on keeps the edit active afterwards.
 
 **How to read the output**
@@ -1210,7 +1211,7 @@ HELP["edit_scan"] = r"""
 - `merge_cosine` merges near-identical directions **at the same layer** only; the same direction at another layer is a different edit.
 
 **Stages**
-- `mode = report`: held-out separation (d'), similarity between directions, and one-pass scores for one setting per candidate.
+- `mode = report`: held-out separation (d'), similarity between directions, and one-pass scores for one or two settings per candidate (a direction: removed, and added at strength 1).
 - `search`: all strengths, then the best `top_k` generate replies labelled refused / complied / broken, then `combine` greedy rounds that add a second edit.
 - `search + final test`: the winners are scored again on prompts no earlier stage used, with 95% intervals.
 - Leave `confirm` off first: you get the plan and a time estimate.
@@ -1293,7 +1294,7 @@ HELP["distil_stack"] = r"""
   - `dpo`: prefer the edited model's continuation over the base model's (`dpo_beta`, `dpo_nll`).
 - `chat`: wrap the prompts in the chat template. Without it the LoRA learns the edit on raw text only, and a behaviour that shows in chat may not carry over. Use a `max_length` of about 160 with it.
 - `train_dataset` (`corpus_mix`, `n_train` 400) and `anchor_dataset` (`alpaca_small`) with `anchor_weight` 1.0. 10 percent of training prompts and 25 percent of anchors are held out and used only for evaluation.
-- `layers` auto = from the first edited layer to the last. `rank` 8, `steps` 200, `lr` 1e-3, `batch` 4.
+- `layers` auto = from the first edited layer to the last. `rank` 1 (1 or 2 is enough), `steps` 200, `lr` 1e-3, `batch` 4.
 
 **How to read the output**
 - "X percent of the edit reproduced" = 1 - KL(edited || LoRA) / KL(edited || base) on held-out prompts. 100 percent = identical to the live edit, 0 = no better than doing nothing, negative = further from the edited model than the base is.
@@ -1442,7 +1443,7 @@ HELP["clt_graph"] = r"""
 **What it does.** Draws the edges between the top features of two layers of **one** CLT. For each source feature at layer `a` it clamps the feature to 0 (removing what it writes to every MLP output from `a` on) on the real model, and measures how the mean activation of the top target features at layer `b > a` changes. The result is a **graph** artifact, the same format as `feature_graph`, so `graph_view`, `graph_edit` and the 3D scene work on it.
 
 **Inputs that matter**
-- `clt`, `src_layer` (a), `dst_layer` (b > a), `n_src` / `n_dst` (about 10 each), `dataset` / `max_texts` or `prompts`.
+- `clt`, `src_layer` (a), `dst_layer` (b > a), `n_src` / `n_dst` (12 each), `dataset` / `max_texts` or `prompts`.
 
 **How to read the output.** As in `feature_graph`: positive weight = the source excites the target; weights are in target-activation units. Because the ablation removes the feature's writes to all later layers, an edge is the **total** effect through layers `a` to `b`, direct and indirect.
 
@@ -1481,7 +1482,7 @@ HELP["crosscoder_features"] = r"""
 
 **Inputs that matter**
 - `crosscoder`: the artifact.
-- `mode`: `b_only`, `a_only`, `shared` (2-source crosscoders only) or ids like `3, 17, 25`. `n` features (20).
+- `mode`: `b_only`, `a_only`, `shared` (2-source crosscoders only), `aligned` (closest to the steering vector), `contrast` (fires most on `dataset_a` against `dataset_b`; give both) or ids like `3, 17, 25`. `n` features (20).
 - It needs the model loaded because contexts are decoded from stored token ids.
 
 **How to read the output.** Table columns: feature, rel_norm (B) (or per-source rel_norms with more than 2 sources), frequency, mean activation when active, one **cosine** column per steering vector used by the stacks in the sources, and up to three top contexts with the firing token in `[[ ]]`. B-only features are ranked by decoder size in B times frequency. The text summarises mean and max cosine over the listed features.
@@ -1550,7 +1551,7 @@ HELP["stack_bypass"] = r"""
 """
 
 HELP["dense_to_moe"] = r"""
-**What it does.** Converts the loaded dense model (llama, mistral or qwen3) into a Mixture-of-Experts model saved under `data/models`, and loads it. The output is checked against the source model before it is loaded.
+**What it does.** Converts the loaded dense model (llama, mistral or qwen3) into a Mixture-of-Experts model saved under `data/models`, and loads it. The output is compared with the source model and the difference is reported; it is loaded either way, so read that number.
 
 **Modes**
 - `upcycle`: every expert is a full copy of the MLP and the router starts at zero, so the new model gives the same answers. Measured on Qwen3-0.6B: max logit difference 1.7e-05, top-1 agreement 100% ("EXACT, as expected"). The file is bigger (1389M params with 4 experts).
@@ -1629,7 +1630,7 @@ HELP["transcoder_features"] = r"""
 - `features`: `top` (the `n` most active) or ids like `12, 407`.
 - `ablate`, `routing`: switch the slower parts off. `use_stack` runs everything with your current edits.
 
-**How to read the output.** One table row per feature plus three plots: EV lost per feature, ablation KL per feature, and (MoE) a feature x expert routing heat map. Features that never fire on this data give empty rows. A feature with high frequency but tiny ablation KL is common but not needed for the output; a rare feature with a large ablation effect is the interesting kind.
+**How to read the output.** One table row per feature plus plots, depending on what was switched on: EV lost per feature, ablation KL per feature, and (MoE) a feature x expert routing heat map. Features that never fire on this data give empty rows. A feature with high frequency but tiny ablation KL is common but not needed for the output; a rare feature with a large ablation effect is the interesting kind.
 
 **Pitfalls.** Under about 10,000 tokens everything is rough, and the tool says so. Ablation is measured only on the top texts per feature, not on all data. A transcoder trained for one model only makes sense on that model.
 
@@ -1644,7 +1645,7 @@ HELP["denoise"] = r"""
 **What it does.** Starts from seeded noise and runs the UNet for `steps` steps until a picture comes out. With an active Stack it also makes the plain pictures from the same noise and shows the difference.
 
 **When to use it**
-- The first run after loading a UNet: its run is kept and is what the model view and **Feature maps** show.
+- The first run after loading a UNet. The newest run is kept: it is what the model view and **Feature maps** show.
 - Seeing what an edit does to the result.
 
 **Inputs that matter**
@@ -1700,6 +1701,76 @@ HELP["block_scan"] = r"""
 
 
 # =====================================================================================
+# Image VAEs
+# =====================================================================================
+HELP["encode_picture"] = r"""
+**What it does.** Resizes the centre square of a picture to `size` pixels, encodes it with the image VAE into a latent, and decodes the latent back into a picture. Both run under the active Stack.
+
+**When to use it**
+- The first run after loading an image VAE. The newest picture is kept: it is what the model view and the other image VAE tools work on.
+- Seeing what the latent keeps and what it loses.
+
+**Inputs that matter**
+- `picture`: an uploaded file or a path.
+- `size`: 128-1024. Lower it if memory runs out.
+- `sample`, `seed`: off = the latent's mean; on = one sample around it.
+
+**How to read the output.** Input, reconstruction, error (scaled so the largest error is white), and the latent's first three principal components as colours. PSNR is higher when the reconstruction is closer; with an active Stack the plain one is shown too. The table gives each latent channel's statistics.
+
+**Next step.** `latent_edit` to change the latent, or `latent_channels` to see which channels matter.
+"""
+
+HELP["latent_edit"] = r"""
+**What it does.** Changes the latent of the current picture and decodes it again.
+
+**When to use it**
+- Finding what one channel or one region of the latent holds.
+
+**Inputs that matter**
+- `mode`: `scale` channels (factor 0 removes them), `set` channels to a value, `blank` a region (rows and cols in latent cells, set to 0), add `noise`, `clear` all latent edits, or decode `again` with the same ones after the Stack changed.
+- `channels`: for example `3` or `3,7-9`; blank = all.
+- `add_to_last`: keep the earlier latent edits and add this one.
+
+**How to read the output.** Before (no edit, no Stack), after, and their difference. The text gives the RMS change; pixels run from -1 to 1.
+"""
+
+HELP["latent_blend"] = r"""
+**What it does.** Encodes two pictures, mixes their latents in `steps` steps and decodes each mix.
+
+**When to use it**
+- Seeing how the latent space joins two pictures, compared with plain cross-fading.
+
+**Inputs that matter**
+- `picture_a`, `picture_b`, `steps`, `size`.
+
+**How to read the output.** Top row: mixed latents, decoded. Bottom row: mixed pixels. The ends are the two reconstructions (top) and the two inputs (bottom).
+"""
+
+HELP["latent_channels"] = r"""
+**What it does.** Replaces one latent channel at a time by its mean, decodes, and measures how much the picture changes. Run `encode_picture` first.
+
+**When to use it**
+- Finding the channels that carry most of a picture.
+
+**Inputs that matter**
+- `show`: how many of the strongest channels to draw.
+
+**How to read the output.** A bar per channel (higher = the picture needs it more), the reconstruction followed by one picture per top channel, each with only that channel removed, and the ranked table. One picture only: try others before drawing conclusions.
+"""
+
+HELP["image_vae_scan"] = r"""
+**What it does.** Switches one block off at a time (its resnet and attention add nothing; the shortcut still runs) and measures how much the reconstruction of the current picture changes. Run `encode_picture` first.
+
+**When to use it**
+- Finding which blocks of the encoder and decoder matter for a picture.
+
+**Inputs that matter.** None.
+
+**How to read the output.** A bar per block and a ranked table with the change (RMS, pixels from -1 to 1) and the PSNR to the input. Units without a resnet block (input, output, down and up samplers) are skipped. It runs on top of the active Stack.
+"""
+
+
+# =====================================================================================
 GUIDE: str = r"""
 # How the workbench fits together
 
@@ -1720,6 +1791,10 @@ The workbench is a toolbox, not a pipeline. Every tool stands alone, but they sh
 ## Image UNets
 
 Load an unconditional `diffusers` UNet (e.g. `google/ddpm-cifar10-32`) and the workbench works on units and denoising steps instead of layers and tokens: **Denoise**, **Step lens**, **Feature maps** and **Block scan**, and Stack edits that can be limited to some steps. The language-model tools are hidden for it.
+
+## Image VAEs
+
+Load the VAE of an image model (`AutoencoderKL`, `AutoencoderKLFlux2`, `AutoencoderKLQwenImage21`) from a `diffusers` folder or id, or from one `.safetensors` file with `run` ticked. The layers are the encoder's and decoder's units: **Encode picture**, **Edit latent**, **Blend latents**, **Latent channels** and **Image VAE scan**, and Stack edits on the units. This is not the small VAE that is trained on a layer.
 
 ## One example, end to end
 
@@ -1856,7 +1931,7 @@ if __name__ == "__main__":
 
 
 HELP["save_trajectories"] = r"""
-**What it does.** Copies the drawable data of `layer_trajectory_3d` and `logit_lens` runs into one `trajectory` artifact (library section "Trajectories"). The lines drawn above the model in the 3D scene then survive run-log cleanup and can be shown or hidden with the eye like any other artifact.
+**What it does.** Copies the drawable data of `layer_trajectory_3d`, `logit_lens` and `patch_trajectory` runs into one `trajectory` artifact (library section "Trajectories"). The lines drawn above the model in the 3D scene then survive run-log cleanup and can be shown or hidden with the eye like any other artifact.
 
 **When to use it.** You like a picture (say, the France and Germany lens lines side by side) and want to keep it. The buttons "Save as trajectory set" (run inspector, overlay list) call this tool.
 
@@ -2021,7 +2096,7 @@ HELP["stack_vae"] = r"""
 - To see what the model still does when that point has to pass through `d_lat` numbers.
 
 **Inputs that matter**
-- `vae`: the artifact. `positions` (`all`). Position 0 and tokens with very large norms are always left as they are.
+- `vae`: the artifact. `positions` (`all`). Tokens with very large norms are left as they are, and so is position 0 (not on a UNet, which has no such position).
 
 **Pitfall.** A VAE fits the model and layer it was trained on. On another model of the same shape, such as a fine-tuned version, it still runs and the result says so; expect a worse fit.
 

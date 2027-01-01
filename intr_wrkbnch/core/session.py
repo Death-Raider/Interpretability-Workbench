@@ -50,7 +50,7 @@ UNET_SITES = ("block_in", "block_out", "res_out", "res_neurons", "attn_out", "at
 UNET_ALIASES = {"resid_pre": "block_in", "resid_post": "block_out", "mlp_out": "res_out", "mlp_neurons": "res_neurons"}
 
 # diffusers model classes that are not supported yet -> the release that is planned to bring them
-_PLANNED = {"UNet2DConditionModel": "1.4", "AutoencoderKL": "1.3", "VQModel": "1.3", "Transformer2DModel": "1.4",
+_PLANNED = {"UNet2DConditionModel": "1.4", "VQModel": "1.3", "Transformer2DModel": "1.4",
             "DiTTransformer2DModel": "1.4", "SD3Transformer2DModel": "1.4", "FluxTransformer2DModel": "1.4",
             "PixArtTransformer2DModel": "1.4"}
 
@@ -113,22 +113,32 @@ class ModelSession:
     image: object | None = None         # the active PIL image; each <image> in a prompt becomes its tokens
     image_name: str | None = None
     image_version: int = 0              # bumped by every set_image (incl. clearing): clients key image caches on it
-    _units: list | None = None          # image UNets: the units the workbench calls layers (core/diffusion.py)
+    _units: list | None = None          # image UNets and VAEs: the units the workbench calls layers (core/diffusion.py)
     _skips: list | None = None
     scheduler_config: dict | None = None
     part: str | None = None             # model files: the part shown
     _file: dict | None = None           # model files: header summary (kind "file", model is a core.modelfile.ModelFile)
 
     # ---------- loading ----------
-    def load(self, source: str, device: str | None = None, dtype: str = "bfloat16"):
+    def load(self, source: str, device: str | None = None, dtype: str = "bfloat16", run: bool = False):
+        """run: load a single image VAE file so that it can run; otherwise a model file is opened view-only."""
         path = _model_file(source)
         if path is not None:
-            return self._load_file(path)
+            if not run:
+                return self._load_file(path)
+            from . import image_vae
+            with self.lock:
+                return self._load_image_vae(str(path), lambda: image_vae.load_file(path, dtype),
+                                            device or os.environ.get("WB_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu"))
         shown = ref = parse_hf_ref(source)
         ref, shown = resolve_local(ref)       # a complete copy in the HF cache is loaded from disk, never re-downloaded
         device = device or os.environ.get("WB_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
         with self.lock:
             # Build the new model first and swap only on success, so a failed load keeps the current one.
+            from . import image_vae
+            vae = image_vae.find(ref)
+            if vae is not None:
+                return self._load_image_vae(shown, lambda: image_vae.load_folder(ref, *vae, dtype), device)
             unet = find_unet(ref)          # before any tokenizer work
             if unet is not None:
                 return self._load_unet(ref, shown, unet, device, dtype)
@@ -243,6 +253,32 @@ class ModelSession:
             print(f"structure trace failed: {type(e).__name__}: {e}")
         return self.info()
 
+    def _load_image_vae(self, shown: str, make, device: str):
+        """make() builds the model on the CPU (from a folder or from one file)."""
+        had, model = self.model is not None, None
+        try:
+            from .image_vae import build_units
+            model = make()
+            self._make_room(model, device)
+            model = model.to(device).eval()
+            units = build_units(model)
+        except Exception as e:
+            model = None
+            gone = " The previous model was already unloaded to make room: load a model again." if had and self.model is None else ""
+            hint = " pip install interpretability-workbench[diffusion]" if isinstance(e, ImportError) else ""
+            raise ValueError(f"{shown!r} could not be loaded as an image VAE ({type(e).__name__}: {str(e)[:400]}).{hint}{gone}") from e
+        self.unload()
+        self.model, self.dtype, self.device, self.source = model, next(model.parameters()).dtype, device, shown
+        self._units, self._skips, self.scheduler_config, self._paths = units, [], None, None
+        self.image_version += 1
+        self._track_activity()
+        try:
+            from .structure import structure
+            structure()
+        except Exception as e:
+            print(f"structure trace failed: {type(e).__name__}: {e}")
+        return self.info()
+
     # ---------- model files, view only (docs/MODEL_FILES.md) ----------
     def _load_file(self, path: Path) -> dict:
         from .modelfile import ModelFile
@@ -293,28 +329,34 @@ class ModelSession:
             act.pop(k, None)
         act.update(layer=None, t=0.0)
 
-    # ---------- image UNets ----------
+    # ---------- image UNets and VAEs ----------
     @property
     def kind(self) -> str:
-        """"lm" (also when nothing is loaded) | "vlm" | "unet" | "file" (view only)."""
+        """"lm" (also when nothing is loaded) | "vlm" | "unet" | "image_vae" | "file" (view only)."""
         if self.model is None:
             return "lm"
         if self._file is not None:
             return "file"
-        return "unet" if self._units is not None else "vlm" if self.is_vlm else "lm"
+        if self._units is not None:
+            return "image_vae" if self._units[0].meta["stage"] == "enc" else "unet"
+        return "vlm" if self.is_vlm else "lm"
+
+    @property
+    def has_units(self) -> bool:
+        """The layers are units (image UNet or image VAE)."""
+        return self._units is not None
 
     def unet_units(self) -> list[dict]:
         self.require()
         return [dict(u.meta) for u in self._units or []]
 
     def canon_site(self, site: str) -> str:
-        return UNET_ALIASES.get(site, site) if self.kind == "unet" else site
+        return UNET_ALIASES.get(site, site) if self.has_units else site
 
     def head_dim_at(self, layer: int) -> int:
-        if self.kind != "unet":
+        if not self.has_units:
             return self.head_dim
-        att = self.module_for(layer, "attn_heads")
-        return att.in_features // self.layers[layer].attn.heads
+        return self.site_dim("attn_heads", layer) // self.layers[layer].meta["heads"]
 
     def unit_of(self, module_path: str) -> int:
         """The unit a module path belongs to; 0 for modules outside every unit (conv_in, time embedding, ...)."""
@@ -332,7 +374,7 @@ class ModelSession:
             return u.last
         if site in ("res_out", "res_neurons"):
             return u.resnet.conv2
-        return u.attn.to_out[0]
+        return u.attn_proj
 
     # ---------- live activity (which layer is computing right now; drives the scene's layer glow) ----------
     ACT = {"layer": None, "t": 0.0, "forwards": 0}
@@ -347,16 +389,18 @@ class ModelSession:
                 act["layer"], act["t"] = i, time.time()
                 if "phase" in act:
                     act["phase"], act["proj"], act["vis"] = "lm", False, None
-                if i == 0 and not unet:
+                if i == 0 and not units:
                     act["forwards"] += 1
             return pre
-        unet = self.kind == "unet"
+        units = self.has_units
         for i, L in enumerate(self.layers):
-            (L.first if unet else L).register_forward_pre_hook(mk(i))
-        if unet:                                             # one pass is one call of the whole model, not "unit 0 ran"
+            (L.first if units else L).register_forward_pre_hook(mk(i))
+        if units:                                            # one pass is one call of the whole model, not "unit 0 ran"
             def count(mod, args):
                 act["forwards"] += 1
-            self.model.register_forward_pre_hook(count)
+            # an image VAE is never called as a whole: its passes are the encoder's and the decoder's
+            for m in (self.model.encoder, self.model.decoder) if self.kind == "image_vae" else (self.model,):
+                m.register_forward_pre_hook(count)
         for k in ("step", "n_steps"):
             act.pop(k, None)
         for k in ("vis", "proj", "phase", "vforwards"):      # keys of an earlier vision-language model must not leak into a text model
@@ -403,9 +447,10 @@ class ModelSession:
             self.image_version += 1
         self.image = self.image_name = self._pixels = self._ph_cache = None
         if self._units is not None:
-            from . import diffusion, structure
+            from . import diffusion, image_vae, structure
             self._units = self._skips = self.scheduler_config = None
             diffusion.reset()
+            image_vae.reset()
             structure._CACHE.clear()
         from .conditions import invalidate_original_copy
         invalidate_original_copy()
@@ -458,6 +503,8 @@ class ModelSession:
     def d_model(self) -> int:
         if self._file is not None:
             return self._file["d_model"]
+        if self.kind == "image_vae":
+            return max(u.meta["ch_out"] for u in self._units)
         return max(self.model.config.block_out_channels) if self._units is not None else self.cfg.hidden_size
 
     def info(self) -> dict:
@@ -468,6 +515,13 @@ class ModelSession:
             return {**f, "loaded": True, "source": self.source, "kind": "file", "view_only": True,
                     "class": f["arch"] or f["file_kind"], "device": "disk", "n_layers": self.n_layers, "part": self.part,
                     "n_heads": None, "n_kv_heads": None, "vocab": None}
+        if self.kind == "image_vae":
+            from .image_vae import latent_shape
+            return {"loaded": True, "source": self.source, "class": type(self.model).__name__, "device": self.device,
+                    "dtype": str(self.dtype).replace("torch.", ""), "n_layers": self.n_layers, "d_model": self.d_model,
+                    "n_heads": None, "n_kv_heads": None, "vocab": None,
+                    "params_M": round(sum(p.numel() for p in self.model.parameters()) / 1e6, 1), "kind": "image_vae",
+                    "in_channels": self.model.config.in_channels, "latent_channels": latent_shape()["c"]}
         if self._units is not None:
             m = self.model.config
             return {"loaded": True, "source": self.source, "class": type(self.model).__name__, "device": self.device,
@@ -850,7 +904,7 @@ class ModelSession:
         """Width of a site. Only a UNet needs `layer`: its units differ."""
         if self._units is not None:
             if layer is None:
-                raise ValueError("on an image UNet the width of a site depends on the unit: pass layer")
+                raise ValueError("on an image UNet or VAE the width of a site depends on the unit: pass layer")
             m, site = self.module_for(layer, site), self.canon_site(site)
             meta = self.layers[layer].meta
             if site in ("block_in", "block_out", "skip_in"):
@@ -859,7 +913,9 @@ class ModelSession:
                 return m.out_channels
             if site == "res_neurons":
                 return m.in_channels
-            return m.out_features if site == "attn_out" else m.in_features
+            if site == "attn_out":                              # a Linear, or a 1x1 convolution
+                return getattr(m, "out_features", None) or m.out_channels
+            return getattr(m, "in_features", None) or m.in_channels
         if site in ("vis_mlp_neurons", "vis_attn_heads"):
             m = self.module_for(0, site)
             return getattr(m, "in_features", None) or m.linear.in_features             # Gemma 4 wraps each linear layer

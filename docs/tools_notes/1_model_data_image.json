@@ -1,0 +1,465 @@
+{
+  "load_model": {
+    "does": "Loads the model named by source and makes it the one model every tool uses. It first reads the source: a zip upload is unpacked under the data folder, and a model file (.safetensors or .gguf) is opened. The server flushes the old model's pending Stack changes, then loads the new model in the chosen device and dtype. If the load fails, the old model stays. On success the Stack is cleared and every LoRA is detached. A file is opened for viewing only, unless run is on for a single .safetensors image VAE. With restore on, the saved Stack, image and LoRAs for this model are brought back.",
+    "returns": {
+      "text": "One line: 'Loaded <source> on <device>', or for a file 'Opened <name> for viewing only ... nothing runs.' Then lines about a restore, or about saved state kept for this model.",
+      "data": "The model info dict from SESSION.info(): source, device, kind, and for a file its formats, parts and size."
+    },
+    "changes": "Replaces the loaded model. Clears the Stack, detaches all LoRAs and clears the image. Saved state for the model stays on disk. To undo, load the previous model again, then tick restore to bring back its saved Stack, image and LoRAs.",
+    "stack": "No model run.",
+    "example": {
+      "source": "Qwen/Qwen3-0.6B",
+      "device": "auto",
+      "dtype": "bfloat16"
+    }
+  },
+  "model_info": {
+    "does": "Reads the loaded model's info. For a file opened view-only it lists the formats and each part as a row with its blocks, tensors and parameters in millions. For a model that runs it lists the children of layer 0 (name, module type, parameters in millions). With no model loaded it says so.",
+    "returns": {
+      "text": "Only when no model is loaded, or for a model file opened for viewing.",
+      "table": "For a file: part, blocks, tensors, params (M). For a running model: layer-0 child, type, params (M).",
+      "data": "For a running model: loaded, source, class, device, dtype, n_layers, d_model, n_heads, n_kv_heads, vocab, params_M. The model info dict from SESSION.info()."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "No model run.",
+    "example": {}
+  },
+  "generate": {
+    "does": "Generates text for the prompt twice when compare_base is on. First it runs with the LoRAs turned off and the Stack not applied (the base). Then it runs with the current Stack and active LoRAs on. Both runs use the same sampling settings. With do_sample off the decoding is greedy, so the two rows differ only because of the edits. If a row is empty, a note explains that the model produced no tokens, and suggests chat for chat-tuned models. The output shows the number of active Stack items and the active LoRAs.",
+    "returns": {
+      "text": "The output with the stack, with a note first if a run was empty.",
+      "table": "Columns run and output. Rows: 'base (no stack, no LoRA)' and 'with stack (N active) + LoRA [...]'. If compare_base is off there is only the stack row."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Runs both with and without.",
+    "example": {
+      "prompt": "The capital of France is",
+      "max_new_tokens": 40,
+      "compare_base": true,
+      "temperature": 0.7
+    }
+  },
+  "set_image": {
+    "does": "Sets the picture that each <image> in prompts stands for, on a vision-language model. The file is either an upload or a local path, and it is opened and converted to RGB. If the longer side is more than max_side pixels, a copy is shrunk to that size (0 keeps the original). An empty file clears the image. The tool counts the image tokens with the tokenizer only, and draws the picture as the model sees it, with the patch grid.",
+    "returns": {
+      "text": "'Image set: <name>', the <image> usage hint, the token count and patch grid, and a note if the picture was resized. Or 'image cleared'.",
+      "plots": "The image with its patch grid drawn on it (not sent when the image is cleared).",
+      "data": "The model info dict from SESSION.info()."
+    },
+    "changes": "Sets or clears the image of the loaded model, and saves it for restore. Every vision tool after this one uses the new image. To undo, run set_image again with the old file, or with file empty to clear it.",
+    "stack": "No model run.",
+    "example": {
+      "file": "street.jpg",
+      "max_side": 1024
+    },
+    "needs": "A loaded vision-language model, for example LLaVA."
+  },
+  "model_folder": {
+    "does": "With a path, adds that folder to the saved list, or with remove on takes it off. Folders from the WB_MODEL_DIRS environment variable are always listed, and cannot be removed here. Then it lists every .safetensors and .gguf file under all folders, read from the file headers only. Nothing in the folders is written.",
+    "returns": {
+      "text": "An added or removed line (if a path was given), and a count of the files and folders.",
+      "table": "One row per file: file, kind, GB, formats, arch, problem, path.",
+      "data": "The folders (path and source env or user) and the file records."
+    },
+    "changes": "Adds or removes a folder in the saved folder list in the data folder. Nothing on disk in the folders is touched. To undo, run again with the same path and remove on.",
+    "stack": "No model run.",
+    "example": {}
+  },
+  "model_file_part": {
+    "does": "For an open model file, switches which list of repeated blocks is shown. The part must be one of the ids that model_info lists. The file's current part is changed and its activity is cleared.",
+    "returns": {
+      "text": "'Showing <part> (N blocks)'.",
+      "data": "The file info dict, with the new part."
+    },
+    "changes": "Changes the shown part of the open file. The 3D view and the names of the blocks then follow it. To undo, run again with the old part id.",
+    "stack": "No model run.",
+    "example": {
+      "part": "main"
+    },
+    "needs": "An open model file (load_model with a .safetensors or .gguf path). Use a part id that model_info lists for that file; main is only a placeholder."
+  },
+  "file_report": {
+    "does": "For an open model file, counts the blocks, tensors, parameters, size and storage formats for each part and role, and adds a row for tensors outside the parts. With a part set (or the one shown), it reads every tensor of that part, block by block, and computes the RMS of the weights per block and role. Tensors in a format that cannot be read are skipped and counted. The RMS values form a heatmap.",
+    "returns": {
+      "text": "File name, kind, architecture, size, tensor and parameter counts, and the number of parts. A note on skipped tensors if any.",
+      "table": "Columns part, role, blocks, tensors, params (M), size (MB), format. One row per part and role, and one row for tensors outside the parts.",
+      "plots": "The heatmap of weight RMS per block and role, only when a part is chosen.",
+      "data": "part (the one used), parts, and skipped (up to 50 tensor names)."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "No model run.",
+    "example": {},
+    "needs": "An open model file (load_model with a .safetensors or .gguf path). Leave part empty to use the part shown."
+  },
+  "dataset_builtin": {
+    "does": "Adds one of the built-in datasets to the dataset list, by its key (corpus_mix, probe_words, contrast_sentiment and others). corpus_mix builds a mixed corpus with samples_per_source rows from each source. Progress is shown in the jobs panel and can be cancelled. The dataset is saved under the name (or the key when the name is blank).",
+    "returns": {
+      "text": "'dataset <name> (<kind>, <rows> rows) saved'.",
+      "data": "name, kind, source and n_rows."
+    },
+    "changes": "Adds a dataset to the list. To undo, run dataset_delete with the name.",
+    "stack": "No model run.",
+    "example": {
+      "key": "probe_words",
+      "samples_per_source": 300
+    }
+  },
+  "dataset_hf": {
+    "does": "Streams the first max_rows rows of a Hugging Face dataset (from a repo id or a huggingface.co link), and saves them as a dataset. The columns map (JSON) sets which columns hold the fields of the kind; blank means the tool guesses. The download can be cancelled from the jobs panel.",
+    "returns": {
+      "text": "'dataset <name> (<kind>, <rows> rows) saved'.",
+      "data": "name, kind, source and n_rows."
+    },
+    "changes": "Adds a dataset to the list, after a download. To undo, run dataset_delete with the name.",
+    "stack": "No model run.",
+    "example": {
+      "link": "Salesforce/wikitext",
+      "name": "wikitext_sample",
+      "kind": "corpus",
+      "config": "wikitext-103-raw-v1",
+      "split": "train",
+      "max_rows": 200
+    }
+  },
+  "dataset_upload": {
+    "does": "Reads an uploaded file (txt, csv, jsonl, json or parquet) and saves it as a dataset. A txt file gives one row per line. max_rows keeps only the first rows (0 keeps all). The columns map (JSON) picks the columns; blank means the tool guesses.",
+    "returns": {
+      "text": "'dataset <name> (<kind>, <rows> rows) saved'.",
+      "data": "name, kind, source and n_rows."
+    },
+    "changes": "Adds a dataset to the list. To undo, run dataset_delete with the name.",
+    "stack": "No model run.",
+    "example": {
+      "file": "my_texts.txt",
+      "name": "my_texts",
+      "kind": "corpus"
+    },
+    "needs": "A file uploaded with the Upload button first."
+  },
+  "dataset_images": {
+    "does": "Makes an image dataset from uploaded pictures, or from .zip files of pictures, or from .parquet files of a Hugging Face image dataset. Names are comma-separated. A local path also works. Zip files are unpacked, and every picture inside counts at any folder depth. Unreadable files are skipped and counted. The pictures are copied under the data folder, and the dataset is listed with the others as kind images. Up to max_images are kept (0 keeps all).",
+    "returns": {
+      "text": "'dataset <name> (images, <rows> rows) saved', plus the count of skipped files if any.",
+      "data": "name, kind, source and n_rows."
+    },
+    "changes": "Adds an image dataset and copies its pictures. To undo, run dataset_delete with the name, which also removes the copies.",
+    "stack": "No model run.",
+    "example": {
+      "files": "photo1.jpg,photo2.jpg",
+      "name": "my_images"
+    },
+    "needs": "The pictures uploaded first (Upload files), or a zip of them."
+  },
+  "dataset_paste": {
+    "does": "Makes a dataset from text typed or pasted into the form. For corpus each line is one text. For probe each line is input || target || category. For contrast each line is a || b. The kind decides the line format.",
+    "returns": {
+      "text": "'dataset <name> (<kind>, <rows> rows) saved'.",
+      "data": "name, kind, source and n_rows."
+    },
+    "changes": "Adds a dataset to the list. To undo, run dataset_delete with the name.",
+    "stack": "No model run.",
+    "example": {
+      "name": "my_lines",
+      "kind": "corpus",
+      "text": "The sky is blue.\nGrass is green."
+    }
+  },
+  "dataset_preview": {
+    "does": "Reads the first n rows of a dataset and shows them with the dataset's kind, source and row count.",
+    "returns": {
+      "text": "'<name>: <kind> from <source>, <rows> rows'.",
+      "table": "The rows. Columns are the keys of the first row."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "No model run.",
+    "example": {
+      "name": "probe_words",
+      "n": 5
+    },
+    "needs": "A dataset with this name. Add probe_words first with dataset_builtin."
+  },
+  "dataset_delete": {
+    "does": "Deletes a dataset: its file, its row in the dataset list, and for an image dataset its copied pictures. Artifacts made from it (vectors, SAEs, snapshots) are not deleted.",
+    "returns": {
+      "text": "'deleted <name>'."
+    },
+    "changes": "Removes the dataset for good. There is no undo: add the dataset again to get it back.",
+    "stack": "No model run.",
+    "example": {
+      "name": "my_lines"
+    },
+    "needs": "A dataset with this name, for example one made by dataset_paste."
+  },
+  "judge_demo_data": {
+    "does": "Writes made-up arithmetic replies for trying judge calibration. For each side a and b it saves two corpus datasets: judge_plain_<side> (64 obvious examples) and judge_mixed_<side> (48 plain plus 16 trick examples). It also writes two labelled CSV files, judge_demo_val.csv and judge_demo_test.csv, into the uploads folder. Each file has n plain and n divided by 3 trick examples per label (structured and unstructured), with a case column. The rows are shuffled.",
+    "returns": {
+      "text": "'added <names>', then a note on how the training sets differ and which file to choose on.",
+      "data": "made: the list of the dataset names and file names written."
+    },
+    "changes": "Adds four datasets (judge_plain_a, judge_mixed_a, judge_plain_b, judge_mixed_b) and writes two CSV files into the uploads folder. To undo, run dataset_delete on the four names. No tool removes the CSV files; delete them from the uploads folder by hand.",
+    "stack": "No model run.",
+    "example": {
+      "n": 60
+    }
+  },
+  "image_lens": {
+    "does": "Reads each image patch at the image tokens with the logit lens. At site proj_out it uses the projector output, and at resid_post it uses the residual after decoder layer layer (-1 is the last). Each vector goes through the final norm and the output layer in float32 to give the log-probabilities. With target, the colour is P(first token of target) per patch. Without it, the colour is the probability of each patch's top word. The three most likely words of each patch go in the hover, and the table counts the top words.",
+    "returns": {
+      "text": "The number of image tokens and the grid, where they were read, and the most common top words.",
+      "table": "Columns top word, patches, share. One row per word, the 15 most common.",
+      "plots": "The picture with a heatmap of the patches, when the image tokens form one plain grid.",
+      "data": "grid, site, layer, target, and patch_grid (values per patch for the 3D view)."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Runs with the Stack.",
+    "example": {
+      "prompt": "<image>\nWhat is in this picture?",
+      "chat": true,
+      "site": "resid_post",
+      "layer": -1,
+      "use_stack": true
+    },
+    "needs": "A vision-language model (for example LLaVA) and an image set with set_image."
+  },
+  "vision_layers": {
+    "does": "Runs the picture through the vision encoder once and records the residual of the patches after the embeddings and after each block. For each state it gives the mean size of the residual, and the rewrite of that block, which is 1 minus the cosine to the previous state, averaged over patches. It marks the states the projector reads.",
+    "returns": {
+      "text": "The number of vision blocks, the states the projector reads, and which blocks run but are never used.",
+      "table": "Columns state, mean residual size, rewrite (1 minus cos), and a marker for the state the projector reads. One row per state.",
+      "plots": "A bar chart of residual size per state with the rewrite line, and the picture as the encoder sees it."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Runs with the Stack.",
+    "example": {
+      "prompt": "<image>\nWhat is in this picture?",
+      "chat": true
+    },
+    "needs": "A vision-language model and an image set with set_image."
+  },
+  "image_attention": {
+    "does": "Takes one text token (the query, by position or by text) and reads the attention weights of one decoder layer from it to each image patch. Heads are averaged (mean) or a chosen list is averaged. Each patch's value is the percentage of the query's whole attention that it gets. The colour is clipped at the 99th percentile, while the table and hover show the true values. The model runs with attention output turned on, so the eager attention implementation is needed.",
+    "returns": {
+      "text": "The query token, the layer and heads, the percentage that goes to the image in total, and the busiest patch.",
+      "table": "Columns patch (row, col) and % of attention. The 10 busiest patches.",
+      "plots": "The heatmap over the picture (when there is one plain grid), and a bar chart of the share on the image for each head.",
+      "data": "grid, layer, query, heads, mass_on_image (per head), attention (per patch), and patch_grid."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Runs with the Stack.",
+    "example": {
+      "prompt": "<image>\nWhat is in this picture?",
+      "chat": true,
+      "layer": -1,
+      "heads": "mean",
+      "query": -1,
+      "use_stack": true
+    },
+    "needs": "A vision-language model that returns attention weights (eager attention), and an image set with set_image."
+  },
+  "patch_activations": {
+    "does": "Reads one site for every image patch and gives one value per patch. Decoder sites are read at the image tokens. vis_* sites are read on the vision encoder's patches, where a CLS vector or padding is dropped when the grid needs it. proj_out is the projector output. The value is the norm of the whole vector, or one unit (coordinate) when unit is 0 or more. The norm is coloured on a scale clipped at the 99th percentile, and a unit is coloured with a signed scale.",
+    "returns": {
+      "text": "The site, the patch count, the mean, max and min of the values, and notes on any dropped vectors or clipping.",
+      "table": "Columns patch (row, col) and value. The 10 patches with the largest absolute value.",
+      "plots": "The heatmap over the picture, when the patches form one plain grid.",
+      "data": "grid, site, layer, unit, values (per patch), and patch_grid."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Runs with the Stack.",
+    "example": {
+      "prompt": "<image>\nWhat is in this picture?",
+      "chat": true,
+      "site": "vis_resid_post",
+      "layer": -1,
+      "unit": -1,
+      "use_stack": true
+    },
+    "needs": "A vision-language model and an image set with set_image."
+  },
+  "occlusion_scan": {
+    "does": "Ablates the image patches block by block at the projector output, and measures how much the target's score drops. The grid is cut into square blocks of side block (stride equal to block). Each block is ablated alone, either by setting its image-token vectors to 0 (zero) or to the mean of all image-token vectors (mean). The score is log-probability or the raw logit of the target at the last position. Without a target, the clean run's top-1 token is used. The drop is clean minus ablated, so a positive value means the block mattered. The final norm and output layer run in float32.",
+    "returns": {
+      "text": "The target, its clean score, the block size and mode, the biggest block, the clean top-5 next tokens, and a warning if the target has very low probability.",
+      "table": "The 10 blocks with the largest drop: block row, block col, patches covered, and the drop.",
+      "plots": "The heatmap over the picture, red where the block mattered.",
+      "data": "grid, block, mode, metric, target, clean_logprob, delta (per patch), blocks (row, col, delta), and patch_grid."
+    },
+    "changes": "Nothing: it only reads. The ablations are temporary and removed after each run.",
+    "stack": "Runs with the Stack.",
+    "example": {
+      "prompt": "<image>\nWhat is in this picture?",
+      "chat": true,
+      "block": 3,
+      "mode": "zero",
+      "metric": "logprob",
+      "use_stack": true
+    },
+    "needs": "A vision-language model and an image set with set_image. The image tokens must form one plain patch grid."
+  },
+  "patch_trajectory": {
+    "does": "Follows up to 6 patches (or boxes, whose patches are averaged) through the vision encoder's states. If into_lm is on, it also follows each patch's image token through every language-model layer, in one extra forward pass. Each level has the mean of all patches removed and is divided by their RMS spread. Outlier patches (norm over 4 times the median in the last vision block) are left out of that mean and spread. PCA is fitted per half on the points of the drawn paths, and the paths are drawn in 3D. With compare_stack, each path is drawn with the Stack off and on. Without patches, four patches far apart in the last vision block are chosen.",
+    "returns": {
+      "text": "The number of paths and conditions, the variance explained by the first three components of each half, the outliers, and a note if compare_stack has nothing to compare.",
+      "table": "One row per path (and per condition). Columns: patch (row, col), stack (when comparing), path length (vision), turns most at, and when into_lm, path length (LM), turns most at (LM) and the top words of the last layers.",
+      "plots": "A 3D plot of the vision paths, and a 3D plot of the language-model paths when into_lm is on.",
+      "data": "kind, grid, colours, paths (with vis and lm coordinates and the logit-lens words), vis_levels, lm_layers, ev_vis, ev_lm, image and image_version."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Runs with the Stack.",
+    "example": {
+      "prompt": "<image>\nWhat is in this picture?",
+      "chat": true,
+      "into_lm": true,
+      "use_stack": true
+    },
+    "needs": "A vision-language model and an image set with set_image. The picture must not be cut into several tiles."
+  },
+  "denoise": {
+    "does": "Makes n_images pictures from seeded noise in one batch, with the UNet and the chosen scheduler (ddim or ddpm) over steps steps. The same seed gives the same picture. The run is kept as the current run, so the model view and feature_maps use it. With an active Stack and compare_stack on, it also makes plain pictures from the same noise, and shows the pixel difference. Out-of-memory errors are reported with a hint to lower n_images.",
+    "returns": {
+      "text": "Picture count, seed, steps, scheduler and time. With a Stack it gives the RMS difference from the plain pictures, or says that compare_stack is off.",
+      "table": "Columns image and rms difference, one row per picture, only when a plain run was made.",
+      "plots": "The pictures of the run with the Stack (a strip), then, when compared, the plain pictures and the |difference| strip.",
+      "data": "seed, steps, scheduler, n_images, stack_edits, timesteps, and rms_difference and rms_per_image when compared."
+    },
+    "changes": "Sets the kept run to this run (it replaces the earlier kept run). The model view and feature_maps then use it. To undo, run denoise again with the old settings.",
+    "stack": "Runs both with and without.",
+    "example": {
+      "steps": 20,
+      "scheduler": "ddim",
+      "n_images": 1,
+      "compare_stack": true
+    },
+    "needs": "A diffusion UNet loaded with load_model."
+  },
+  "step_lens": {
+    "does": "Runs one picture from seeded noise and, at evenly spaced steps (always the first and the last), shows the noisy picture going into each step (x) and the clean picture the model predicts from it (x0). With an active Stack it runs the Stack and the plain model, and shows both. The curve is the RMS distance of each step's prediction from the final picture. This run is not kept.",
+    "returns": {
+      "text": "The steps shown, out of the total, the seed and the scheduler. Step 0 is the noisiest.",
+      "table": "Columns step, t, and one RMS column per run, one row per step shown.",
+      "plots": "For each run, a strip of x and a strip of x0, then the RMS curve over all steps.",
+      "data": "steps_shown, timesteps, and rms_to_final per run."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Runs both with and without.",
+    "example": {
+      "steps": 20,
+      "scheduler": "ddim",
+      "show": 8
+    },
+    "needs": "A diffusion UNet loaded with load_model."
+  },
+  "feature_maps": {
+    "does": "Reads one site of one unit at one step of the kept run, with the Stack applied when use_stack is on. It picks the k channels with the largest RMS and draws each one as a heatmap on one colour scale centred on 0. If there is no kept run yet, it first makes one with default settings (seed 0, 20 ddim steps, one picture), and keeps it. Step 0 is the noisiest, and -1 is the last step.",
+    "returns": {
+      "text": "The unit, its label, the site, the step and the number of channels, and that the strongest are shown.",
+      "table": "Columns channel, rms, mean, min, max. One row per channel shown.",
+      "plots": "A grid of heatmaps, one per channel.",
+      "data": "layer, label, site, step, t, channels (shown, strongest first), and rms (per channel)."
+    },
+    "changes": "Nothing, except that it keeps a run with default settings when there was no kept run yet.",
+    "stack": "Runs with the Stack.",
+    "example": {
+      "site": "block_out",
+      "step": -1,
+      "k": 12,
+      "use_stack": true
+    },
+    "needs": "A diffusion UNet loaded with load_model. A denoise run is not needed: one is made if missing."
+  },
+  "block_scan": {
+    "does": "Makes a base picture from the seed. Then, for each unit that has the chosen part and each group of steps, it switches that part off for those steps only and makes the picture again from the same noise. The change is the RMS of the pixel difference from the base. part block bypasses the resnet and attention of the unit (the shortcut still runs), attn bypasses attention only, and skip zeroes the skip connection into an up unit. The runs sit on top of the Stack. The steps are split into step_groups groups. Units without the part are skipped.",
+    "returns": {
+      "text": "The number of units and groups, the seed, the steps, the largest change, the units skipped, and whether the Stack was active.",
+      "table": "The 20 strongest cells. Columns layer, unit, type, steps (the group), and rms difference.",
+      "plots": "A heatmap of units (down) against step groups (across).",
+      "data": "scan (units, groups, values), part, labels and skipped."
+    },
+    "changes": "Nothing: it only reads. The runs are not kept.",
+    "stack": "Runs with the Stack.",
+    "example": {
+      "steps": 20,
+      "scheduler": "ddim",
+      "part": "block",
+      "step_groups": 4
+    },
+    "needs": "A diffusion UNet loaded with load_model. Each cell is one full run, so this takes a long time."
+  },
+  "encode_picture": {
+    "does": "Loads the picture as the centre square, resized to size pixels (the size is rounded down to whole latent cells). It encodes the picture with the image VAE into a latent, then decodes it again. With sample off the latent is the mean. With sample on it is the mean plus std times seeded noise. The reconstruction is made under the Stack, and a plain one without it. The result becomes the current picture, which the other image VAE tools use. PSNR is reported for both.",
+    "returns": {
+      "text": "The picture name and size, the latent's channels and shape, the time, the PSNR (with and without the Stack), and the latent's mean and std.",
+      "table": "One row per latent channel. Columns channel, mean, std, min, max, posterior std.",
+      "plots": "The input, the reconstruction (with the Stack if it is on), the |reconstruction - input| error, the reconstruction without the Stack when the Stack is on, and the first three principal components of the latent as colours.",
+      "data": "psnr, psnr_plain, size, latent (c, h, w), picture, sampled, stack_edits and latent_rms (per channel)."
+    },
+    "changes": "Sets the current picture to this one and clears its latent edits. Later tools (latent_edit, latent_channels, image_vae_scan) work on it. To undo, encode the earlier picture again.",
+    "stack": "Runs both with and without.",
+    "example": {
+      "picture": "photo.png",
+      "size": 256
+    },
+    "needs": "An image VAE loaded with load_model (with run on for a .safetensors file). The picture uploaded first, or a local path."
+  },
+  "latent_edit": {
+    "does": "Changes the latent of the current picture and decodes it again. The modes are: scale (multiply channels by factor), set (set channels to value), blank (set a rectangle of latent cells to 0, given by rows and cols) noise (add seeded noise of strength standard deviations), clear (remove all latent edits) and again (decode again with the same edits, for example after the Stack changed). Channels are given as numbers or ranges such as 3,7-9, and blank means all. With add_to_last the earlier edits are kept. The picture is decoded before the edits (plain, without the Stack) and after them (with the Stack).",
+    "returns": {
+      "text": "The edits applied, the RMS change of the picture, and the PSNR to the input before and after. A note if the Stack is on.",
+      "plots": "Three pictures: before (plain), after, and |after - before|.",
+      "data": "edits (text of each), rms_difference, psnr, psnr_plain and stack_edits."
+    },
+    "changes": "Replaces the current picture record with the edited one, and keeps its list of latent edits. Later latent_channels and image_vae_scan still read the latent without these edits. To undo, run it with mode clear.",
+    "stack": "Runs both with and without.",
+    "example": {
+      "mode": "scale",
+      "channels": "3",
+      "factor": 0.0
+    },
+    "needs": "A current picture from encode_picture."
+  },
+  "latent_blend": {
+    "does": "Encodes picture_a and picture_b to their latent means. It makes steps latents along the straight line between them, decodes each one (under the Stack), and also blends the two pixel pictures with the same weights. It does not change the current picture.",
+    "returns": {
+      "text": "The two names, the steps, the size, and how the two rows were made. A note if the Stack has edits.",
+      "plots": "Two strips: the blend of the latents, decoded (top), and the blend of the pixels (bottom).",
+      "data": "t (the weights) and pictures (the two names)."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Runs with the Stack.",
+    "example": {
+      "picture_a": "first.png",
+      "picture_b": "second.png",
+      "steps": 5,
+      "size": 256
+    },
+    "needs": "An image VAE loaded with load_model, and the two pictures uploaded or given as paths."
+  },
+  "latent_channels": {
+    "does": "Takes the latent of the current picture (no latent edits, under the Stack). For each channel in turn it replaces that channel by its mean over the whole latent, decodes, and measures the RMS change from the reconstruction. Channels are ranked by that change. The picture is decoded under the Stack.",
+    "returns": {
+      "text": "The number of channels, the most needed channels, and the largest and smallest change.",
+      "table": "One row per channel, ranked. Columns channel and rms difference.",
+      "plots": "A bar chart of the change per channel, and a strip: the reconstruction, then one picture for each of the top channels, where only that channel is replaced.",
+      "data": "change (per channel) and ranked (channel numbers, most needed first)."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Runs with the Stack.",
+    "example": {
+      "show": 4
+    },
+    "needs": "A current picture from encode_picture."
+  },
+  "image_vae_scan": {
+    "does": "For each block that has a resnet (units with a res_out site), it bypasses that block in the decoder, and in the encoder too when the block is before the latent. It decodes the latent of the current picture with that block off and measures the RMS change from the full reconstruction, and the PSNR to the input. Units without a resnet block are skipped. It runs on top of the Stack.",
+    "returns": {
+      "text": "The number of blocks, the largest change, the units skipped, and whether Stack edits were active.",
+      "table": "One row per block, ranked. Columns layer, unit, rms difference, PSNR (dB).",
+      "plots": "A bar chart of the change per block.",
+      "data": "units, labels, values (rms per block) and psnr (per block)."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Runs with the Stack.",
+    "example": {},
+    "needs": "A current picture from encode_picture."
+  }
+}

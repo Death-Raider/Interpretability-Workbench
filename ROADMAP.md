@@ -7,11 +7,12 @@ Version 1.0.0 (PyPI) released text causal language models (decoder-only, Hugging
 | 1.0, 1.1 | Text and vision-language models (LLaVA, InternVL, Qwen-VL, Gemma 4) | **released; gaps below** |
 | 1.1.1 | README and roadmap | released |
 | 1.2.0 | UNet image diffusion and denoising steps ([docs/DIFFUSION.md](docs/DIFFUSION.md)) | released |
-| 1.2.1 | Open any model file (GGUF, safetensors, ComfyUI-style checkpoints) and view it without running it ([docs/MODEL_FILES.md](docs/MODEL_FILES.md)) | done |
-| 1.3.0 | A VAE trained on any layer, next to SAEs and transcoders, always compared with PCA ([docs/VAE.md](docs/VAE.md)) | this release |
-| 1.3.x | Image VAEs: encode, view and edit the latent, decode | planned |
+| 1.2.1 | Open any model file (GGUF, safetensors, ComfyUI-style checkpoints) and view it without running it ([docs/MODEL_FILES.md](docs/MODEL_FILES.md)) | released |
+| 1.3.0 | A VAE trained on any layer, next to SAEs and transcoders, always compared with PCA ([docs/VAE.md](docs/VAE.md)) | released |
+| 1.3.1 | Image VAEs: encode, view and edit the latent, decode ([docs/IMAGE_VAE.md](docs/IMAGE_VAE.md)) | done |
+| 1.3.2 | Steering through the latent of a trained VAE; VAE, PCA, SAE and transcoder compared at one point ([docs/VAE.md](docs/VAE.md)) | this release |
 | 1.4.x | DiT blocks and a text encoder: Qwen-Image 2.1 first, then MOSS-Image, then text-guided UNets | planned |
-| 1.5.x | Video models: LTX 2.5, and MiniMax H3 if it fits | planned |
+| 1.5.x | Video models and their VAEs: LTX 2.5, and MiniMax H3 if it fits | planned |
 | 2.0.0 | Full text-to-image in one scene: prompt, text encoder, DiT or UNet over steps, VAE, picture | planned |
 | 2.1 | Text diffusion ([docs/DIFFUSION_PLAN.md](docs/DIFFUSION_PLAN.md)) | planned |
 
@@ -22,8 +23,8 @@ A family is done only when each check has passed. "Opens" and "looks clean" are 
 | Model family | Planned | Opens | Looks clean | Matches a reference | Runs at size | Time and memory |
 |--------------|---------|-------|-------------|---------------------|--------------|-----------------|
 | Small DDPM UNet (`google/ddpm-cifar10-32`) | 1.2.0 | yes | yes | yes, equal to the `diffusers` DDIM and DDPM pipelines | 32×32 | 20 steps in about 1 s on a laptop RTX 2050 |
-| Flux2 VAE | 1.3.x | yes | yes | plain weights | not yet | not yet |
-| Qwen-Image VAE | 1.3.x | yes | yes | plain weights | not yet | not yet |
+| Flux2 VAE | 1.3.1 | yes | yes | yes, equal to `diffusers` with the same weights | 256 and 512 px | 0.6 / 1.4 GB of GPU memory |
+| Qwen-Image 2.1 VAE | 1.3.1 | yes | yes | yes, equal to `diffusers` with the same weights | 256 and 512 px | 1.1 / 2.5 GB of GPU memory |
 | Text encoders (Qwen3-VL, Qwen3.5, Gemma 4) | 1.4.x | yes | yes | nvfp4 weights equal a reference decoder | not yet | not yet |
 | Qwen-Image 2.1 | 1.4.x | yes | yes | GGUF weights equal the `gguf` package | not yet | not yet |
 | MOSS-Image | 1.4.x | yes | yes | int8 weights within 1% of the bf16 file | not yet | not yet |

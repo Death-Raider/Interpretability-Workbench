@@ -25,7 +25,7 @@ The encoder and the decoder run under the Stack. The latent shown is raw (not no
 
 ## HTTP
 
-- `GET /api/imgvae/state` -> `{has_run, picture, size:[H,W], latent:{c,h,w}, sampled, edits:[{text}], stale, version, psnr, psnr_edited}`
+- `GET /api/imgvae/state` -> `{has_run, picture, size:[H,W], latent:{c,h,w}, sampled, edits:[{text, mode, channels, rows?, cols?}], stale, version, psnr, psnr_edited}`
 - `GET /api/imgvae/picture?which=input|plain|edited|diff` -> PNG (`diff` = |edited - plain|, brightest = largest)
 - `GET /api/imgvae/latent?which=mean|std|edited` -> `{c,h,w,dtype:"f32",data:<base64>,rms:[c],lo,hi}`
 - `GET /api/imgvae/maps` -> `{units:[{h,w,lo,hi,data:<base64 u8>}]}`, the same shape as `/api/diffusion/maps`

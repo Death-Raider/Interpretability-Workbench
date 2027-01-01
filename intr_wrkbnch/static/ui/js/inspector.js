@@ -1,13 +1,14 @@
 // Floating inspectors: one window per selected object (UI_SPEC "Inspector"). Talks to the rest of the UI only via store.js.
 import {addToQueue} from './queue.js';
 import {api, post, del, runTool, toggleEdit, removeEdit} from './api.js';
-import {store, parseId, editClass, stackWhere, stackSite, loadArtifacts, poll, PLE, layerItems, kindOk, stepsText} from './store.js';
+import {store, parseId, editClass, stackWhere, stackSite, loadArtifacts, poll, PLE, layerItems, kindOk, stepsText, hasUnits} from './store.js';
 import {esc, toast, confirmDialog} from './ui.js';
 import {md, renderResult, toolForm, collectForm, darkLayout} from './render.js';
 import {mountMatrix, mountSphere} from './rotview.js';
 import {weightView} from './wview.js';
 import {outputView} from './outview.js';
 import {buildUnit} from './unet.js';
+import {buildImgUnit, buildLatent} from './imgvae.js';
 import {buildFileBlock, buildFileInfo} from './modelfile.js';
 import {buildTutorialPanel, buildLearnPanel, lessonButtons} from './tutorial.js';
 import {openVae} from './vae.js';
@@ -166,6 +167,8 @@ async function build(w) {
   const live = () => w.token === t;
   try {
     if (p.kind === 'mod' && st().structure?.kind === 'unet') buildUnit(w, p, {section, setTitle, kv, actions, openAction, weightView});
+    else if (p.kind === 'mod' && st().structure?.kind === 'image_vae') buildImgUnit(w, p, {section, setTitle, kv, actions, openAction, weightView});
+    else if (p.kind === 'latent' && st().structure?.kind === 'image_vae') buildLatent(w, +key.split(':')[1], {section, setTitle, kv, actions});
     else if (['mod', 'resid'].includes(p.kind) && st().structure?.kind === 'file') buildFileBlock(w, p, {section, setTitle, kv, weightView});
     else if (['mod', 'resid', 'embed', 'unembed', 'final_norm'].includes(p.kind)) buildModel(w, p);
     else if (p.kind === 'model' && st().model?.kind === 'file' && st().structure?.kind === 'file') buildFileInfo(w, {section, setTitle, kv, actions, weightView});
@@ -520,7 +523,7 @@ function buildModelInfo(w) {
   const f = section(w, 'Facts');
   f.insertAdjacentHTML('beforeend', m?.loaded
     ? kv([['source', esc(m.source)], ['class', esc(m.class)], ['device', esc(m.device)], ['dtype', esc(m.dtype)], ['layers', m.n_layers], ['d_model', m.d_model],
-          ['heads', m.kind === 'unet' ? null : `${m.n_heads} (${m.n_kv_heads} KV)`], ['vocab', m.vocab], ['parameters', `${m.params_M} M`]])
+          ['heads', ['unet', 'image_vae'].includes(m.kind) ? null : `${m.n_heads} (${m.n_kv_heads} KV)`], ['vocab', m.vocab], ['parameters', `${m.params_M} M`]])
     : '<p class="muted">No model loaded. Use load_model below.</p>');
   actions(w, [{tool: 'model_info'}, {tool: 'load_model'}, {tool: 'generate'}, {tool: 'safety_eval'}]);
 }
@@ -886,7 +889,7 @@ export function initInspector(container) {
   root = container;
   store.on('selection', id => { if (id) open(id); });
   store.on('openTool', ({name, inputs, note}) => open(`tool:${name}`, {inputs, note}));
-  let wasUnet = false;
+  let wasUnits = false;
   let wasFile = '';                                                          // 'source|part' of the view-only file shown last
   store.on('structure', st => {
     const isFile = st?.kind === 'file' ? `${st.model?.source}|${st.part}` : '';
@@ -895,8 +898,9 @@ export function initInspector(container) {
       wasFile = isFile;
       wins.filter(w => w.key === 'model').forEach(build);
     }
-    if (wasUnet !== (st?.kind === 'unet')) for (const w of wins.filter(w => /^(mod|resid):\d+/.test(w.key))) closeWin(w);      // text layers and UNet units share ids
-    wasUnet = st?.kind === 'unet';
+    if (wasUnits !== (hasUnits(st) && st.kind)) for (const w of wins.filter(w => /^(mod|resid):\d+/.test(w.key))) closeWin(w);      // text layers, UNet units and image VAE blocks share ids
+    wasUnits = hasUnits(st) && st.kind;
+    if (st?.kind !== 'image_vae') wins.filter(w => w.key?.startsWith('latent:')).forEach(closeWin);
     const nVis = st?.vision?.n_layers | 0, nL = st?.layers?.length | 0;
     for (const w of wins.filter(w => /^(vis|vproj)/.test(w.key) && !nVis)) closeWin(w);                      // the new model has no vision encoder: its vision windows have nothing to show
     for (const w of wins.filter(w => /^(mod|resid):\d+/.test(w.key) && +w.key.split(':')[1] >= nL)) closeWin(w);     // a layer the new model does not have
