@@ -4244,7 +4244,7 @@ r = iwb.run("compare_coders", vae=1, sae=2, dataset="corpus_mix", n_texts=300)
 
 **In the app:** VAE > Latent pad · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Draws a square map of one prompt's next word while the latent is moved. x goes from text set B to text set A. y is a second direction at right angles: another contrast, or the strongest variation of the latents. The centre is no change. Each cell is one run of the model with that edit, and a second map shows a plain steering vector that changes the activation by the same mean amount. In the app the result opens as the Latent pad: hover to read a cell, click or drag to pin a spot and write from it.
+**What it does.** Draws a square map of one prompt's next word while the latent is moved. x goes from text set B to text set A. y is a second direction at right angles: another contrast, or the strongest variation of the latents. The centre is no change. Each cell is one run of the model with that edit, and a second map shows a plain steering vector that changes the activation by the same mean amount. In the app the result opens as the Latent pad: hover to read a cell, click or drag to pin a spot and write from it. With a picture in the prompt, positions = text moves only the words; the picture is then read once, which is several times faster than positions = all.
 
 **When to use it**
 
@@ -4272,7 +4272,7 @@ r = iwb.run("compare_coders", vae=1, sae=2, dataset="corpus_mix", n_texts=300)
 | `y_contrast` | text | blank | y axis: a second contrast dataset (blank = the strongest variation of the latents at right angles to x) Dropdown, filled from datasets of kind contrast (Data tab); the app fills the first one in when the field is empty. Can be left blank. |
 | `target` | text | blank | a word: every cell also gets its next-word log-probability (blank = none) |
 | `foil` | text | blank | a word to compare the target against (with a target) |
-| `positions` | text | `all` | all \| last \| prompt \| gen \| 3,4,-1 |
+| `positions` | text | `all` | all \| last \| prompt \| gen \| 3,4,-1; with a picture also image \| text (text = only the words) |
 | `grid` | whole number, at least 5, at most 21 | `11` | cells along each side (odd, so that the centre is a cell) |
 | `range` | number, more than 0, at most 20 | `4.0` | x goes this many A - B differences to each side, y this many standard deviations |
 

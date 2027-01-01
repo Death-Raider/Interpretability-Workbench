@@ -10,7 +10,7 @@ Steering through the latent of a VAE, always next to a plain steering vector, an
 
 ### Added
 
-- **Latent pad** (`latent_map`, `latent_pick`): a map to steer through a VAE latent, with the next word at every spot, next to plain steering of the same size of change.
+- **Latent pad** (`latent_map`, `latent_pick`): a map to steer through a VAE latent, with the next word at every spot, next to plain steering of the same size of change. On vision-language models the picture can be part of the prompt.
 - `vae_steer`: steer along a contrast inside the latent, next to a plain steering vector of the same size of change. Stack edit `vae_steer`.
 - `compare_coders`: put a VAE, PCA, an SAE and a transcoder at the same point and compare what the model loses.
 

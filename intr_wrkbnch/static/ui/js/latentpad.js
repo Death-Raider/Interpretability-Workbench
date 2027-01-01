@@ -280,7 +280,7 @@ export function mountPanel(host, {aid, result, onMove, onBack}) {
   const d = result?.data;
   host.innerHTML = `<form class="lp-form" autocomplete="off">
       <div class="lp-row"><button type="button" class="lp-back" title="Back to the VAE's facts">‹ Facts</button>
-        <label class="lp-prompt"><span class="sr-only">Prompt</span><input name="prompt" value="${esc(d?.prompt ?? 'I think the weather today is')}" placeholder="prompt"></label>
+        <label class="lp-prompt"><span class="sr-only">Prompt</span><input name="prompt" value="${esc(d?.prompt ?? (store.state.model?.image ? '<image> This picture shows' : 'I think the weather today is'))}" placeholder="prompt"></label>
         <button type="submit" class="primary">Map</button></div>
       <div class="lp-row">
         <label title="left = side b, right = side a"><span>x axis</span><select name="contrast"></select></label>
@@ -288,7 +288,7 @@ export function mountPanel(host, {aid, result, onMove, onBack}) {
         <label class="short"><span>target</span><input name="target" value="${esc(d?.target ?? '')}" placeholder="word"></label>
         <label class="short"><span>foil</span><input name="foil" value="${esc(d?.foil ?? '')}" placeholder="word"></label></div>
       <details><summary>more</summary><div class="lp-row">
-        <label class="short"><span>positions</span><input name="positions" value="${esc(d?.positions ?? 'all')}"></label>
+        <label class="short"><span>positions</span><input name="positions" value="${esc(d?.positions ?? (store.state.structure?.vision ? 'text' : 'all'))}" title="all | last | 3,4,-1; with a picture also text (only the words) or image"></label>
         <label class="short"><span>grid</span><input name="grid" type="number" min="5" max="21" step="2" value="${d?.grid ?? 11}"></label>
         <label class="short"><span>range</span><input name="range" type="number" min="0.5" max="20" step="0.5" value="${d?.range ?? 4}"></label></div></details>
     </form><div class="lp-out"></div>`;
