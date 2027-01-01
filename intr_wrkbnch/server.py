@@ -1332,7 +1332,7 @@ def dit_words(step: int = 0, layers: str = ""):
     got = dit.attention(step, chosen)
     maps = []
     for t, a in enumerate(got["maps"]):
-        lo, hi = float(a.min()), float(a.max())
+        lo, hi = float(a.min()), float(a.flatten().quantile(.98))      # a single hot patch would hide the rest
         maps.append({"token": t, "lo": lo, "hi": hi, "data": _u8(a, lo, hi)})
     return {"tokens": got["tokens"], "h": got["h"], "w": got["w"], "maps": maps}
 

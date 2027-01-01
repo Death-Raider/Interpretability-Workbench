@@ -229,7 +229,7 @@ function field(name, p) {
   const a = `id="${esc(id)}" name="${n}"`;
   if (enumVals) input = `<select ${a}>${enumVals.filter(v => isVlm() || !visSite(v)).map(v => `<option value="${esc(v)}" ${v === def ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
   else if (p.multiline) input = `<textarea ${a}>${esc(def)}</textarea>`;
-  else if (p.type === 'integer' || p.type === 'number') input = `<input type="number" step="any" ${a} value="${esc(def)}">`;
+  else if (p.type === 'integer' || p.type === 'number') input = `<input type="number" step="${p.multipleOf || 'any'}" ${p.multipleOf ? `min="${p.minimum ?? 0}"` : ''} ${a} value="${esc(def)}">`;
   else input = `<input type="text" ${a} value="${esc(def)}">`;
   if (!enumVals && (p.choices || p.upload)) input = `<div class="inline">${input}` +
     (p.choices ? `<select class="pick" data-for="${n}" data-kind="${esc(p.choices)}" aria-label="choices for ${n}"></select>` : '') +

@@ -408,7 +408,7 @@ def test_routes(loaded):
     make(steps=2)
     state = web.get("/api/dit/state").json()
     assert set(state["run"]) == {"prompt", "negative", "size", "steps", "guidance", "seed", "grid", "tokens", "timesteps",
-                                 "edits", "seconds"} and state["run"]["grid"] == [16, 16] and "version" in state
+                                 "edits", "seconds", "step_seconds"} and state["run"]["grid"] == [16, 16] and "version" in state
     assert web.get("/api/dit/frame?step=-1&which=x").content[:4] == b"\x89PNG"
     assert web.get("/api/dit/frame?which=plain").status_code == 404
     maps = web.get("/api/dit/maps?step=1").json()

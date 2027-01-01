@@ -261,6 +261,7 @@ class Run:                      # tensors on the CPU
     neg: torch.Tensor | None    # the negative prompt's, when guidance > 1
     edits: list                 # the Stack items it was made with
     seconds: float = 0.0
+    step_seconds: float = 0.0   # per denoising step, without reading the text encoder
     plain: torch.Tensor | None = None       # the finished latent without the Stack, when asked for
 
 
@@ -348,9 +349,11 @@ def sample(prompt: str, negative: str = "", size: int = 256, steps: int | None =
         def todo(desc):
             return (lambda r: r) if progress is None else (lambda r: progress(r, total=len(r), desc=desc))
 
+        begin = time.time()
         xs, x0s, timesteps = _loop(noise, emb, neg, grid, steps, guidance, use_stack, extra, todo("denoising"))
         run = Run(prompt, negative, size, steps, float(guidance), int(seed), bool(use_stack), timesteps, xs, x0s, tokens,
                   grid, emb, neg, edits)
+        run.step_seconds = round((time.time() - begin) / steps, 2)
         if plain and edits:
             run.plain = _loop(noise, emb, neg, grid, steps, guidance, False, None, todo("without the Stack"))[0][-1]
         run.seconds = round(time.time() - start, 1)
@@ -485,5 +488,5 @@ def state() -> dict:
     r = LAST
     if r is None:
         return {"run": None, "version": VERSION}
-    keep = ("prompt", "negative", "size", "steps", "guidance", "seed", "tokens", "timesteps", "edits", "seconds")
+    keep = ("prompt", "negative", "size", "steps", "guidance", "seed", "tokens", "timesteps", "edits", "seconds", "step_seconds")
     return {"run": {**{k: getattr(r, k) for k in keep}, "grid": list(r.grid)}, "version": VERSION}
