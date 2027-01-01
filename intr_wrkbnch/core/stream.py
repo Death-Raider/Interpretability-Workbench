@@ -1,0 +1,178 @@
+"""Weights that stay compressed: the stored bytes sit in (pinned) RAM or on the GPU and are unpacked on the device for
+every call. See docs/PLAN_1.4.md."""
+from __future__ import annotations
+
+import math
+
+import torch
+import torch.nn.functional as F
+
+from .modelfile import HADAMARD4, ModelFile
+
+PLAIN = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32}
+BLOCKS = {"Q4_0": (32, 18), "Q4_1": (32, 20), "Q8_0": (32, 34), "Q6_K": (256, 210)}     # (values, stored bytes)
+CHUNK = 1 << 22                                 # values unpacked at a time: keeps the temporaries small
+
+
+def _f16(b: torch.Tensor) -> torch.Tensor:
+    return b.contiguous().view(torch.float16)
+
+
+def _blocks(b: torch.Tensor, fmt: str, work: torch.dtype) -> torch.Tensor:
+    """Quantized blocks (n, bytes) -> (n, values) in `work` precision, the layouts of ggml."""
+    n = b.shape[0]
+    if fmt == "Q8_0":
+        return b[:, 2:].contiguous().view(torch.int8).to(work).mul_(_f16(b[:, :2]))
+    low = b[:, :128].reshape(n, 2, 1, 64)                                   # Q6_K: 4 low bits, then 2 high bits per value
+    low = torch.cat([low & 15, low >> 4], 2).reshape(n, 256)
+    high = b[:, 128:192].reshape(n, 2, 1, 32)
+    high = torch.cat([(high >> s) & 3 for s in (0, 2, 4, 6)], 2).reshape(n, 256)
+    q = (low | (high << 4)).to(work).sub_(32)
+    scale = b[:, 192:208].contiguous().view(torch.int8).to(work) * _f16(b[:, 208:210])
+    return q.reshape(n, 16, 16).mul_(scale[:, :, None]).reshape(n, 256)
+
+
+_PAIRS: dict = {}
+
+
+def _pairs(fmt: str, device, dtype) -> torch.Tensor:
+    """(256, 2): the two 4-bit values of a byte, low first."""
+    key = fmt, device, dtype
+    if key not in _PAIRS:
+        b = torch.arange(256)
+        _PAIRS[key] = (torch.stack([b & 15, b >> 4], 1) - (8 if fmt == "Q4_0" else 0)).to(device, dtype)
+    return _PAIRS[key]
+
+
+def _q4(raw: torch.Tensor, fmt: str, dtype: torch.dtype) -> torch.Tensor:
+    """Q4 blocks -> (n, 32) with the values in the order of the bytes: 0, 16, 1, 17, ... One table look-up is several times
+    faster than splitting the nibbles, and StreamLinear reorders its input instead of the weight."""
+    head = 2 if fmt == "Q4_0" else 4
+    # Q4_1 adds an offset of about the size of the values: in bf16 that rounds twice too coarsely, so it sums in f16
+    work = torch.float16 if fmt == "Q4_1" and dtype != torch.float32 else dtype
+    b = raw.view(-1, 16 + head)
+    v = F.embedding(b[:, head:].int(), _pairs(fmt, raw.device, work)).view(len(b), 32)
+    v.mul_(_f16(b[:, :2]).to(work))
+    if fmt == "Q4_1":
+        v.add_(_f16(b[:, 2:4]).to(work))
+    return v.to(dtype)
+
+
+def interleave(x: torch.Tensor) -> torch.Tensor:
+    """Reorder the last axis, 32 at a time, from 0..31 to 0, 16, 1, 17, ... (the order _q4 leaves the columns in)."""
+    return x.unflatten(-1, (-1, 2, 16)).transpose(-1, -2).flatten(-3)
+
+
+def unpack(raw: torch.Tensor, fmt: str, shape: tuple, dtype: torch.dtype, interleaved: bool = False) -> torch.Tensor:
+    """Stored bytes (1-D uint8) -> the tensor, on the bytes' device. Always a new tensor.
+    interleaved: Q4 only, leave the columns in byte order (see interleave)."""
+    if fmt in ("Q4_0", "Q4_1"):
+        v = _q4(raw, fmt, dtype)
+        if not interleaved:
+            v = v.view(-1, 16, 2).transpose(1, 2)
+        return v.reshape(shape)
+    if fmt in PLAIN:
+        return raw.view(PLAIN[fmt]).reshape(shape).to(dtype, copy=True)
+    size, nbytes = BLOCKS[fmt]
+    blocks = raw.view(-1, nbytes)
+    out = torch.empty(len(blocks) * size, dtype=dtype, device=raw.device)
+    # the stored scales are half precision, so that is enough (and half the memory traffic) unless float32 is wanted
+    work = torch.float32 if dtype == torch.float32 else torch.float16
+    step = CHUNK // size
+    for a in range(0, len(blocks), step):
+        v = _blocks(blocks[a:a + step], fmt, work)
+        out[a * size:a * size + v.numel()] = v.reshape(-1)
+    return out.reshape(shape)
+
+
+def read_raw(mf: ModelFile, name: str, pin: bool = False) -> tuple[torch.Tensor, str]:
+    """(the stored bytes of one tensor, its format)."""
+    e = mf._all[name]
+    fmt = e["dtype"]
+    if fmt not in PLAIN and (fmt not in BLOCKS or not mf._is_gguf):
+        raise ValueError(f"{name}: the format '{mf.fmt(name)}' cannot run; supported: gguf Q4_0, Q4_1, Q8_0, Q6_K, BF16, F16, F32")
+    shape = mf.shape(name)
+    if fmt in BLOCKS and shape[-1] % BLOCKS[fmt][0]:
+        raise ValueError(f"{name}: a {fmt} tensor with rows of {shape[-1]} values cannot be unpacked")
+    raw = torch.empty(e["nbytes"], dtype=torch.uint8, pin_memory=pin)
+    with open(mf.path, "rb") as f:
+        f.seek(e["start"])
+        if f.readinto(memoryview(raw.numpy())) != raw.numel():
+            raise ValueError(f"the file is cut off inside {name}")
+    return raw, fmt
+
+
+class StreamLinear(torch.nn.Module):
+    """A Linear without bias whose weight stays as the file stores it."""
+    bias = None
+
+    def __init__(self, raw: torch.Tensor, fmt: str, shape: tuple, device, dtype: torch.dtype):
+        super().__init__()
+        self.out_features, self.in_features = shape
+        self.raw, self.fmt, self.device, self.dtype = raw, fmt, torch.device(device), dtype
+        self.gpu: torch.Tensor | None = None            # the bytes on the GPU, when place() keeps them there
+
+    def _bytes(self, device) -> torch.Tensor:
+        return self.gpu if self.gpu is not None else self.raw.to(device, non_blocking=True)
+
+    def _unpack(self, device, dtype) -> torch.Tensor:
+        return unpack(self._bytes(device), self.fmt, (self.out_features, self.in_features), dtype)
+
+    @property
+    def weight(self) -> torch.Tensor:
+        """The unpacked matrix (a copy: writing into it changes nothing)."""
+        return self._unpack(self.device, self.dtype)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.fmt in ("Q4_0", "Q4_1"):
+            w = unpack(self._bytes(x.device), self.fmt, (self.out_features, self.in_features), x.dtype, interleaved=True)
+            return F.linear(interleave(x), w)
+        return F.linear(x, self._unpack(x.device, x.dtype))
+
+    def extra_repr(self):
+        return f"in_features={self.in_features}, out_features={self.out_features}, {self.fmt}"
+
+
+def linears(module: torch.nn.Module) -> list[StreamLinear]:
+    return [m for m in module.modules() if isinstance(m, StreamLinear)]
+
+
+def numel(module: torch.nn.Module) -> int:
+    """Parameters of a module, the compressed weights counted as weights."""
+    return sum(p.numel() for p in module.parameters()) + sum(m.in_features * m.out_features for m in linears(module))
+
+
+def place(modules, budget_bytes: float) -> int:
+    """Keep the first modules (blocks) that fit into the budget on the GPU, still compressed; the rest stays in RAM.
+    Returns how many are on the GPU. A budget of 0 takes everything off."""
+    n, used, fits = 0, 0, True
+    for block in modules:
+        parts = linears(block)
+        used += sum(m.raw.numel() for m in parts)
+        fits = fits and used <= budget_bytes
+        for m in parts:
+            if not fits or m.device.type != "cuda":
+                m.gpu = None
+            elif m.gpu is None:
+                m.gpu = m.raw.to(m.device, non_blocking=True)
+        n += int(fits and all(m.device.type == "cuda" for m in parts))
+    return n
+
+
+def load_tensor(mf: ModelFile, name: str, device, dtype: torch.dtype) -> torch.Tensor:
+    """One tensor of a file, unpacked on the device. int8 (plain or rotated) is unpacked there too, not on the CPU."""
+    e, fmt, shape = mf._all[name], mf.fmt(name), mf.shape(name)
+    if fmt.startswith("int8") and not mf._is_gguf:
+        x = torch.from_numpy(mf._bytes(name)).to(device).view(torch.int8).float().reshape(shape)
+        scale = mf._values(mf._sibling(name, ".weight_scale") or mf._sibling(name, ".scale_weight")).to(device)
+        x = x * (scale[0] if scale.numel() == 1 else scale.view(-1, *[1] * (len(shape) - 1)))
+        if fmt == "int8 rotated":
+            size = mf._conf[name[:-len(".weight")]].get("convrot_groupsize", 256)
+            group = torch.ones(1, 1)
+            for _ in range(round(math.log(size, 4))):
+                group = torch.kron(group, HADAMARD4)
+            x = (x.reshape(-1, size) @ group.to(device)).reshape(shape)
+        return x.to(dtype)
+    if e["dtype"] in PLAIN:
+        return unpack(torch.from_numpy(mf._bytes(name)).to(device), e["dtype"], shape, dtype)
+    return mf.tensor(name).to(device, dtype)

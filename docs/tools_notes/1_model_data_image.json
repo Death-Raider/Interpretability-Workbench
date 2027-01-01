@@ -461,5 +461,66 @@
     "stack": "Runs with the Stack.",
     "example": {},
     "needs": "A current picture from encode_picture."
+  },
+  "text_to_image": {
+    "does": "Encodes the prompt (and the negative prompt when guidance is above 1), starts from noise made from the seed and runs the image transformer for the given number of steps under the Stack, then decodes the final latent with the VAE. With compare_stack on and an enabled Stack item, it also runs the same noise without the Stack.",
+    "returns": {
+      "text": "Size, seed, steps, guidance and time, and with a Stack the RMS difference from the plain picture.",
+      "plots": "The picture. With compare_stack and a Stack: plain and edited side by side, and |difference|.",
+      "data": "prompt, negative, size, steps, guidance, seed, stack_edits, seconds and, with a plain picture, rms_difference."
+    },
+    "changes": "Replaces the kept run, which the model view, dit_step_lens and word_maps read. To undo, run the earlier prompt and seed again.",
+    "stack": "Runs both with and without.",
+    "example": {
+      "prompt": "a red apple on a wooden table",
+      "size": 256,
+      "steps": 12,
+      "seed": 0
+    }
+  },
+  "dit_step_lens": {
+    "does": "Takes the kept run, or makes one when there is none or a prompt is given. It decodes the clean picture predicted at the chosen steps and measures the RMS distance of every step's predicted latent from the final latent.",
+    "returns": {
+      "text": "The steps shown and the run they come from.",
+      "table": "step, t, rms to final.",
+      "plots": "The predicted pictures in one strip, and the distance over all steps.",
+      "data": "steps_shown and rms_to_final."
+    },
+    "changes": "Nothing when it reads the kept run. With a prompt, or without a run, it makes a new kept run.",
+    "stack": "Reads the kept run as it was made. A new run uses the live Stack.",
+    "example": {
+      "at": "0,3,6,11"
+    }
+  },
+  "word_maps": {
+    "does": "Takes the kept run, or makes one. For each chosen step and block it replays one model call and reads the attention weights from the picture tokens to the prompt tokens, mean over heads. The maps are the mean over the chosen blocks and steps.",
+    "returns": {
+      "text": "The number of tokens and blocks, the steps, and a note that attention is not proof of cause.",
+      "table": "token, word, share of attention (%), strongest block.",
+      "plots": "The picture, and one heatmap per token.",
+      "data": "tokens, words, blocks, steps, share, strongest and maps."
+    },
+    "changes": "Nothing when it reads the kept run. With a prompt, or without a run, it makes a new kept run.",
+    "stack": "Replays under the live Stack when the kept run was made with it.",
+    "example": {
+      "words": "apple,table",
+      "blocks": "0-31"
+    }
+  },
+  "dit_block_scan": {
+    "does": "Makes the picture once, then for every n-th block and each third of the run makes it again from the same noise with that block (or its attention or MLP) bypassed in those steps, and measures the RMS change of the final latent. With confirm off it only makes the first picture and estimates the time.",
+    "returns": {
+      "text": "The estimate, or the largest change.",
+      "table": "block, part of the run, rms difference.",
+      "plots": "A heatmap of block against early, middle and late.",
+      "data": "With confirm off: pictures, seconds, blocks. Otherwise scan (blocks, groups, values) and part."
+    },
+    "changes": "Nothing: the kept run stays as it was.",
+    "stack": "Runs on top of the live Stack.",
+    "example": {
+      "part": "attn",
+      "stride": 4,
+      "confirm": false
+    }
   }
 }

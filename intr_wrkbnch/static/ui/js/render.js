@@ -186,6 +186,14 @@ function carried(name, value, cls) {
  *  Any other model: the schema as it is. */
 function forKind(tool) {
   const props = tool.schema?.properties || {}, s = store.state.structure;
+  if (modelKind() === 'dit' && tool.name === 'stack_add' && s?.sites) {       // its own sites, token positions and denoising steps
+    const out = {...props};
+    if (out.site) out.site = {...out.site, enum: Object.keys(s.sites), default: 'resid_post'};
+    if (out.layers) out.layers = {...out.layers, default: '0', description: `block 0-${s.layers.length - 1}, e.g. 14 | 20-27 | all`};
+    if (out.positions) out.positions = {...out.positions, description: 'all | text (prompt) | image (picture) | numbers: click a square of the picture to add its number'};
+    if (out.steps) out.steps = {...out.steps, only_kind: undefined, description: 'denoising steps, e.g. 6-11 (blank = all)'};
+    return out;
+  }
   if (!['unet', 'image_vae'].includes(modelKind()) || s?.kind !== modelKind()) return props;
   if (tool.name === 'train_vae' || tool.name === 'vae_size_sweep') {
     const sites = k => ({...props[k], enum: props[k].unet_enum, default: props[k].unet_enum[0]});

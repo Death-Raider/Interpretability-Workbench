@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from ..core import db, persist
 from ..core.gen import generate
 from ..core.registry import tool
+from ..core.stream import numel
 from ..core.session import MODEL_FILES, SESSION
 
 
@@ -18,7 +19,8 @@ class LoadIn(BaseModel):
                                                    "or a .safetensors / .gguf file (opened view-only)")
     device: Literal["auto", "cuda", "cpu"] = "auto"
     dtype: Literal["bfloat16", "float16", "float32"] = "bfloat16"
-    run: bool = Field(False, description="a single .safetensors image VAE file: load it so that it can run (off: open it for viewing only)")
+    run: bool = Field(False, description="a single image VAE (.safetensors) or Qwen-Image 2.1 file: load it so that it can run "
+                                         "(off: open it for viewing only)")
     restore: bool = Field(False, description="bring back the Stack, image and LoRAs you last had on this model")
 
 
@@ -78,7 +80,7 @@ def model_info(inp: NoIn, ctx):
         rows = [[p["id"], p["n"], p["tensors"], round(p["numel"] / 1e6, 2)] for p in info["parts"]]
         return {"text": text, "data": info, "table": {"columns": ["part", "blocks", "tensors", "params (M)"], "rows": rows}}
     L = SESSION.layers[0]
-    rows = [[n, type(m).__name__, round(sum(p.numel() for p in m.parameters()) / 1e6, 2)]
+    rows = [[n, type(m).__name__, round(numel(m) / 1e6, 2)]
             for n, m in L.named_children()]
     return {"data": info, "table": {"columns": ["layer-0 child", "type", "params (M)"], "rows": rows}}
 

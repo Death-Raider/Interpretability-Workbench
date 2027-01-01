@@ -3,7 +3,7 @@
 // change it. Changes are collected as pending edits and only "Confirm changes" puts them on the Stack as ONE weight-edit item (a hook that adds
 // delta * input[col] to output[row]); the stored weights are never modified.
 import {api, runTool} from './api.js';
-import {store, poll} from './store.js';
+import {store, poll, isDit} from './store.js';
 import {esc, toast, confirmDialog} from './ui.js';
 import {room, fitSide, onResize, colorKey, writesToward} from './viewkit.js';
 
@@ -40,8 +40,9 @@ function headLayout(name, shape) {
     return nh * vhd === total ? {axis: rows ? 'rows' : 'cols', count: nh, size: vhd} : null;
   }
   if (!m || !hd || shape.length !== 2) return null;
-  const q = name.endsWith('q_proj.weight') && ['rows', m.n_heads], kv = /[kv]_proj\.weight$/.test(name) && ['rows', m.n_kv_heads],
-    o = name.endsWith('o_proj.weight') && ['cols', m.n_heads], pick = q || kv || o;
+  const dit = isDit(s);                                                                  // diffusers names: to_q / to_k / to_v, to_out.0
+  const q = (name.endsWith('q_proj.weight') || (dit && /\.to_q\.weight$/.test(name))) && ['rows', m.n_heads], kv = (/[kv]_proj\.weight$/.test(name) && ['rows', m.n_kv_heads]) || (dit && /\.to_[kv]\.weight$/.test(name) && ['rows', m.n_heads]),
+    o = (name.endsWith('o_proj.weight') || (dit && /\.to_out(\.0)?\.weight$/.test(name))) && ['cols', m.n_heads], pick = q || kv || o;
   if (!pick) return null;
   const [axis, count] = pick, total = axis === 'rows' ? shape[0] : shape[1];
   return count * hd === total ? {axis, count, size: hd} : null;
@@ -51,6 +52,11 @@ function headLayout(name, shape) {
 function axisNames(name, asGrid) {
   const n = unwrap(normName(name)).replace(/\.weight$/, ''), leaf = n.slice(n.lastIndexOf('.') + 1), mlp = /(^|\.)(mlp|feed_forward|experts|shared_experts?|block_sparse_moe)(\.|$)/.test(n);
   if (asGrid) return ['grid row', 'grid column', 'row', 'column'];
+  if (isDit(store.state.structure)) {
+    if (/(^|\.)to_[qkv]$/.test(n)) return ['head × dim', 'reads residual dim', 'head×dim', 'dim'];
+    if (/(^|\.)to_out(\.0)?$/.test(n)) return ['writes to residual dim', 'head × dim', 'dim', 'head×dim'];
+    if (/img_mlp\.out$/.test(n)) return ['writes to residual dim', 'neuron', 'dim', 'neuron'];
+  }
   if (leaf === 'down_proj' || (mlp && /^(w2|fc2)$/.test(leaf))) return ['writes to residual dim', 'neuron', 'dim', 'neuron'];
   if (leaf === 'gate_up_proj') return ['neuron (gate, then up)', 'reads residual dim', 'neuron', 'dim'];
   if (/^(gate_proj|up_proj)$/.test(leaf) || (mlp && /^(w1|w3|fc1)$/.test(leaf))) return ['neuron', 'reads residual dim', 'neuron', 'dim'];
@@ -372,7 +378,7 @@ export function weightView(name, shape, w) {
   function neuronBox() {
     if (!mlpM || !sel) return '';
     const L = mlpM[1], N = mlpM[2] === 'down' ? sel.c : sel.r;
-    return `<div class="wv-neuron"><h5>neuron ${tag}${L}#${N}</h5>${vm ? '' : '<div class="wv-writes"></div>'}
+    return `<div class="wv-neuron"><h5>neuron ${tag}${L}#${N}</h5>${vm || isDit(store.state.structure) ? '' : '<div class="wv-writes"></div>'}
       <p class="faint">Edit the whole unit, not this one weight (added to the Stack):</p>
       <div class="vk-row"><button type="button" data-n="zero">zero</button></div>
       <div class="vk-row"><button type="button" data-n="scale">scale ×</button><input type="number" step="any" class="nf" value="2"></div>
@@ -382,7 +388,7 @@ export function weightView(name, shape, w) {
   function wireNeuron() {
     const L = mlpM?.[1]; if (!L || !sel) return;
     const N = mlpM[2] === 'down' ? sel.c : sel.r;
-    if (!vm) writesToward(selBox.querySelector('.wv-writes'), +L, N);
+    if (!vm && !isDit(store.state.structure)) writesToward(selBox.querySelector('.wv-writes'), +L, N);
     selBox.querySelector('.see')?.addEventListener('click', () => w.focusNeuron?.(N));
     selBox.querySelectorAll('[data-n]').forEach(b => b.onclick = async () => {
       const k = b.dataset.n, inp = {layers: L, site, dims: String(N)};

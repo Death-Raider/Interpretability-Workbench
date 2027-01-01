@@ -1771,6 +1771,71 @@ HELP["image_vae_scan"] = r"""
 
 
 # =====================================================================================
+# Text-to-image transformers
+# =====================================================================================
+HELP["text_to_image"] = r"""
+**What it does.** Starts from seeded noise and runs the image transformer for `steps` steps under the active Stack until a picture comes out. With an active Stack it also makes the plain picture from the same noise.
+
+**When to use it**
+- The first run after loading a text-to-image transformer. The newest picture is kept: it is what the model view, **Step lens** and **Word maps** show.
+- Seeing what an edit does to the picture.
+
+**Inputs that matter**
+- `prompt`, `negative`, `guidance`: above guidance 1 every step calls the model twice (with the prompt and with the negative prompt).
+- `size`, `steps`: 256 px and 12 steps is the quick setting.
+- `seed`: same values = same picture.
+- `compare_stack`: also make the plain picture.
+
+**How to read the output.** The picture. With a Stack: plain on the left, edited on the right, then |difference| (scaled so the largest change is white). The text gives the RMS difference; pixels run from -1 to 1.
+
+**Next step.** `word_maps` to see where the picture looks at each word.
+"""
+
+HELP["dit_step_lens"] = r"""
+**What it does.** At chosen steps, decodes the clean picture the model predicts from the noisy one, and measures how far each prediction is from the final one.
+
+**When to use it**
+- Seeing when shapes and colours get decided.
+- Choosing the steps an edit should apply to.
+
+**Inputs that matter**
+- `prompt`: blank = the last picture; with a prompt a new one is made first.
+- `at`: the steps, for example `0,3,8-11`.
+
+**How to read the output.** Left to right from noisy to finished. The curve is the RMS distance of each predicted latent from the final one.
+"""
+
+HELP["word_maps"] = r"""
+**What it does.** For every token of the prompt, shows how much each part of the picture looks at it: the attention weight, mean over heads and over the chosen blocks and steps.
+
+**When to use it**
+- Seeing which part of the picture can draw on which word.
+- Finding blocks where a word gets much attention, to test them with edits.
+
+**Inputs that matter**
+- `words`: token numbers, ranges or the word itself; blank = all.
+- `blocks`: for example `8-20`; blank = all.
+- `at`: steps; blank = 3 spread over the run. The model is read once per block and step, so fewer is faster.
+
+**How to read the output.** One map per token, brighter = more, each with its own scale. The table gives the share of the picture's attention that goes to the token and the block where it is strongest. Attention shows where information could come from, not that it caused anything: switch a block off (`dit_block_scan`) or edit it to test that.
+"""
+
+HELP["dit_block_scan"] = r"""
+**What it does.** Switches one block (or its attention or MLP) off in the early, middle or late steps, makes the picture again from the same noise, and measures how much the final latent changed.
+
+**When to use it**
+- Finding which blocks, at which part of the run, matter for a picture.
+
+**Inputs that matter**
+- `part`: `block`, `attn` or `mlp`.
+- `stride`: 4 tests every 4th block; 1 tests all of them and takes about four times as long.
+- `confirm`: off makes one picture and gives a time estimate; tick it to scan.
+
+**How to read the output.** Heatmap: blocks (down) against parts of the run (across); bright = switching it off changes the picture a lot. It runs on top of the active Stack. One seed and one prompt: check another before drawing conclusions.
+"""
+
+
+# =====================================================================================
 GUIDE: str = r"""
 # How the workbench fits together
 
@@ -1795,6 +1860,10 @@ Load an unconditional `diffusers` UNet (e.g. `google/ddpm-cifar10-32`) and the w
 ## Image VAEs
 
 Load the VAE of an image model (`AutoencoderKL`, `AutoencoderKLFlux2`, `AutoencoderKLQwenImage21`) from a `diffusers` folder or id, or from one `.safetensors` file with `run` ticked. The layers are the encoder's and decoder's units: **Encode picture**, **Edit latent**, **Blend latents**, **Latent channels** and **Image VAE scan**, and Stack edits on the units. This is not the small VAE that is trained on a layer.
+
+## Text-to-image transformers
+
+Load a Qwen-Image 2.1 transformer file with its text encoder and VAE beside it. The layers are its blocks: **Text to image**, **Step lens**, **Word maps** and **Block scan**, and Stack edits on the blocks, which can be limited to some steps. The language-model tools are hidden for it.
 
 ## One example, end to end
 

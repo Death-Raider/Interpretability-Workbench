@@ -26,7 +26,7 @@ INTRO = ROOT / "docs" / "tools_intro.md"
 OUT = ROOT / "docs" / "TOOLS.md"
 
 MODEL_WORDS = {"lm": "language models (vision-language too)", "unet": "image UNets",
-               "image_vae": "image VAEs", "file": "model files"}
+               "image_vae": "image VAEs", "dit": "text-to-image transformers", "file": "model files"}
 CHOICE_WORDS = {"datasets": "datasets loaded in the workbench", "uploads": "files you uploaded",
                 "directions": "saved vectors and SAE feature directions", "layers": "layers of the loaded model",
                 "sites": "sites of the loaded model", "builtins": "built-in items", "parts": "parts of the loaded model",

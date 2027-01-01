@@ -10,6 +10,7 @@ from __future__ import annotations
 import torch
 
 from .session import SESSION
+from .stream import StreamLinear
 
 _CACHE: dict = {}
 
@@ -71,6 +72,8 @@ def moe_router(layer: int):
 def _node(name: str, mod: torch.nn.Module) -> dict:
     node = {"name": name, "type": type(mod).__name__, "kind": _kind(name, mod),
             "params": {k: list(p.shape) for k, p in mod.named_parameters(recurse=False)}}
+    if isinstance(mod, StreamLinear):                   # a Linear whose weight stays compressed
+        node.update(type="Linear", kind=_kind_of(name, "Linear"), params={"weight": [mod.out_features, mod.in_features]})
     if not node["params"]:                              # a thin wrapper around one Linear (Gemma 4's clipped projections): show
         kids = list(mod.named_children())               # the weight under its real relative name, "linear.weight"
         if len(kids) == 1 and isinstance(kids[0][1], torch.nn.Linear):
@@ -123,7 +126,8 @@ def _adds_after(modules: list[dict]) -> list[str]:
         picks = [first("post_attention_layernorm", "post_self_attn_layernorm"),
                  first("post_feedforward_layernorm", "post_mlp_layernorm")]
     else:                                                               # OPT has no MLP module: fc2 writes
-        picks = [first("self_attn", "attn", "attention"), first("mlp", "feed_forward", "block_sparse_moe", "moe", "fc2")]
+        picks = [first("self_attn", "attn", "attention"),
+                 first("mlp", "img_mlp", "feed_forward", "block_sparse_moe", "moe", "fc2")]
     picks.append(first("post_per_layer_input_norm"))
     return sorted((p for p in picks if p), key=names.index)
 
@@ -261,6 +265,37 @@ def _trace_image_vae() -> dict:
                           "class": type(m).__name__}}
 
 
+# ---------------------------------------------------------------- text-to-image transformers (docs/PLAN_1.4.md)
+def _trace_dit() -> dict:
+    """The same shape as a text model. The order is measured with one small call of block 0 alone: the whole model with
+    its compressed weights takes seconds."""
+    m, layers = SESSION.model, SESSION.layers
+    d, order = SESSION.d_model, []
+    hooks = [mod.register_forward_pre_hook(lambda mod, _a: order.append(mod)) for mod in layers[0].modules()]
+    try:
+        with torch.no_grad():
+            zeros = torch.zeros(1, 2, d, device=SESSION.device, dtype=SESSION.dtype)
+            layers[0](zeros, torch.zeros(1, 4 * d, device=SESSION.device, dtype=SESSION.dtype))
+    finally:
+        for h in hooks:
+            h.remove()
+    per_layer = []
+    for i, block in enumerate(layers):                      # the blocks are alike: block 0's order, on each block's modules
+        twin = dict(zip(layers[0].modules(), block.modules()))
+        ran = [twin[x] for x in order]
+        parts = sorted(block.named_children(), key=lambda c: ran.index(c[1]) if c[1] in ran else len(ran))
+        modules = [_unet_part(n, part, ran) for n, part in parts]
+        per_layer.append({"index": i, "same_as_0": True, "modules": modules, "adds_after": _adds_after(modules)})
+    return {"model": SESSION.info(), "embed": _node("img_in", m.img_in), "final_norm": _node("norm_out", m.norm_out),
+            "unembed": _node("proj_out", m.proj_out), "tied_embeddings": False,
+            "residual_stream": {"d_model": d, "note": "every layer reads from and adds to it"},
+            "sites": {"resid_pre": "the stream entering the block", "resid_post": "the stream after the block",
+                      "attn_out": "what attention returns, before its time gate", "mlp_out": "what the MLP returns, before its time gate",
+                      "attn_heads": "input of the attention output projection", "mlp_neurons": "MLP gated neurons"},
+            "head_dim": SESSION.head_dim, "layers": per_layer,
+            "dit": {"grid": list(SESSION._dit["grid"]), "patch": 16, "heads": SESSION.n_heads}}
+
+
 # ---------------------------------------------------------------- model files, view only (docs/PLAN_1.2.1.md)
 _GROUPS = {"attn": ("Attention", "attn"), "cross_attn": ("Cross-attention", "attn"), "mlp": ("MLP", "mlp"),
            "conv": ("Convolutions", "other"), "mod": ("Modulation", "other"), "norm": ("Norms", "norm"), "act": ("Activations", "act"),
@@ -348,8 +383,8 @@ def _trace() -> dict:
     key = (SESSION.source, id(SESSION.model))
     if key in _CACHE:                       # another thread traced it while this one waited for the lock
         return _CACHE[key]
-    if SESSION.has_units:
-        out = _trace_unet() if SESSION.kind == "unet" else _trace_image_vae()
+    if SESSION.has_units or SESSION.kind == "dit":
+        out = {"unet": _trace_unet, "image_vae": _trace_image_vae, "dit": _trace_dit}[SESSION.kind]()
         _CACHE.clear()
         _CACHE[key] = out
         return out

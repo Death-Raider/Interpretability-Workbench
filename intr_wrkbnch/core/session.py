@@ -118,18 +118,21 @@ class ModelSession:
     scheduler_config: dict | None = None
     part: str | None = None             # model files: the part shown
     _file: dict | None = None           # model files: header summary (kind "file", model is a core.modelfile.ModelFile)
+    _dit: dict | None = None            # text-to-image transformers (core/dit.py): parts, blocks on the GPU, grid
 
     # ---------- loading ----------
     def load(self, source: str, device: str | None = None, dtype: str = "bfloat16", run: bool = False):
-        """run: load a single image VAE file so that it can run; otherwise a model file is opened view-only."""
+        """run: load a single image VAE or Qwen-Image 2.1 file so that it can run; otherwise a model file is opened view-only."""
         path = _model_file(source)
         if path is not None:
             if not run:
                 return self._load_file(path)
-            from . import image_vae
+            from . import dit, image_vae
+            device = device or os.environ.get("WB_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
             with self.lock:
-                return self._load_image_vae(str(path), lambda: image_vae.load_file(path, dtype),
-                                            device or os.environ.get("WB_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu"))
+                if dit.is_dit_file(path):
+                    return self._load_dit(path, device, dtype)
+                return self._load_image_vae(str(path), lambda: image_vae.load_file(path, dtype), device)
         shown = ref = parse_hf_ref(source)
         ref, shown = resolve_local(ref)       # a complete copy in the HF cache is loaded from disk, never re-downloaded
         device = device or os.environ.get("WB_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -279,6 +282,32 @@ class ModelSession:
             print(f"structure trace failed: {type(e).__name__}: {e}")
         return self.info()
 
+    def _load_dit(self, path: Path, device: str, dtype: str):
+        """A Qwen-Image 2.1 image model file; its text encoder and VAE are found beside it (core/dit.py)."""
+        try:
+            from . import dit
+            parts = dit.find_parts(path)
+            if parts["missing"]:
+                raise ValueError("; ".join(parts["missing"]))
+            dt = getattr(torch, dtype)
+            model = dit.build(path, device, dt)             # on the CPU, so a failure keeps the current model
+        except Exception as e:
+            hint = " pip install interpretability-workbench[diffusion]" if isinstance(e, ImportError) else ""
+            raise ValueError(f"{path.name!r} could not be loaded as Qwen-Image 2.1 ({type(e).__name__}: {str(e)[:400]}).{hint}") from e
+        self.unload()
+        self.model, self.dtype, self.device, self.source = model.to(device), dt, device, str(path)
+        self._paths = ("transformer_blocks", "norm_out", "img_in")
+        self._dit = {"parts": parts, "blocks_on_gpu": 0, "grid": (16, 16)}
+        self.image_version += 1
+        self._track_activity()
+        dit._place()
+        try:
+            from .structure import structure
+            structure()
+        except Exception as e:
+            print(f"structure trace failed: {type(e).__name__}: {e}")
+        return self.info()
+
     # ---------- model files, view only (docs/MODEL_FILES.md) ----------
     def _load_file(self, path: Path) -> dict:
         from .modelfile import ModelFile
@@ -332,11 +361,13 @@ class ModelSession:
     # ---------- image UNets and VAEs ----------
     @property
     def kind(self) -> str:
-        """"lm" (also when nothing is loaded) | "vlm" | "unet" | "image_vae" | "file" (view only)."""
+        """"lm" (also when nothing is loaded) | "vlm" | "unet" | "image_vae" | "dit" | "file" (view only)."""
         if self.model is None:
             return "lm"
         if self._file is not None:
             return "file"
+        if self._dit is not None:
+            return "dit"
         if self._units is not None:
             return "image_vae" if self._units[0].meta["stage"] == "enc" else "unet"
         return "vlm" if self.is_vlm else "lm"
@@ -440,6 +471,11 @@ class ModelSession:
             self.model.close()               # releases the file: Windows locks mapped files
             self._file = self.part = None
             structure._CACHE.clear()
+        if self._dit is not None:
+            from . import dit, structure
+            self._dit = self._paths = None
+            dit.reset()
+            structure._CACHE.clear()
         self.model = None
         self.tok = None
         self.processor = None
@@ -471,16 +507,24 @@ class ModelSession:
         self.require()
         return self._units if self._units is not None else _get(self.model, self._paths[0])
 
+    def _need_text(self, what: str):
+        """A clear error where a language model's tokenizer or output layer is needed."""
+        if self._dit is not None:
+            raise ValueError(f"{what} belongs to language models: the loaded model is a text-to-image transformer")
+
     @property
     def final_norm(self):
+        self._need_text("the final norm of the logit lens")
         return _get(self.model, self._paths[1]) or torch.nn.Identity()     # OPT-350m has no final norm
 
     @property
     def embed(self):
+        self._need_text("a token embedding")
         return _get(self.model, self._paths[2])
 
     @property
     def unembed(self):
+        self._need_text("an unembedding")
         return self.model.get_output_embeddings()
 
     @property
@@ -503,6 +547,8 @@ class ModelSession:
     def d_model(self) -> int:
         if self._file is not None:
             return self._file["d_model"]
+        if self._dit is not None:
+            return self.n_heads * self.head_dim
         if self.kind == "image_vae":
             return max(u.meta["ch_out"] for u in self._units)
         return max(self.model.config.block_out_channels) if self._units is not None else self.cfg.hidden_size
@@ -515,6 +561,14 @@ class ModelSession:
             return {**f, "loaded": True, "source": self.source, "kind": "file", "view_only": True,
                     "class": f["arch"] or f["file_kind"], "device": "disk", "n_layers": self.n_layers, "part": self.part,
                     "n_heads": None, "n_kv_heads": None, "vocab": None}
+        if self._dit is not None:
+            from .stream import numel
+            parts = self._dit["parts"]
+            return {"loaded": True, "source": self.source, "class": type(self.model).__name__, "device": self.device,
+                    "dtype": str(self.dtype).replace("torch.", ""), "n_layers": self.n_layers, "d_model": self.d_model,
+                    "n_heads": self.n_heads, "n_kv_heads": None, "vocab": None, "params_M": round(numel(self.model) / 1e6, 1),
+                    "kind": "dit", "text_encoder": Path(parts["text_encoder"]).name, "vae": Path(parts["vae"]).name,
+                    "blocks_on_gpu": self._dit["blocks_on_gpu"]}
         if self.kind == "image_vae":
             from .image_vae import latent_shape
             return {"loaded": True, "source": self.source, "class": type(self.model).__name__, "device": self.device,
@@ -549,6 +603,7 @@ class ModelSession:
 
     # ---------- helpers ----------
     def encode(self, texts: str | list[str], max_length: int | None = None):
+        self._need_text("a tokenizer")
         single = isinstance(texts, str)
         texts = [texts] if single else list(texts)
         texts = [self.expand_placeholder(t) for t in texts]
@@ -724,6 +779,7 @@ class ModelSession:
 
     def ids(self, text: str, add_special_tokens: bool = True) -> list[int]:
         """Token ids of one text, with each <image> expanded to the active image's tokens (VLMs)."""
+        self._need_text("a tokenizer")
         text = self.expand_placeholder(text)
         if self.is_vlm and self.image_token and self.image_token in text:
             return self.encode(text)["input_ids"][0].tolist()
@@ -768,6 +824,7 @@ class ModelSession:
 
     def logits_from_resid(self, h: torch.Tensor) -> torch.Tensor:
         """Logit lens: final norm + unembedding applied to a residual vector."""
+        self._need_text("the logit lens")
         h = self.final_norm(h)
         proj = getattr(getattr(self.model.model, "decoder", None), "project_out", None) if hasattr(self.model, "model") else None
         out = self.unembed(h if proj is None else proj(h))              # OPT-350m projects down before the unembedding
@@ -868,16 +925,20 @@ class ModelSession:
             found = post and first(L, ("post_attention_layernorm", "post_self_attn_layernorm"))
             found = found or first(L, ("self_attn", "attn", "attention"))
         elif site in ("mlp_out", "mlp_in"):     # mlp_in = the MLP's input (after the pre-MLP norm), a pre-hook
-            found = (site == "mlp_out" and post) or first(L, ("mlp", "feed_forward", "block_sparse_moe", "moe",
+            found = (site == "mlp_out" and post) or first(L, ("mlp", "img_mlp", "feed_forward", "block_sparse_moe", "moe",
                                                              "fc2" if site == "mlp_out" else "fc1"))   # OPT: no MLP module
         elif site == "attn_heads":     # input of the attention output projection: (.., n_heads*head_dim)
             att = first(L, ("self_attn", "attn", "attention"))
             vis = obj_is_vision                                                        # vision: InternVL's projection_layer, Qwen-VL's attn.proj
+            if self._dit is not None and not vis:
+                return att.to_out[0]
             found = att is not None and first(att, ("o_proj", "c_proj", "dense", "out_proj") + (("projection_layer", "proj") if vis else ()))
             if vis and not found:
                 raise ValueError(f"this vision block ({type(L).__name__}) has no attention output projection (out_proj / projection_layer / proj / o_proj): "
                                  "its attention head outputs cannot be read or edited")
         elif site == "mlp_neurons":    # input of the MLP down projection: (.., d_mlp)
+            if self._dit is not None and not obj_is_vision:
+                return L.img_mlp.out
             mlp = first(L, ("mlp", "feed_forward", "block_sparse_moe", "moe"))
             found = getattr(L, "fc2", None) if mlp is None else first(mlp, ("down_proj", "c_proj", "dense_4h_to_h", "fc2", "w2", "linear_fc2"))
             if not found and hasattr(mlp, "experts"):
@@ -894,6 +955,8 @@ class ModelSession:
     @property
     def head_dim(self) -> int:
         c = self.cfg
+        if self._dit is not None:
+            return c.attention_head_dim
         try:
             hd = getattr(c, "head_dim", None)
         except Exception:                               # Gemma 4: head_dim varies per layer, so the global read raises

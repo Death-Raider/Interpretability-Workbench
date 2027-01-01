@@ -1,0 +1,406 @@
+// A text-to-image transformer (docs/PLAN_1.4.md). Its blocks are drawn by scene.js like a text model's layers; this file adds what is around
+// them: the bottom bar, the prompt's words, the picture at the current step, the picture the model is heading for and each block's map.
+// Everything here is made when such a model is loaded and removed when it is not.
+import * as THREE from '../vendor/three.module.js';
+import {store, isDit} from './store.js';
+import {api, runTool, cancelJob} from './api.js';
+import {esc, toast} from './ui.js';
+
+const SIZES = [256, 320, 384, 448, 512], PX = 512;
+const GOLD = [[27, 26, 25], [106, 74, 36], [243, 196, 109], [255, 236, 196]];
+const DEFAULTS = {prompt: 'a red apple on a wooden table', negative: '', size: 256, steps: 12, guidance: 4, seed: 0};
+const phone = matchMedia('(max-width: 760px)');
+
+const gold = t => {
+  const x = Math.max(0, Math.min(1, t)) * (GOLD.length - 1), i = Math.min(GOLD.length - 2, x | 0), f = x - i;
+  return GOLD[i].map((v, k) => v + (GOLD[i + 1][k] - v) * f);
+};
+const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+const canvas = (w, h) => Object.assign(document.createElement('canvas'), {width: w, height: h});
+/** A map of w × h values (8-bit) as a golden picture. */
+function heat(w, h, v, alpha = () => 255) {
+  const c = canvas(w, h), g = c.getContext('2d'), im = g.createImageData(w, h);
+  for (let i = 0; i < w * h; i++) im.data.set([...gold(v[i] / 255), alpha(v[i] / 255)], i * 4);
+  g.putImageData(im, 0, 0); return c;
+}
+
+export function initDit(el) {
+  let view = null, sig = '';
+  const resid = document.getElementById('btn-resid');
+  let residWas = null;
+  store.on('structure', s => {
+    const next = isDit(s) ? `${s.model?.source}|${s.layers.length}` : '';
+    if (next && resid && !residWas) residWas = {title: resid.title};
+    if (next && resid) { resid.disabled = true; resid.title = 'Needs a text model: an image transformer has no words to read its stream with'; }
+    else if (residWas) { resid.disabled = false; resid.title = residWas.title; residWas = null; }
+    const trace = el.querySelector('[data-act=trace]'); if (trace) trace.hidden = !!next;
+    if (next === sig) return;
+    sig = next; view?.destroy(); view = next ? createView(el) : null;
+  });
+}
+
+function createView(el) {
+  const st = store.state, offs = [], abort = new AbortController(), on = (ev, fn) => offs.push(store.on(ev, fn));
+  let dead = false, run = null, version = 0, stateTok = 0, picTok = 0, step = 0, which = 'x', playTimer = 0, goTimer = 0, job = null, busy = false;
+  let kept = null, hovered = null, scene3d = null, deep = false, positions = null, mapData = null, wordData = null, shownWords = '';
+  const images = new Map(), answers = new Map();
+  const nSteps = () => run?.steps ?? 0, done = () => step >= nSteps(), mapStep = () => Math.max(0, Math.min(step, nSteps() - 1));
+  const edited = () => !!(Array.isArray(run?.edits) ? run.edits.length : run?.edits);
+
+  // the two pictures, drawn once on canvases: the 3D billboards and the phone card both show them
+  const now = canvas(PX, PX), ahead = canvas(PX, PX);
+  let nowImg = null, aheadImg = null;
+
+  const schema = st.tools.text_to_image?.schema?.properties || {};
+  const first = k => schema[k]?.default ?? DEFAULTS[k];
+
+  // ---------- the bar, the phone card, the words
+  const root = document.createElement('div');
+  root.className = 'dt-dock';
+  const field = (k, label, attrs, cls = '') => `<label class="dt-f ${cls}"><span>${label}</span><input name="${k}" ${attrs}></label>`;
+  root.innerHTML = `
+    <div class="dt-card" hidden>
+      <figure><canvas class="dt-now" width="${PX}" height="${PX}" role="img"></canvas><figcaption></figcaption></figure>
+      <figure><canvas class="dt-ahead" width="${PX}" height="${PX}" role="img" aria-label="The picture the model is heading for"></canvas><figcaption>heading for</figcaption></figure>
+    </div>
+    <form class="dt-bar" aria-label="Text to image" novalidate>
+      <div class="dt-row">
+        ${field('prompt', 'prompt', 'type="text" autocomplete="off"', 'dt-prompt')}
+        ${field('negative', 'negative prompt', 'type="text" autocomplete="off" placeholder="nothing"', 'dt-neg dt-opt')}
+      </div>
+      <div class="dt-row">
+        <label class="dt-f dt-opt"><span>size</span><select name="size">${SIZES.map(s => `<option>${s}</option>`).join('')}</select></label>
+        ${field('steps', 'steps', 'type="number" min="1" max="100" step="1"', 'dt-num dt-opt')}
+        ${field('guidance', 'guidance', 'type="number" min="0" step="0.5"', 'dt-num dt-opt')}
+        ${field('seed', 'seed', 'type="number" step="1"', 'dt-num dt-opt')}
+        <button type="button" class="dt-more" aria-expanded="false">Settings</button>
+        <button type="submit" class="primary dt-go">Generate</button>
+        <span class="dt-est faint"></span>
+        <span class="dt-job" hidden role="status"><span class="dt-track"><i></i></span><span class="dt-jobtext"></span><button type="button" class="dt-cancel">Cancel</button></span>
+      </div>
+      <div class="dt-row dt-steps" hidden>
+        <button type="button" class="icon" data-b="play" aria-label="Play the steps" title="Play / pause">▶</button>
+        <button type="button" class="icon" data-b="prev" aria-label="Previous step" title="Previous step">‹</button>
+        <button type="button" class="icon" data-b="next" aria-label="Next step" title="Next step">›</button>
+        <input type="range" class="dt-slider" min="0" max="0" aria-label="Step">
+        <span class="dt-read num" aria-live="polite"></span>
+        <span class="ov-seg dt-which" role="group" aria-label="Finished picture" hidden><button type="button" data-w="x">with edits</button><button type="button" data-w="plain">plain</button><button type="button" data-w="diff" title="Where the two differ, 4 times stronger">difference</button></span>
+      </div>
+    </form>`;
+  const words = document.createElement('div');
+  words.className = 'dt-words scroll'; words.hidden = true; words.setAttribute('role', 'group'); words.setAttribute('aria-label', 'Words of the prompt: where the picture looks at each');
+  el.append(root, words); el.classList.add('dit-on');
+  const form = root.querySelector('form'), card = root.querySelector('.dt-card'), go = root.querySelector('.dt-go'), est = root.querySelector('.dt-est');
+  const jobEl = root.querySelector('.dt-job'), stepsRow = root.querySelector('.dt-steps'), slider = root.querySelector('.dt-slider'), read = root.querySelector('.dt-read'), seg = root.querySelector('.dt-which');
+  const more = root.querySelector('.dt-more');
+  for (const k of Object.keys(DEFAULTS)) form.elements[k].value = first(k);
+  const dockSize = new ResizeObserver(() => el.style.setProperty('--dt-h', `${root.offsetHeight}px`));     // the 3D stage ends above the dock
+  dockSize.observe(root);
+
+  // the words stand beside the front picture in the model view; on a phone, and in the closer views where that picture is not drawn, they and
+  // the two pictures are a card above the bar
+  const inCard = () => phone.matches || deep;
+  function placeWords() {
+    card.hidden = !inCard() || !run;
+    card.classList.toggle('float', !phone.matches);
+    if (inCard()) { if (words.parentNode !== card) card.append(words); words.style.cssText = ''; } else if (words.parentNode !== el) el.append(words);
+    scene3d?.requestRender();
+  }
+  phone.addEventListener('change', () => { placeWords(); store.emit('sceneExtra'); }, {signal: abort.signal});
+
+  // ---------- the pictures
+  const load = url => {
+    if (!images.has(url)) {
+      if (images.size > 200) images.clear();
+      const im = new Image(); im.src = url;
+      images.set(url, im.decode().then(() => im, () => { images.delete(url); return null; }));
+    }
+    return images.get(url);
+  };
+  const frame = (k, w) => load(`/api/dit/frame?step=${k}&which=${w}&v=${version}`);
+  function draw(c, img, map) {
+    const g = c.getContext('2d');
+    g.fillStyle = '#131312'; g.fillRect(0, 0, PX, PX); g.imageSmoothingEnabled = true;
+    if (img) g.drawImage(img, 0, 0, PX, PX);
+    else { g.fillStyle = '#7d786f'; g.font = '34px sans-serif'; g.textAlign = 'center'; g.fillText(run ? 'no picture' : 'no picture yet', PX / 2, PX / 2 + 10); }
+    if (img && map) {
+      g.fillStyle = 'rgba(10, 10, 10, .45)'; g.fillRect(0, 0, PX, PX);
+      g.imageSmoothingEnabled = false;
+      g.drawImage(heat(map.w, map.h, map.v, t => Math.round(225 * Math.pow(t, 1.2))), 0, 0, PX, PX);
+    }
+    g.strokeStyle = '#8b867c'; g.lineWidth = 6; g.strokeRect(3, 3, PX - 6, PX - 6);
+  }
+  function difference(a, b) {
+    const c = canvas(a.naturalWidth, a.naturalHeight), g = c.getContext('2d', {willReadFrequently: true});
+    g.drawImage(a, 0, 0); const x = g.getImageData(0, 0, c.width, c.height);
+    g.drawImage(b, 0, 0, c.width, c.height); const y = g.getImageData(0, 0, c.width, c.height);
+    for (let i = 0; i < x.data.length; i += 4) for (let k = 0; k < 3; k++) x.data[i + k] = Math.min(255, 4 * Math.abs(x.data[i + k] - y.data[i + k]));
+    g.putImageData(x, 0, 0); return c;
+  }
+  function wordMap() {
+    const i = hovered ?? kept, m = i == null ? null : wordData?.maps.find(x => x.token === i) ?? wordData?.maps[i];
+    return m ? {w: wordData.w, h: wordData.h, v: bytes(m.data)} : null;
+  }
+  function paintPictures() {
+    draw(now, nowImg, wordMap()); draw(ahead, aheadImg);
+    for (const [sel, src] of [['.dt-now', now], ['.dt-ahead', ahead]]) root.querySelector(sel).getContext('2d').drawImage(src, 0, 0);
+    scene3d?.paintPictures();
+  }
+  const nowName = () => !run ? 'picture' : !done() ? `step ${step + 1} of ${nSteps()}` : which === 'plain' ? 'plain, no edits' : which === 'diff' ? 'difference ×4' : edited() ? 'finished, with edits' : 'finished';
+
+  async function showStep() {
+    const my = ++picTok;
+    if (!run) { nowImg = aheadImg = null; paintPictures(); return; }
+    let a;
+    if (done() && which !== 'x') {
+      const [x, plain] = await Promise.all([frame(-1, 'x'), frame(-1, 'plain')]);
+      if (my !== picTok || dead) return;
+      if (!plain) { toast('No plain picture for this run: generate again with the Stack on', 'error'); which = 'x'; barRead(); a = x; }
+      else a = which === 'plain' ? plain : x && difference(x, plain);
+    } else a = await frame(done() ? -1 : step, 'x');
+    const b = await frame(mapStep(), 'x0');
+    if (my !== picTok || dead) return;                                // a late answer: the slider has moved on
+    nowImg = a; aheadImg = b;
+    root.querySelector('.dt-now').setAttribute('aria-label', `Picture: ${nowName()}`);
+    paintPictures(); loadMaps();
+  }
+
+  // ---------- maps of the blocks and of the words
+  const ask = url => {
+    if (!answers.has(url)) {
+      if (answers.size > 100) answers.clear();
+      answers.set(url, api(url).catch(e => { answers.delete(url); toast(e.message, 'error'); return null; }));
+    }
+    return answers.get(url);
+  };
+  async function loadMaps() {
+    if (!run) return;
+    const k = mapStep(), n = st.structure?.layers?.length || 1, v = version;
+    const [m, w] = await Promise.all([ask(`/api/dit/maps?step=${k}&v=${v}`), ask(`/api/dit/words?step=${k}&layers=0-${n - 1}&v=${v}`)]);
+    if (dead || k !== mapStep() || v !== version) return;
+    mapData = m; wordData = w;
+    scene3d?.paintMaps(); paintPictures();
+  }
+
+  // ---------- the words
+  function buildWords() {
+    const toks = run?.tokens || [], key = JSON.stringify(toks);
+    words.hidden = !toks.length;
+    if (key === shownWords) return;
+    shownWords = key; kept = hovered = null;
+    words.innerHTML = toks.map((t, i) => `<button type="button" data-i="${i}" aria-pressed="false" title="Word ${i}: hover to see where the picture looks at it, click to keep it">${esc(String(t).trim() || '␣')}</button>`).join('');
+  }
+  function hoverWord(i) { if (i === hovered) return; hovered = i; paintPictures(); }
+  const wordOf = e => { const b = e.target.closest('[data-i]'); return b ? +b.dataset.i : null; };
+  words.addEventListener('pointerover', e => { if (e.pointerType !== 'touch') hoverWord(wordOf(e)); });
+  words.addEventListener('pointerleave', () => hoverWord(null));
+  words.addEventListener('focusin', e => { if (e.target.matches(':focus-visible')) hoverWord(wordOf(e)); });
+  words.addEventListener('focusout', () => hoverWord(null));
+  words.addEventListener('click', e => {
+    const i = wordOf(e); if (i == null) return;
+    kept = kept === i ? null : i; hovered = null;
+    words.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.i === kept)));
+    paintPictures(); scene3d?.requestRender();
+  });
+  words.addEventListener('keydown', e => {
+    if (e.ctrlKey || e.metaKey) return;
+    e.stopPropagation();                                             // the scene's arrows and WASD are not for this list
+    const d = /Down|Right/.test(e.key) ? 1 : /Up|Left/.test(e.key) ? -1 : 0, all = [...words.children];
+    if (d) { e.preventDefault(); all[Math.max(0, Math.min(all.length - 1, all.indexOf(document.activeElement) + d))]?.focus(); }
+  });
+
+  // ---------- a picture token -> the position number a Stack edit uses
+  document.addEventListener('focusin', e => { if (e.target.name === 'positions') positions = e.target; }, {signal: abort.signal});
+  function pickToken(u, v) {                                          // u, v in 0..1 from the top left of the picture
+    if (!run?.grid) return;
+    const [h, w] = run.grid, r = Math.max(0, Math.min(h - 1, Math.floor(v * h))), c = Math.max(0, Math.min(w - 1, Math.floor(u * w)));
+    const pos = run.tokens.length + r * w + c;
+    if (positions?.isConnected && !positions.disabled) {
+      const have = positions.value.split(',').map(s => s.trim()).filter(s => /^-?\d+$/.test(s));
+      positions.value = [...new Set([...have, String(pos)])].join(',');
+      positions.dispatchEvent(new Event('input', {bubbles: true})); positions.dispatchEvent(new Event('change', {bubbles: true}));
+      toast(`Square (${r},${c}) = position ${pos}, added to positions`, 'ok');
+    } else {
+      navigator.clipboard?.writeText(String(pos)).catch(() => {});
+      toast(`Square (${r},${c}) = position ${pos} (copied)`, 'ok');
+    }
+  }
+  root.querySelector('.dt-now').addEventListener('click', e => { const r = e.target.getBoundingClientRect(); pickToken((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height); });
+
+  // ---------- the bar
+  function estimate() {
+    const steps = Math.max(1, +form.elements.steps.value || 1);
+    if (!run?.seconds) { est.textContent = 'The first prompt takes longer: the text encoder has to be read.'; return; }
+    const per = run.seconds / run.steps, s = per * steps;
+    est.textContent = `About ${s < 90 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`} (${+per.toFixed(1)} s per step at ${run.size} px)`;
+  }
+  function barRead() {
+    stepsRow.hidden = !run;
+    if (!run) return;
+    slider.max = nSteps(); slider.value = step;
+    read.textContent = done() ? 'finished' : `step ${step + 1} of ${nSteps()}`;
+    slider.setAttribute('aria-valuetext', read.textContent);
+    const p = root.querySelector('[data-b=play]'); p.textContent = playTimer ? '⏸' : '▶';
+    seg.hidden = !edited();
+    seg.querySelectorAll('button').forEach(b => { const onIt = done() && b.dataset.w === which; b.classList.toggle('on', onIt); b.setAttribute('aria-pressed', String(onIt)); });
+    root.querySelector('figcaption').textContent = nowName();
+    scene3d?.names();
+  }
+  function stopPlay() { clearTimeout(playTimer); playTimer = 0; barRead(); }
+  function goStep(k) {
+    if (!run) return;
+    step = Math.max(0, Math.min(nSteps(), k)); barRead();
+    clearTimeout(goTimer); goTimer = setTimeout(showStep, 60);
+  }
+  function togglePlay() {
+    if (playTimer) return stopPlay();
+    if (!run) return;
+    if (done()) step = -1;
+    const tick = async () => {
+      step++; barRead();
+      await showStep();
+      if (done()) stopPlay(); else if (playTimer) playTimer = setTimeout(tick, 320);
+    };
+    playTimer = setTimeout(tick, 0); barRead();
+  }
+  stepsRow.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.b === 'play') togglePlay();
+    else if (b.dataset.b) { stopPlay(); goStep(step + (b.dataset.b === 'next' ? 1 : -1)); }
+    else if (b.dataset.w) { stopPlay(); which = b.dataset.w; step = nSteps(); barRead(); showStep(); }
+  });
+  slider.addEventListener('input', () => { const k = +slider.value; stopPlay(); goStep(k); });
+  more.addEventListener('click', () => { const open = form.classList.toggle('dt-open'); more.setAttribute('aria-expanded', String(open)); });
+  form.elements.steps.addEventListener('input', estimate);
+  form.addEventListener('keydown', e => { if (!e.ctrlKey && !e.metaKey) e.stopPropagation(); });
+
+  function progress() {
+    go.disabled = busy; go.textContent = busy ? 'Generating…' : 'Generate';
+    jobEl.hidden = !busy; est.hidden = busy;
+    if (!busy) return;
+    const p = Math.round((job?.progress || 0) * 100);
+    jobEl.querySelector('i').style.width = `${p}%`;
+    jobEl.querySelector('.dt-jobtext').textContent = [job?.desc || 'starting', `${p}%`, job?.eta ? `${Math.round(job.eta)} s left` : ''].filter(Boolean).join(' · ');
+    jobEl.querySelector('.dt-cancel').disabled = !job?.id;
+  }
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    if (busy) return;
+    const f = form.elements, num = k => f[k].value.trim() === '' ? first(k) : +f[k].value;
+    const inputs = {prompt: f.prompt.value, negative: f.negative.value, size: +f.size.value, steps: num('steps'), guidance: num('guidance'), seed: num('seed'), compare_stack: true};
+    busy = true; job = null; stopPlay(); progress();
+    try {
+      await runTool('text_to_image', inputs, j => { job = j; if (!dead) progress(); });
+    } catch (err) { toast(/cancel/i.test(err.message) ? 'Generation cancelled' : err.message, /cancel/i.test(err.message) ? '' : 'error'); }
+    busy = false; if (!dead) { progress(); refresh(); }
+  });
+  jobEl.querySelector('.dt-cancel').addEventListener('click', () => job?.id && cancelJob(job.id).catch(e => toast(e.message, 'error')));
+
+  async function refresh() {
+    const my = ++stateTok;
+    let s; try { s = await api('/api/dit/state'); } catch { return; }
+    if (my !== stateTok || dead) return;
+    const key = s.run ? `${s.version}.${JSON.stringify(s.run)}` : '';
+    if (key === refresh.key) return;
+    refresh.key = key;
+    const fresh = !run;
+    run = s.run; version = s.version ?? 0;
+    images.clear(); answers.clear(); mapData = wordData = null;
+    if (run) {
+      step = run.steps; which = 'x';
+      if (fresh) for (const k of Object.keys(DEFAULTS)) form.elements[k].value = run[k] ?? first(k);
+    }
+    buildWords(); placeWords(); estimate(); barRead(); showStep(); scene3d?.paintMaps();
+  }
+
+  // ---------- the 3D part: scene.js calls build() inside its own build
+  store.sceneExtra = {
+    build({world, label, pick, modelOnly, detail, xEnd, layout, SLAB, STREAM, requestRender, legend}) {
+      const S = Math.max(18, Math.min(56, xEnd * .13)), front = -12 - S / 2, back = xEnd + 13 + S / 2;
+      const board = (c, x, oid) => {
+        const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+        const s = new THREE.Sprite(new THREE.SpriteMaterial({map: tex, toneMapped: false, fog: false}));
+        s.scale.set(S, S, 1); s.position.set(x, S / 2 + 1, 0); s.userData = oid; world.add(s); pick.push(s);
+        return s;
+      };
+      const small = phone.matches;                      // a phone shows the pictures in the card only
+      const pics = small ? [] : [board(now, front, {aria: 'The picture at this step: click a square for its position number', click: uv => pickToken(uv.x, 1 - uv.y)}),
+        board(ahead, back, {aria: 'The picture the model is heading for (its prediction of the finished picture)'})];
+      modelOnly.push(...pics);                                          // closer in they would fill the screen: the card shows them there
+      const name = small ? null : label(new THREE.Vector3(front, 0, 0), nowName(), {cls: 'dt-name', under: true, when: l => l === 'model'});
+      if (!small) label(new THREE.Vector3(back, 0, 0), 'heading for', {cls: 'dt-name', under: true, when: l => l === 'model'});
+      const faces = [], face = (i, w, h, pos, turn) => {
+        const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({side: THREE.DoubleSide, toneMapped: false, transparent: true, opacity: .94}));
+        m.position.copy(pos); m.rotation.y = turn; m.raycast = () => {}; m.visible = false; m.userData.block = i; world.add(m); faces.push(m);
+        return m;
+      };
+      for (const [i, lay] of Object.entries(layout)) {
+        const x = (lay.x0 + lay.x1) / 2;
+        modelOnly.push(face(+i, 13.4, 13.4, new THREE.Vector3(x - SLAB.w / 2 - .06, STREAM.y, 0), -Math.PI / 2));        // on the plate, seen from the front end
+        detail.push(face(+i, 7, 7, new THREE.Vector3(x, STREAM.y + 12, 0), 0));                                          // Layer view: a tile above the block
+      }
+      const paintMaps = () => {
+        for (const m of faces) {
+          const b = mapData?.blocks?.find(x => x.index === m.userData.block);
+          m.userData.empty = !b;
+          if (!b) { m.visible = false; continue; }
+          const tex = new THREE.CanvasTexture(heat(b.w, b.h, bytes(b.data)));
+          tex.magFilter = THREE.NearestFilter; tex.colorSpace = THREE.SRGBColorSpace;
+          m.material.map?.dispose(); m.material.map = tex; m.material.needsUpdate = true;
+          m.visible = m.userData.on ?? false;                 // set by level(), after this build
+        }
+        requestRender();
+      };
+      scene3d = {
+        requestRender,
+        paintPictures() { pics.forEach(p => { p.material.map.needsUpdate = true; }); requestRender(); },
+        paintMaps,
+        names() { if (name) name.textContent = nowName(); requestRender(); },
+        front: pics[0], faces, S,
+        boxes: small ? [] : [new THREE.Box3(new THREE.Vector3(front - S * 1.05, -2, -1), new THREE.Vector3(front + S / 2, S + 1, 1)),       // room for the words beside the picture
+          new THREE.Box3(new THREE.Vector3(back - S / 2, -2, -1), new THREE.Vector3(back + S / 2, S + 1, 1))],
+      };
+      legend.push({title: 'The picture', rows: [
+        ['linear-gradient(90deg,#6a4a24,#f3c46d,#ffecc4)', 'Golden map', 'on a block: what it adds to each square of the picture at this step (brighter = more; each block has its own scale)'],
+        ['#8b867c', 'Front picture', 'the picture at this step, with the prompt\'s words beside it: hover a word to see where the picture looks at it, click to keep it'],
+        ['#8b867c', 'Back picture', 'what the model is heading for: its guess at the finished picture']]});
+      paintMaps(); requestAnimationFrame(() => { if (!dead) paintPictures(); });
+      return {top: STREAM.y + 16, boxes: scene3d.boxes};
+    },
+    /** After the level of detail was applied: a face with no map stays hidden. */
+    level(model) {
+      if (deep === model) { deep = !model; placeWords(); }
+      for (const m of scene3d?.faces || []) { m.userData.on = m.visible; if (m.userData.empty) m.visible = false; }
+    },
+    /** Every drawn frame: the words stay beside the front picture (desktop). */
+    frame(camera, W, H) {
+      if (inCard() || words.hidden || !scene3d) return;
+      const p = scene3d.front.position.clone().project(camera);
+      const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0).multiplyScalar(scene3d.S / 2);
+      const q = scene3d.front.position.clone().sub(right).project(camera);
+      const left = (q.x + 1) / 2 * W, cy = (1 - p.y) / 2 * H, half = (p.x - q.x) / 2 * W;
+      const seen = p.z < 1 && left + 2 * half > 0 && left < W && cy > 0 && cy < H;
+      words.style.visibility = seen ? '' : 'hidden';
+      if (!seen) return;
+      const top = (document.querySelector('#scene .sc-ctl')?.offsetHeight || 36) + 20;
+      words.style.maxHeight = `${Math.max(80, H - top - 12)}px`;
+      const w = words.offsetWidth, h = words.offsetHeight;
+      words.style.transform = `translate(${Math.round(Math.max(8, left - w - 8))}px, ${Math.round(Math.max(top, Math.min(H - h - 8, cy - h / 2)))}px)`;
+    },
+  };
+  store.emit('sceneExtra');
+
+  on('stack', () => { estimate(); barRead(); });
+  on('jobs', () => { if (!busy && !(st.jobs || []).some(j => j.status === 'running')) refresh(); });
+  on('runs', () => refresh());
+  window.addEventListener('wb:toolresult', () => refresh(), {signal: abort.signal});
+  paintPictures(); placeWords(); estimate(); barRead(); progress(); refresh();
+
+  return {destroy() {
+    dead = true; abort.abort(); offs.forEach(f => f()); dockSize.disconnect();
+    clearTimeout(playTimer); clearTimeout(goTimer);
+    store.sceneExtra = null; scene3d = null;
+    root.remove(); words.remove(); el.classList.remove('dit-on'); el.style.removeProperty('--dt-h');
+    store.emit('sceneExtra');
+  }};
+}
