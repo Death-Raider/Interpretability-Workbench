@@ -10,11 +10,12 @@ from pydantic import BaseModel, Field
 from ..core import db, persist
 from ..core.gen import generate
 from ..core.registry import tool
-from ..core.session import SESSION
+from ..core.session import MODEL_FILES, SESSION
 
 
 class LoadIn(BaseModel):
-    source: str = Field("Qwen/Qwen3-0.6B", description="HF repo id, huggingface.co link, local folder, or an uploaded .zip name")
+    source: str = Field("Qwen/Qwen3-0.6B", description="HF repo id, huggingface.co link, local folder, an uploaded .zip name, "
+                                                   "or a .safetensors / .gguf file (opened view-only)")
     device: Literal["auto", "cuda", "cpu"] = "auto"
     dtype: Literal["bfloat16", "float16", "float32"] = "bfloat16"
     restore: bool = Field(False, description="bring back the Stack, image and LoRAs you last had on this model")
@@ -35,12 +36,16 @@ def load_model(inp: LoadIn, ctx):
         # the zip may hold one top folder
         cfgs = list(dest.rglob("model_index.json")) or list(dest.rglob("config.json"))     # a diffusers pipeline: its root
         src = str(cfgs[0].parent if cfgs else dest)
+    if up.is_file() and src.lower().endswith(MODEL_FILES):      # an uploaded model file
+        src = str(up)
     ctx.log(f"loading {src} ...")
     persist.flush()     # the old model's last change, before it is gone
     info = SESSION.load(src, None if inp.device == "auto" else inp.device, inp.dtype)   # raises: the old model stays
     persist.drop_for_new_model()   # edits and adapters are tied to the old model's layers and modules
     text = f"Loaded {info['source']} on {info['device']}"
-    if inp.restore:
+    if info.get("kind") == "file":
+        text = f"Opened {Path(info['source']).name} for viewing only ({info['file_kind']}, {info['size_gb']} GB): nothing runs."
+    elif inp.restore:
         r = persist.restore()
         if r is None:
             text += ("\nNothing is saved for this model yet." if persist.is_on() else
@@ -64,6 +69,13 @@ def model_info(inp: NoIn, ctx):
     info = SESSION.info()
     if not info["loaded"]:
         return {"text": "no model loaded", "data": info}
+    if SESSION.kind == "file":
+        mf = SESSION.model
+        fmts = ", ".join(f"{k} {v / 1e9:.2f} GB" for k, v in sorted(info["formats"].items(), key=lambda x: -x[1]))
+        text = (f"{Path(info['source']).name}: view only\n{info['file_kind']}, {info['arch'] or 'unknown architecture'}, "
+                f"{info['size_gb']} GB, {len(mf.names())} tensors, {info['params_M']} M parameters\nformats: {fmts or 'none'}")
+        rows = [[p["id"], p["n"], p["tensors"], round(p["numel"] / 1e6, 2)] for p in info["parts"]]
+        return {"text": text, "data": info, "table": {"columns": ["part", "blocks", "tensors", "params (M)"], "rows": rows}}
     L = SESSION.layers[0]
     rows = [[n, type(m).__name__, round(sum(p.numel() for p in m.parameters()) / 1e6, 2)]
             for n, m in L.named_children()]

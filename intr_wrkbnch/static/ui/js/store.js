@@ -2,6 +2,7 @@
 // Views never keep their own copy of server state: they read store.state and re-render on events.
 import {api, runTool} from './api.js';
 import {toast} from './ui.js';
+import {prepareFile} from './modelfile.js';
 
 const listeners = {};
 export const OVERLAY_TYPES = ['trajectory', 'rotation'];       // artifact types drawn above the model, controlled by the overlay list
@@ -91,7 +92,7 @@ export function parseId(id) {
 /** Where a stack edit sits, as a short label: "L5" (language-model layer), "V5" (vision block), "proj" (the projector). Text-only models always get "L<n>". */
 export const modelKind = () => store.state.model?.kind || (store.state.model?.vlm ? 'vlm' : 'lm');
 /** Does this tool work on the loaded kind of model? ('lm' covers text and vision-language models) */
-export const kindOk = t => !t?.kinds || t.kinds.includes(modelKind() === 'unet' ? 'unet' : 'lm');
+export const kindOk = t => !t?.kinds || t.kinds.includes(['unet', 'file'].includes(modelKind()) ? modelKind() : 'lm');
 export const unitOf = i => store.state.structure?.layers?.[i]?.unit;
 /** [0,1,2,5] -> '0-2,5' */
 export function stepsText(steps) {
@@ -137,7 +138,7 @@ export async function loadStatic() {
 }
 
 export async function loadStructure() {
-  try { store.set('structure', await api('/api/model/structure')); }
+  try { const s = await api('/api/model/structure'); store.set('structure', s.kind === 'file' ? prepareFile(s) : s); }
   catch (e) { store.set('structure', null); console.warn('structure:', e.message); }
 }
 
@@ -178,7 +179,7 @@ let lastModelKey = null;
 export async function poll() {
   try {
     const s = await api('/api/status');
-    const key = s.model.loaded ? `${s.model.source}|${s.model.n_layers}` : 'none';
+    const key = s.model.loaded ? `${s.model.source}|${s.model.n_layers}${s.model.part ? `|${s.model.part}` : ''}` : 'none';
     store.set('model', s.model);
     if (s.restored) broughtBack(s.restored);
     if (JSON.stringify(s.stack) !== JSON.stringify(store.state.stack)) store.set('stack', s.stack);

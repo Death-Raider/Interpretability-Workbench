@@ -1,0 +1,28 @@
+/* Model files opened view-only (js/modelfile.js): the top bar mark, the Part menu, the library section and inspector lists. */
+.model-btn.file { max-width: 30ch; min-width: 0; }
+#view-only { white-space: nowrap; color: var(--text-2); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; font-size: var(--fs-xs); }
+#view-only[hidden] { display: none; }
+#app.view-only .sc-over { display: none; }      /* lines of old runs belong to models that can run */
+#app.view-only #status-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sc-part { max-width: 220px; }
+.sc-part[hidden] { display: none; }
+.mf-row.mf-open .main { background: var(--accent-soft); box-shadow: inset 2px 0 var(--accent); }
+.mf-row.mf-bad .main { opacity: .5; cursor: not-allowed; }
+.mf-row .rname { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; direction: ltr; }
+.mf-folder { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-s); padding: 2px var(--sp-2); }
+.mf-folder > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; color: var(--text-2); }
+.mf-add { display: flex; gap: var(--sp-1); padding: var(--sp-1) var(--sp-2); }
+.mf-add input { flex: 1; min-width: 0; }
+.mf-hint { white-space: normal; }
+.mf-list button { max-width: 100%; text-align: left; overflow-wrap: anywhere; }
+.mf-list button.on { color: var(--accent); }
+.mf-rest { max-height: 160px; overflow: auto; }
+.wv-failed .vk-side, .wv-failed .wv-ctl, .wv-failed .wv-frame, .wv-failed .vk-key, .wv-failed .wv-read, .wv-failed .insp-ro { display: none !important; }
+@media (max-width: 760px) {
+  #view-only { order: 0; }
+  .model-btn.file { direction: ltr; max-width: none; }
+  .sc-part { max-width: 140px; }
+}
+.sl.mf-run { color: var(--text-2); font-size: var(--fs-m); letter-spacing: .12em; text-transform: uppercase; pointer-events: none; }
+.sl.mf-run.latent { color: #ffd27a; }
+.panel-lib .mf-row button.main { padding: 3px var(--sp-2); }

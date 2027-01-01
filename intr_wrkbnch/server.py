@@ -26,6 +26,7 @@ from .core import db
 from .core import judging
 from .core import persist
 from .core import lora as _lora
+from .tools import modelfile_tools as _mft
 from .core.hooks import STACK
 from .core.registry import JOBS, TOOLS, get_run, run_tool
 from .core.session import SESSION, UNET_SITES
@@ -115,6 +116,16 @@ def _locked(fn):
     return wrapper
 
 
+def _needs_run(fn):
+    """Endpoints that run the model: an open model file gets the view-only message."""
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        if SESSION.kind == "file":
+            raise HTTPException(400, str(SESSION.view_only()))
+        return fn(*args, **kwargs)
+    return wrapper
+
+
 def _model_state():
     """What a cached forward pass depends on, besides its own arguments."""
     return (SESSION.source, id(SESSION.model), _lora.state_key(), str(STACK.describe()))
@@ -166,6 +177,52 @@ def dataset_image(name: str, file: str, maxpx: int = 320, raw: bool = False):
     raise HTTPException(404, f"no picture {file!r} in dataset {name!r}")
 
 
+class _FileView:
+    """One tensor of an open model file, as the weight views see it: a 2-D view that is read only when asked for."""
+
+    def __init__(self, name: str):
+        mf = SESSION.model
+        if name not in mf.names():
+            from intr_wrkbnch.core.structure import file_names
+            name = file_names().get(name, name)
+        if name not in mf.names():
+            raise ValueError(f"no parameter {name!r}")
+        self.name, self.logical, self.dtype = name, tuple(mf.shape(name)), mf.fmt(name)
+        n = _math.prod(self.logical)
+        if not n:
+            raise ValueError(f"{name} is empty")
+        dims = list(self.logical)
+        while len(dims) > 2 and dims[0] == 1:
+            dims.pop(0)
+        self.flat = len(dims) < 2                    # a vector
+        self.shape = (1, n) if self.flat else (dims[0], n // dims[0])
+
+    def grid(self):
+        """A vector as the squarest A x B grid, like the norm weights of a loaded model."""
+        if self.flat:
+            n = self.shape[1]
+            A = max(d for d in range(1, _math.isqrt(n) + 1) if n % d == 0)
+            self.shape = (A, n // A)
+        return self
+
+    def dim(self):
+        return 2
+
+    def full(self):
+        return SESSION.model.tensor(self.name).reshape(self.shape)
+
+    def window(self, r0: int, r1: int):
+        """Rows r0..r1 of the view; only those are read when the view's rows are the tensor's own."""
+        if not self.flat and self.logical[0] == self.shape[0]:
+            return SESSION.model.rows(self.name, r0, r1).reshape(-1, self.shape[1])
+        return self.full()[r0:r1]
+
+
+def _pid(p):
+    """What tells one tensor's cached numbers from another's."""
+    return (SESSION.source, SESSION.image_version) if isinstance(p, _FileView) else id(p)
+
+
 def _param(name: str):
     """A parameter by name. The 3D views name layer weights 'model.layers.N...'; other layouts (LLaVA's
     model.language_model.layers, GPT-2's transformer.h, ...) are mapped onto the loaded model's real layer path."""
@@ -183,6 +240,8 @@ def _param(name: str):
 def model_tensor(name: str, r0: int = 0, c0: int = 0, rows: int = 16, cols: int = 16):
     """A real slice of one parameter (rows x cols from (r0, c0)) plus whole-tensor stats. Read-only."""
     import torch
+    if SESSION.kind == "file":
+        return _file_slice(name, r0, c0, max(1, min(rows, 64)), max(1, min(cols, 64)))
     p = _param(name)
     t = p.detach()
     t2 = t if t.dim() == 2 else t.reshape(t.shape[0], -1) if t.dim() == 4 and SESSION.kind == "unet" else t.reshape(1, -1)
@@ -194,6 +253,26 @@ def model_tensor(name: str, r0: int = 0, c0: int = 0, rows: int = 16, cols: int 
             "stats": {"mean": float(f.mean()), "std": float(f.std()), "min": float(f.min()), "max": float(f.max()),
                       "norm": float(torch.linalg.vector_norm(f))},
             "note": "values are the stored weights; LoRA adapters and stack edits are not merged into them"}
+
+
+_STATS_CACHE: dict = {}
+
+
+def _file_slice(name: str, r0: int, c0: int, rows: int, cols: int) -> dict:
+    """model_tensor on an open file: the whole tensor is read once for its statistics, later windows read only their rows."""
+    import torch
+    v = _FileView(name)
+    key, full = (v.name, _pid(v)), None
+    if key not in _STATS_CACHE:
+        f = full = v.full()
+        if len(_STATS_CACHE) > 512:
+            _STATS_CACHE.clear()
+        _STATS_CACHE[key] = {"mean": float(f.mean()), "std": float(f.std()) if f.numel() > 1 else 0.0, "min": float(f.min()),
+                             "max": float(f.max()), "norm": float(torch.linalg.vector_norm(f))}
+    r = max(0, min(r0, v.shape[0]))
+    sl = (full[r:r + rows] if full is not None else v.window(r, min(r + rows, v.shape[0])))[:, c0:c0 + cols]
+    return {"name": name, "shape": list(v.logical), "dtype": v.dtype, "r0": r0, "c0": c0, "values": sl.tolist(),
+            "stats": _STATS_CACHE[key], "note": f"values are read from {Path(SESSION.source).name}, unpacked to float32"}
 
 
 _SCALE_CACHE: dict = {}
@@ -294,6 +373,9 @@ def _block_stats(key, t2, fy, fx, thr):
 
 def _view2d(name: str, expert: int):
     """(parameter, the tensor shown, its 2-D view): what the weight views draw for a parameter name."""
+    if SESSION.kind == "file":
+        v = _FileView(name).grid()
+        return v, v, v
     p = _param(name)
     t = p.detach()
     if t.dim() == 3:                                # fused expert weights (E, out, in): one expert's matrix
@@ -319,9 +401,11 @@ def model_tensor_top(name: str, expert: int = -1, k: int = 8):
     import torch
     p, _, t2 = _view2d(name, expert)
     k = max(1, min(k, 64))
-    key = (name, expert if p.dim() == 3 else -1, id(p), getattr(p, "_version", 0), k)       # _version moves when the weights are changed in place
+    key = (name, expert if p.dim() == 3 else -1, _pid(p), getattr(p, "_version", 0), k)       # _version moves when the weights are changed in place
     if key in _TOP_CACHE:
         return _TOP_CACHE[key]
+    if isinstance(t2, _FileView):
+        t2 = t2.full()
     R, C = t2.shape
     step = max(1, int(4e6) // C)
     best = where = None
@@ -377,9 +461,15 @@ def model_tensor_img(name: str, r0: int = 0, c0: int = 0, rows: int = 0, cols: i
     maxpx = max(16, min(maxpx, 1024))
     fy, fx = max(1, -(-rows // maxpx)), max(1, -(-cols // maxpx))     # each axis reduced on its own, so a 128256 x 2048 matrix is not squeezed to 2 px wide
     f = max(fy, fx) if fy == fx else 0
-    reg = t2[r0:r0 + rows, c0:c0 + cols]
-    scale, gmax = _tensor_scale((name, int(expert), id(p), tuple(t2.shape)), t2)
-    res = {"name": name, "shape": list(t.shape), "expert": expert if p.dim() == 3 else None, "n_experts": int(p.shape[0]) if p.dim() == 3 else None, "view": [int(R), int(C)], "dtype": str(t.dtype).replace("torch.", ""), "r0": r0, "c0": c0, "rows": rows, "cols": cols,
+    key = (name, int(expert), _pid(p), tuple(t2.shape))
+    if isinstance(t2, _FileView) and key in _SCALE_CACHE and not (mode == "mean" and (fy > 1 or fx > 1)):
+        reg = t2.window(r0, r0 + rows)[:, c0:c0 + cols]          # a small window of a file: read just its rows
+    else:
+        if isinstance(t2, _FileView):
+            t2 = t2.full()
+        reg = t2[r0:r0 + rows, c0:c0 + cols]
+    scale, gmax = _tensor_scale(key, t2)
+    res = {"name": name, "shape": list(getattr(t, "logical", t.shape)), "expert": expert if p.dim() == 3 else None, "n_experts": int(p.shape[0]) if p.dim() == 3 else None, "view": [int(R), int(C)], "dtype": str(t.dtype).replace("torch.", ""), "r0": r0, "c0": c0, "rows": rows, "cols": cols,
            "f": f if fy == fx else max(fy, fx), "fy": fy, "fx": fx, "scale": scale, "gmax": gmax}
     if mode == "mean":
         thr = float(thr)
@@ -388,7 +478,7 @@ def model_tensor_img(name: str, r0: int = 0, c0: int = 0, rows: int = 0, cols: i
             res.update({"blo": 0.0, "bhi": scale, "vscale": scale, "fmed": 0.0, "fhi": 1.0})
         else:
             v, m, fr, n_ge = _pool_mean(reg, fy, fx, thr)
-            res.update(_block_stats((name, int(expert), id(p), tuple(t2.shape)), t2, fy, fx, thr))
+            res.update(_block_stats(key, t2, fy, fx, thr))
         a = v.cpu().numpy()
         res.update({"h": int(a.shape[0]), "w": int(a.shape[1]), "absmax": gmax, "thr": thr, "n_ge": int(n_ge), "n_tot": int(rows * cols), "b64": base64.b64encode(a.astype(np.float16).tobytes()).decode(),
                     "mag": base64.b64encode(m.cpu().numpy().astype(np.float16).tobytes()).decode()})
@@ -425,6 +515,7 @@ def _pool_abs(v, k: int = 2048):
 
 @app.get("/api/model/act_img")
 @_locked
+@_needs_run
 def model_act_img(prompt: str = "The capital of France is", use_stack: bool = True):
     """Neuron activations of every layer at the LAST token of one prompt, for the scene's "see through" view. Per layer: attention heads (input of
     o_proj) and MLP neurons (input of down_proj), each pooled to <= 2048 values (largest |value| per block), float16 base64. One forward pass; cached."""
@@ -463,6 +554,7 @@ _SITE_CACHE: dict = {}
 
 @app.get("/api/model/site_out")
 @_locked
+@_needs_run
 def model_site_out(layer: int, site: str = "mlp_neurons", prompt: str = "The capital of France is", use_stack: bool = True, chat: bool = False):
     """What one component produced for a prompt, NOT pooled: every token x every unit (float16 base64, row-major T x n). Sites: mlp_neurons (input of
     down_proj, d_mlp units), attn_heads (input of o_proj, n_heads x head_dim units), attn_out / mlp_out (d_model). The weight inspector's "output" view
@@ -497,6 +589,7 @@ _UNIT_CACHE: dict = {}
 
 @app.get("/api/model/unit_tokens")
 @_locked
+@_needs_run
 def model_unit_tokens(layer: int, unit: int, site: str = "mlp_neurons", k: int = 8):
     """The tokens one MLP neuron writes toward / against: its column of the MLP down projection (times the weight of the norm applied to the MLP
     output before it is added, where the model has one), read through the unembedding the way direction_tokens does it. Stored weights only."""
@@ -553,6 +646,7 @@ _RES_CACHE: dict = {}
 
 @app.get("/api/model/resid_img")
 @_locked
+@_needs_run
 def model_resid_img(prompt: str = "The capital of France is", pos: int = -1, use_stack: bool = True, chat: bool = False):
     """The residual stream (resid_post) after every layer at ONE token position of a prompt, each as a 2048-vector for the scene's matrix tiles."""
     import base64
@@ -580,6 +674,7 @@ _SEQ_CACHE: dict = {}
 
 @app.get("/api/model/resid_seq")
 @_locked
+@_needs_run
 def model_resid_seq(prompt: str = "The capital of France is", cont: str = "", chat: bool = False, use_stack: bool = True, max_steps: int = 64):
     """Residual stream after every layer at the last prompt token and at every token of the continuation `cont` (what generate wrote),
     from ONE teacher-forced pass over prompt + continuation: the state the model had at each generation step."""
@@ -687,6 +782,7 @@ def _b64(v, dtype) -> str:
 
 @app.get("/api/model/vis_site_out")
 @_locked
+@_needs_run
 def model_vis_site_out(layer: int, site: str = "vis_mlp_neurons", patch: str = "max", use_stack: bool = True):
     """The vision counterpart of site_out, for the ACTIVE image: one value per unit of one vision block (vis_mlp_neurons = input of the MLP
     down projection, vis_attn_heads = input of the attention output projection, n_heads x head_dim), or with layer 0 per dim of the
@@ -724,6 +820,7 @@ def model_vis_site_out(layer: int, site: str = "vis_mlp_neurons", patch: str = "
 
 @app.get("/api/model/vis_unit_map")
 @_locked
+@_needs_run
 def model_vis_unit_map(layer: int, unit: int, site: str = "vis_mlp_neurons", use_stack: bool = True):
     """One unit's value at every patch of the active image (float32, rows x cols row-major), from the same cached run as vis_site_out.
     max = the value with the largest |value| (sign kept), argmax its [row, col], p99 = 99th percentile of |value|, share = the
@@ -745,6 +842,7 @@ def model_vis_unit_map(layer: int, unit: int, site: str = "vis_mlp_neurons", use
 
 @app.get("/api/model/vis_act_img")
 @_locked
+@_needs_run
 def model_vis_act_img(use_stack: bool = True):
     """act_img for the vision encoder, for the "see through" view: per block the attention head inputs and the MLP neurons, each the
     signed largest over the image's patches, pooled to <= 2048 values (heads: pooled inside each head), plus the projector's output."""
@@ -777,6 +875,7 @@ _VIS_RESID_CACHE: dict = {}
 
 @app.get("/api/model/vis_resid")
 @_locked
+@_needs_run
 def model_vis_resid(patch: str = "", use_stack: bool = True):
     """The residual stream of the VISION encoder for the active image (vision-language models): runs only the vision tower
     (+ projector) once. Per block K: the per-patch L2 norm map of vis_resid_post (float32, R*C, row-major) and the d-dim residual
@@ -863,6 +962,7 @@ _MOE_CACHE: dict = {}
 
 @app.get("/api/model/moe_routing")
 @_locked
+@_needs_run
 def model_moe_routing(prompt: str = "The capital of France is", chat: bool = False, use_stack: bool = True):
     """For every mixture-of-experts layer: which experts each prompt token was routed to, and with what weight.
     Read from the routers' own outputs during one real forward pass (so stack edits are included)."""
@@ -918,6 +1018,7 @@ _EXACT_CACHE: dict = {}
 
 @app.get("/api/model/moe_expert_act")
 @_locked
+@_needs_run
 def model_moe_expert_act(layer: int, prompt: str = "The capital of France is", token: int = -1, use_stack: bool = True, expert: int = -1):
     """Every expert's hidden ("neuron") activations in one MoE layer for ONE token: act(gate(x)) * up(x), where x is the block's real
     input captured during a forward pass. Includes experts the router did not pick (what they WOULD compute). Matrix (experts, hidden), float16.
@@ -972,6 +1073,24 @@ def model_moe_expert_act(layer: int, prompt: str = "The capital of France is", t
     return out
 
 
+# ---------- model files (view only) ----------
+@app.get("/api/modelfiles")
+def modelfiles():
+    return _mft.listing()
+
+
+@app.post("/api/modelfiles/folder")
+def modelfiles_folder(body: dict = Body(...)):
+    _mft.set_folder(str(body.get("path", "")), bool(body.get("remove")))
+    return _mft.listing()
+
+
+@app.post("/api/model/part")
+def model_part(body: dict = Body(...)):
+    with _model_free():
+        return SESSION.set_part(str(body.get("part", "")))
+
+
 @app.get("/api/status")
 def status():
     return {"model": SESSION.info(), "stack": STACK.user_view(), "tool_load_errors": _tools.LOAD_ERRORS,
@@ -1017,6 +1136,7 @@ _NORM_TEXTS = ["The weather today is", "I went to the market and bought some bre
 
 @app.get("/api/resid_norm")
 @_locked
+@_needs_run
 def resid_norm(layer: int, site: str = "resid_post"):
     """Typical activation size at (layer, site): mean L2 norm over the tokens of a few neutral sentences (token 0 skipped,
     it is an attention sink with a huge norm), plain model, no stack. Used to turn 'coef' into 'x typical size' in forms.
@@ -1063,6 +1183,7 @@ def _u8(a, lo: float, hi: float) -> str:
 
 
 @app.get("/api/diffusion/state")
+@_needs_run
 def diffusion_state():
     from intr_wrkbnch.core import diffusion
     _need_unet()
@@ -1070,6 +1191,7 @@ def diffusion_state():
 
 
 @app.get("/api/diffusion/frame")
+@_needs_run
 def diffusion_frame(step: int = 0, which: str = "x", i: int = 0):
     from fastapi.responses import Response
     diffusion, run = _need_run()
@@ -1084,6 +1206,7 @@ def diffusion_frame(step: int = 0, which: str = "x", i: int = 0):
 
 @app.get("/api/diffusion/maps")
 @_locked
+@_needs_run
 def diffusion_maps(step: int = 0, i: int = 0):
     """RMS over channels of every unit's output, per position."""
     from intr_wrkbnch.core import diffusion
@@ -1100,6 +1223,7 @@ def diffusion_maps(step: int = 0, i: int = 0):
 
 @app.get("/api/diffusion/site_out")
 @_locked
+@_needs_run
 def diffusion_site_out(layer: int, site: str = "block_out", step: int = 0, k: int = 24, i: int = 0):
     from intr_wrkbnch.core import diffusion
     _need_unet()
@@ -1252,6 +1376,8 @@ def choices(kind: str):
         types = [t for t in kind.split(":", 1)[1].split(",") if t]
         return [{"value": a["id"], "label": f"#{a['id']} {a['name']}" + (f" [{a['type']}]" if len(types) > 1 else "")}
                 for t in types for a in db.list_artifacts(t)]
+    if kind == "parts":
+        return [{"value": p["id"], "label": f"{p['title']} ({p['n']})"} for p in SESSION.info().get("parts", [])]
     if kind == "layers":
         if SESSION.kind == "unet":
             return [{"value": i, "label": f"{i} {u['label']}"} for i, u in enumerate(SESSION.unet_units())]

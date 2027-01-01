@@ -18,7 +18,11 @@ KIND = {"norm": ("norm",), "attn": ("attn", "attention"), "mlp": ("mlp", "feed_f
 
 
 def _kind(name: str, mod: torch.nn.Module) -> str:
-    n = f"{name.rsplit('.', 1)[-1]} {type(mod).__name__}".lower()
+    return _kind_of(name, type(mod).__name__)
+
+
+def _kind_of(name: str, type_name: str) -> str:
+    n = f"{name.rsplit('.', 1)[-1]} {type_name}".lower()
     for k, keys in KIND.items():
         if any(s in n for s in keys):
             return k
@@ -234,7 +238,79 @@ def _trace_unet() -> dict:
                      "scheduler": SESSION.info()["scheduler"], "levels": len(cfg.block_out_channels)}}
 
 
+# ---------------------------------------------------------------- model files, view only (docs/PLAN_1.2.1.md)
+_GROUPS = {"attn": ("Attention", "attn"), "cross_attn": ("Cross-attention", "attn"), "mlp": ("MLP", "mlp"),
+           "conv": ("Convolutions", "other"), "mod": ("Modulation", "other"), "norm": ("Norms", "norm"), "act": ("Activations", "act"),
+           "other": ("Other", "other")}
+
+
+def _leaves(modules: list[str]) -> dict:
+    """module path inside a block -> a short name that is unique in the block (parents are added on a clash or a bare number)."""
+    def last(m, k):
+        return ".".join(m.split(".")[-k:])
+    depth = {m: 2 if m.rsplit(".", 1)[-1].isdigit() else 1 for m in modules}
+    while True:
+        names = [last(m, depth[m]) for m in modules]
+        clash = [m for m, n in zip(modules, names) if names.count(n) > 1 and depth[m] < len(m.split("."))]
+        if not clash:
+            return dict(zip(modules, names))
+        for m in clash:
+            depth[m] += 1
+
+
+def _file_block(mf, block: dict) -> list[dict]:
+    """The group nodes of one block, in the node format of text models."""
+    groups = []
+    for g in block["groups"]:
+        mods: dict = {}
+        for full in g["tensors"]:
+            rel = full.removeprefix(block["prefix"] + ".")
+            mod, _, short = rel.rpartition(".")
+            if not mod:
+                mod, short = rel, "weight"
+            mods.setdefault(mod, {})[short] = full
+        groups.append((g["name"], mods))
+    leaf = _leaves([m for _, mods in groups for m in mods])
+    out = []
+    for name, mods in groups:
+        title, kind = _GROUPS.get(name, (name, "other"))
+        kids = []
+        for mod, tensors in mods.items():
+            shapes = {s: list(mf.shape(n)) for s, n in tensors.items()}
+            nd = len(shapes.get("weight", next(iter(shapes.values()))))
+            typ = "Norm" if name == "norm" else {2: "Linear", 4: "Conv2d", 5: "Conv3d"}.get(nd, "Parameter")
+            kids.append({"name": f"{name}.{leaf[mod]}", "type": typ, "kind": "norm" if name == "norm" else _kind_of(leaf[mod], typ),
+                         "params": shapes, "tensors": tensors, "fmt": {s: mf.fmt(n) for s, n in tensors.items()},
+                         "children": [], "ran": True})
+        out.append({"name": name, "type": title, "kind": kind, "params": {}, "children": kids, "ran": True})
+    return out
+
+
+def _trace_file() -> dict:
+    mf, part = SESSION.model, SESSION.part
+    layers = []
+    for i, b in enumerate(mf.blocks(part) if part else []):
+        layers.append({"index": i, "label": str(b.get("label", i)), **({"side": b["side"]} if b.get("side") else {}),
+                       "modules": _file_block(mf, b)})
+    rest = [{"name": n, "shape": list(mf.shape(n)), "fmt": mf.fmt(n)} for n in (mf.rest(part) if part else mf.names())]
+    return {"kind": "file", "model": SESSION.info(), "part": part, "layers": layers, "rest": rest}
+
+
+def file_names() -> dict:
+    """'model.layers.N.group.leaf.weight' (how the weight view asks) -> the tensor's name in the open file."""
+    return {f"model.layers.{L['index']}.{c['name']}.{s}": full for L in structure()["layers"] for g in L["modules"]
+            for c in g["children"] for s, full in c["tensors"].items()}
+
+
 def structure() -> dict:
+    if SESSION.kind == "file":
+        with SESSION.lock:
+            key = (SESSION.source, id(SESSION.model), SESSION.part, SESSION.image_version)
+            if key not in _CACHE:
+                out = _trace_file()
+                _CACHE.clear()
+                _CACHE[key] = out
+            return _CACHE[key]
     SESSION.require()
     key = (SESSION.source, id(SESSION.model))
     if key in _CACHE:

@@ -3,6 +3,7 @@
 import {post, del, cancelJob, toggleEdit, removeEdit} from './api.js';
 import {store, editClass, stackWhere, stackSite, poll, loadDatasets, kindOk, modelKind, stepsText} from './store.js';
 import {$, esc, toast, confirmDialog, shortModel, ago} from './ui.js';
+import {fileSection, fileActions, initFileLib, fileName, formatList} from './modelfile.js';
 
 const ART_SECTIONS = [  // [key, title, short label, artifact type]
   ['model', 'Saved models', 'Model'], ['moe_patch', 'MoE training', 'MoE'], ['transcoder', 'Transcoders', 'TC'], ['clt', 'Cross-layer transcoders', 'CLT'], ['crosscoder', 'Crosscoders', 'CC'], ['sae', 'SAEs', 'SAE'], ['lora', 'LoRAs', 'LoRA'],
@@ -10,6 +11,7 @@ const ART_SECTIONS = [  // [key, title, short label, artifact type]
   ['snapshot', 'Snapshots', 'Snap'], ['trajectory', 'Trajectories', 'Traj'], ['rotation', 'Rotations', 'Rot'], ['stack', 'Saved stacks', 'Stack'], ['tools', 'Tools', 'Tools'],
 ];
 const EYE_TYPES = ['transcoder', 'clt', 'crosscoder', 'sae', 'graph', 'trajectory', 'rotation'];
+let filesOpen = null;           // null = as the server says (open once a folder is set)
 const openLib = new Set(['model', 'moe_patch', 'transcoder', 'clt', 'crosscoder', 'sae', 'lora']);
 const openLive = new Set(['stack', 'model', 'loras', 'jobs']);
 let filter = '';
@@ -95,6 +97,12 @@ function section(open, key, title, count, total, body) {
 
 function renderLib(el) {
   const st = store.state, icons = [], secs = [];
+  const mf = fileSection(filter);
+  if (mf) {
+    if (filesOpen === null && mf.open) openLib.add(filesOpen = 'files');
+    icons.push(`<button class="ico" data-act="ico" data-key="files" title="Model files (${mf.total})"><b>Files</b><span class="num">${mf.total}</span></button>`);
+    if (!filter || mf.count) secs.push(section(openLib, 'files', 'Model files', mf.count, mf.total, mf.body));
+  }
   for (const [key, title, short] of ART_SECTIONS) {
     let count, total, body;
     if (key === 'dataset') {
@@ -134,7 +142,9 @@ function stackRow(iv) {
 
 function modelBody(m) {
   if (!m?.loaded) return '<p class="empty">no model loaded</p>';
-  const kv = m.kind === 'unet' ? [['source', shortModel(m.source)], ['class', m.class], ['units', m.n_layers], ['channels', `up to ${m.d_model}`], ['picture', `${[m.sample_size].flat()[0]} px · ${m.in_channels} ch`],
+  const kv = m.kind === 'file' ? [['file', fileName(m.source)], ['kind', m.file_kind], ['arch', m.arch], ['blocks', m.n_layers], ['size', m.size_gb != null ? `${m.size_gb} GB` : null],
+    ['format', formatList(m.formats).join(', ')], ['run', 'view only']]
+    : m.kind === 'unet' ? [['source', shortModel(m.source)], ['class', m.class], ['units', m.n_layers], ['channels', `up to ${m.d_model}`], ['picture', `${[m.sample_size].flat()[0]} px · ${m.in_channels} ch`],
     ['scheduler', m.scheduler], ['params', m.params_M != null ? `${m.params_M} M` : null], ['device', m.device], ['dtype', m.dtype]]
     : [['source', shortModel(m.source)], ['class', m.class], ['layers', m.n_layers], ['d_model', m.d_model], ['heads', `${m.n_heads} (${m.n_kv_heads} kv)`],
     ['vocab', m.vocab], ['params', m.params_M != null ? `${m.params_M} M` : null], ['device', m.device], ['dtype', m.dtype]];
@@ -235,6 +245,7 @@ async function guarded(fn, okMsg) {
 }
 
 const actions = {
+  ...fileActions,
   go: d => store.select(d.id),
   eye: d => store.toggleShown(+d.aid),
   ivtoggle: d => guarded(() => toggleEdit(+d.iid)),
@@ -356,4 +367,5 @@ export function initPanels(liveEl, libEl) {
   store.on('artifacts', refreshDatasets);
   store.on('runs', refreshDatasets);
   lib(); live(); hist(); mark(); refreshDatasets();
+  initFileLib(libEl, withMark(lib));
 }

@@ -65,16 +65,19 @@ let uid = 0;                                                  // radio groups of
 
 export function weightView(name, shape, w) {
   // fused mixture-of-experts weights are (experts, out, in): show one expert's matrix at a time, chosen from a dropdown
-  const E = shape.length === 3 ? shape[0] : 0;
+  const file = store.state.structure?.kind === 'file';                // a view-only file: nothing can be edited
+  const E = shape.length === 3 && !file ? shape[0] : 0;
   let expert = E ? Math.min(E - 1, Math.max(0, +(store.state.expertHint ?? 0) || 0)) : -1;
   if (E) shape = shape.slice(1);
   let R, C;
+  const dims = shape.slice(); while (file && dims.length > 2 && dims[0] === 1) dims.shift();      // a file's 3-D+ weight (a convolution): first axis x the rest, as the server cuts it
   if (shape.length === 2) [R, C] = shape;
+  else if (file && dims.length > 2) { R = dims[0]; C = dims.slice(1).reduce((a, b) => a * b, 1); }
   else { const n = shape.reduce((a, b) => a * b, 1); let A = Math.floor(Math.sqrt(n)); while (n % A) A--; R = A; C = n / A; }   // a vector is shown as the squarest A x B grid
-  const asGrid = shape.length !== 2;
-  const editable = shape.length === 2 && name.endsWith('.weight') && !E;
+  const asGrid = file ? dims.length < 2 : shape.length !== 2;
+  const editable = !file && shape.length === 2 && name.endsWith('.weight') && !E;
   const heads = headLayout(name, shape);
-  const [yName, xName, yWord, xWord] = axisNames(name, asGrid), zname = `wvz${++uid}`;
+  const [yName, xName, yWord, xWord] = file && !asGrid ? ['row (output)', 'column (input)', 'row', 'column'] : axisNames(name, asGrid), zname = `wvz${++uid}`;
   const box = el('div', 'insp-tensor wv');
   box.innerHTML = `
     <div class="vk-cols">
@@ -111,7 +114,7 @@ export function weightView(name, shape, w) {
     <div class="insp-stats muted wv-meta"></div>
     <p class="insp-ro"><span class="tag">${editable ? 'edits go to the Stack' : 'read-only'}</span> ${editable
       ? 'Changing a weight adds it to a list of pending edits; "Confirm changes" puts the list on the Stack as one removable item. The stored weights are never rewritten.'
-      : (E ? 'Fused expert weights are read-only here for now.' : 'This tensor cannot be edited here.')}</p>`;
+      : (file ? 'The stored weights of a view-only file.' : E ? 'Fused expert weights are read-only here for now.' : 'This tensor cannot be edited here.')}</p>`;
   const q = s => box.querySelector(s);
   const cv = q('.wv-cv'), ctx = cv.getContext('2d'), load = q('.wv-loading'), read = q('.wv-read'), main = q('.vk-main'), side = q('.vk-side'), stage = q('.wv-stage'),
     thrIn = q('.thr'), thrV = q('.thrv'), meta = q('.wv-meta'), selBox = q('.wv-sel'), pendBox = q('.wv-pend'), topBox = q('.wv-top'), keyBox = q('.vk-key'), hs = q('.head');
@@ -132,11 +135,11 @@ export function weightView(name, shape, w) {
 
   function stacked() {                                        // weight edits already on the Stack for this tensor
     const out = [];
-    for (const iv of store.state.stack || []) if (iv.kind === 'weight_edit' && normName(iv.params?.param) === normName(name)) for (const [r, c, d] of iv.params.edits || []) out.push([r, c, d, iv.enabled]);
+    for (const iv of (!file && store.state.stack) || []) if (iv.kind === 'weight_edit' && normName(iv.params?.param) === normName(name)) for (const [r, c, d] of iv.params.edits || []) out.push([r, c, d, iv.enabled]);
     return out;
   }
 
-  const fail = e => { load.hidden = false; load.classList.add('err'); load.textContent = e.message; };
+  const fail = e => { if (file && !D) box.classList.add('wv-failed'); load.hidden = false; load.classList.add('err'); load.textContent = e.message; };
   async function fetchRegion() {
     const my = ++tok; load.hidden = false; load.classList.remove('err'); load.textContent = 'loading…';
     layout(); maxpx = wantPx();
@@ -364,7 +367,7 @@ export function weightView(name, shape, w) {
   // MLP weights: a row of gate/up_proj or a column of down_proj IS one neuron, so offer neuron-level Stack edits too
   // vision blocks: the same box on site vis_mlp_neurons (block number after the encoder's layers path), without the token lists
   const vm = isVisName(name) ? unwrap(name).slice(visPath().length + 1).match(/^(\d+)\.mlp\.((gate|up|down)_proj|(linear_)?fc[12])\.weight$/) : null;
-  const mlpM = vm ? [vm[0], vm[1], vm[3] || (vm[2].endsWith('2') ? 'down' : 'up')] : isVisName(name) ? null : name.match(/\.layers\.(\d+)\.mlp\.(gate|up|down)_proj\.weight$/);
+  const mlpM = file ? null : vm ? [vm[0], vm[1], vm[3] || (vm[2].endsWith('2') ? 'down' : 'up')] : isVisName(name) ? null : name.match(/\.layers\.(\d+)\.mlp\.(gate|up|down)_proj\.weight$/);
   const site = vm ? 'vis_mlp_neurons' : 'mlp_neurons', tag = vm ? 'V' : 'L';
   function neuronBox() {
     if (!mlpM || !sel) return '';

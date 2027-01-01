@@ -56,9 +56,11 @@ class ToolSpec:
     def check_kind(self):
         """Refuse a model of the wrong kind. Nothing loaded passes: the tool's own require() says so."""
         kind = SESSION.kind
+        if kind == "file" and self.kinds is not None and "file" not in self.kinds:
+            raise SESSION.view_only(self.title)
         if self.kinds is None or SESSION.model is None or ("lm" if kind == "vlm" else kind) in self.kinds:
             return
-        on = "language models" if "lm" in self.kinds else "image UNets"
+        on = "language models" if "lm" in self.kinds else "image UNets" if "unet" in self.kinds else "open model files"
         got = "an image UNet" if kind == "unet" else "a language model"
         raise ValueError(f"{self.title} works on {on}; the loaded model is {got}")
 

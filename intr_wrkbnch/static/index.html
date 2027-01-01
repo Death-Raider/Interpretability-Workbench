@@ -156,7 +156,7 @@ async function runQuiet(name, inputs) {
 }
 
 const isVlm = () => !!STATUS?.model?.vlm;
-const modelKind = () => STATUS?.model?.kind === 'unet' ? 'unet' : 'lm';      // which tools and fields fit the loaded model
+const modelKind = () => ['unet', 'file'].includes(STATUS?.model?.kind) ? STATUS.model.kind : 'lm';      // which tools and fields fit the loaded model
 const visSite = v => typeof v === 'string' && (v.startsWith('vis_') || v === 'proj_out');
 
 // ---------------- guide / lessons ----------------
@@ -745,7 +745,8 @@ async function refresh() {
       STRUCT = m.vlm ? await api('/api/model/structure').catch(() => null) : null;
       drawTools();
     }
-    let h = m.loaded ? `<b>${esc(m.source)}</b><br>${m.n_layers} layers · d=${m.d_model} · ${esc(m.device)}${m.vlm ? ' · vision' : ''}` : '<b>no model loaded</b>';
+    let h = !m.loaded ? '<b>no model loaded</b>' : m.kind === 'file' ? `<b>${esc(m.source)}</b><br>view only · ${esc(m.file_kind)} · ${m.n_layers} blocks · ${m.size_gb} GB`
+      : `<b>${esc(m.source)}</b><br>${m.n_layers} layers · d=${m.d_model} · ${esc(m.device)}${m.vlm ? ' · vision' : ''}`;
     if (Object.keys(s.tool_load_errors).length) h += `<div class="err">tool load errors: ${esc(JSON.stringify(s.tool_load_errors))}</div>`;
     setHtml($('model'), h);
     if (s.restored && !saidRestored) { saidRestored = true; broughtBack(s.restored); }
