@@ -4,6 +4,15 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.1.1] - 2027-01-01
+
+Documentation only. No code changes apart from the version number.
+
+### Changed
+
+- README: new top with badges, install steps, what is new in 1.1, a table of tools, contents and the road to 2.0.
+- ROADMAP: new order. Image diffusion comes first, then VAEs, DiT and video models. Text diffusion moves to 2.1. Added a table of checks per model family.
+
 ## [1.1.0] - 2026-12-25
 
 ### Added
@@ -108,7 +117,8 @@ First release, on PyPI as `interpretability-workbench`.
 - Verification against TransformerLens on Qwen3-0.6B: 48 of 48 comparisons within tolerance ([docs/VERIFICATION.md](docs/VERIFICATION.md)).
 - The in-app Learning tab with lessons, and guides for every tool.
 
-[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v0.1.0...v1.0.0

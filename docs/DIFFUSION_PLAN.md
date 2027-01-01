@@ -1,7 +1,7 @@
-# Plan: text diffusion language models (3.x)
+# Plan: text diffusion language models (2.1)
 
 Status: plan only, nothing built. Written 2026-12-20 against transformers 5.26.0 in `.venv`.
-Scope: text diffusion LMs. Image diffusion (UNet / DiT) is a later line and is not covered here.
+Scope: text diffusion LMs. Image diffusion (UNet / DiT) comes earlier (see [ROADMAP.md](../ROADMAP.md)) and is not covered here.
 
 ## 1. What is actually installed
 
