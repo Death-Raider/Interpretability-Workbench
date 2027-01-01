@@ -14,15 +14,15 @@ import {decodeF32, colorKey} from './viewkit.js';
 const FOV = 35, MS = 450, PIC = 15, VK = 1.1, SEE = ['blocks', 'feature maps', 'weights'];
 const HOME = new THREE.Vector3(-0.44, 0.2, 1).normalize();       // three-quarter from the front-left, like the text scene, a bit flatter: the U reads as a U
 const OPEN_DIR = new THREE.Vector3(-0.45, 0.3, 1).normalize();
-const FILL = {res: '#2b3a2d', attn: '#4a3440', samp: '#43381f', io: '#2f2d2a', norm: '#2d2b28', emb: '#243540'};
-const EDGE = {res: '#8fc98f', attn: '#e0a0bd', samp: '#d9bd84', io: '#a8a296', norm: '#9d9282', emb: '#7fb8d8'};
-const MAP_RAMP = [[12, 14, 20], [30, 74, 112], [52, 148, 134], [164, 212, 112], [252, 248, 220]];
+export const FILL = {res: '#2b3a2d', attn: '#4a3440', samp: '#43381f', io: '#2f2d2a', norm: '#2d2b28', emb: '#243540'};
+export const EDGE = {res: '#8fc98f', attn: '#e0a0bd', samp: '#d9bd84', io: '#a8a296', norm: '#9d9282', emb: '#7fb8d8'};
+export const MAP_RAMP = [[12, 14, 20], [30, 74, 112], [52, 148, 134], [164, 212, 112], [252, 248, 220]];
 const HOT_RAMP = ['#1b1a19', '#6a4a24', '#f3c46d', '#ff6b7d'];
 const KEYS = [['wheel', 'zoom to the cursor'], ['drag', 'orbit'], ['right / middle drag, WASD QE', 'pan'], ['click a unit', 'open it into its parts'], ['double-click', 'look at that spot closely'],
   ['arrows', 'move from part to part'], ['[ ]  ·  Space', 'previous / next step  ·  play'], ['Home', 'whole U'], ['Esc', 'close the last thing opened'], ['?', 'this panel']];
 
-const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+export const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+export const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
 /** What the step bar shows now; the inspector's feature maps follow it. */
 export const uview = {step: 0, i: 0, key: '', n_steps: 0, timesteps: []};
@@ -30,21 +30,275 @@ const stepEvent = () => window.dispatchEvent(new CustomEvent('wb:unetstep'));
 
 // ---------------------------------------------------------------- small pictures
 
-function ramp(t, stops) {
+export function ramp(t, stops) {
   const x = Math.max(0, Math.min(1, t)) * (stops.length - 1), i = Math.min(stops.length - 2, x | 0), f = x - i;
   return stops[i].map((v, k) => v + (stops[i + 1][k] - v) * f);
 }
-function paint(w, h, fn) {                                       // fn(i) -> [r, g, b]
+export function paint(w, h, fn) {                                       // fn(i) -> [r, g, b]
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   const g = c.getContext('2d'), im = g.createImageData(w, h);
   for (let i = 0; i < w * h; i++) { const [r, gg, b] = fn(i); im.data.set([r, gg, b, 255], i * 4); }
   g.putImageData(im, 0, 0); return c;
 }
-const diverging = (v, mx) => { const t = Math.pow(Math.min(1, Math.abs(v) / (mx || 1)), .7), [r, g, b] = v >= 0 ? [90, 190, 255] : [255, 150, 70]; return [16 + (r - 16) * t, 17 + (g - 17) * t, 20 + (b - 20) * t]; };
-function pixelTexture(canvas) {
+export const diverging = (v, mx) => { const t = Math.pow(Math.min(1, Math.abs(v) / (mx || 1)), .7), [r, g, b] = v >= 0 ? [90, 190, 255] : [255, 150, 70]; return [16 + (r - 16) * t, 17 + (g - 17) * t, 20 + (b - 20) * t]; };
+export function pixelTexture(canvas) {
   const t = new THREE.CanvasTexture(canvas); t.magFilter = THREE.NearestFilter; t.minFilter = THREE.LinearFilter; t.generateMipmaps = false; t.colorSpace = THREE.SRGBColorSpace; return t;
 }
-const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+export const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+
+// ---------------------------------------------------------------- the stage: plates, camera, framing, labels. Shared with the image VAE view (imgvae.js)
+
+export const thickness = ch => Math.max(.5, Math.min(2.2, .35 + .45 * Math.log2(Math.max(32, ch) / 32)));
+export const lineOf = (pts, color, opacity) => new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({color, transparent: true, opacity, depthWrite: false}));
+export const corners = b => [b.min.x, b.max.x].flatMap(X => [b.min.y, b.max.y].flatMap(Y => [b.min.z, b.max.z].map(Z => new THREE.Vector3(X, Y, Z))));
+
+/** o = {root, stage, canvas, labelsEl, tip, bar (bottom bar), signal, buildLabels(), pickables()} */
+export function stageKit({root, stage, canvas, labelsEl, tip, bar, signal, buildLabels, pickables}) {
+  const renderer = new THREE.WebGLRenderer({canvas, antialias: true});
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(css('--bg'));
+  let glow = null; { const ex = renderer.extensions; if (ex.has('EXT_color_buffer_float') || ex.has('EXT_color_buffer_half_float')) glow = new Glow(renderer); }
+  const camera = new THREE.PerspectiveCamera(FOV, 1, .5, 5000);
+  camera.position.copy(HOME).multiplyScalar(200);
+  scene.add(new THREE.HemisphereLight(0xf1ece2, 0x0a0a0a, 1.35));
+  const sun = new THREE.DirectionalLight(0xffffff, 1.5); sun.position.set(-40, 80, 60); scene.add(sun);
+  const controls = new OrbitControls(camera, canvas);
+  controls.enableZoom = false; controls.minDistance = 2; controls.maxDistance = 3000;
+  controls.mouseButtons = {LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN};
+  controls.screenSpacePanning = true; controls.panSpeed = 1.3; controls.maxPolarAngle = Math.PI * .92;
+  canvas.addEventListener('pointerdown', e => { controls.enableZoom = e.pointerType === 'touch'; }, {capture: true});
+  canvas.addEventListener('wheel', () => { controls.enableZoom = false; }, {capture: true});
+
+  const cell = (() => {                                            // the text scene's perforated glass: one faint inset cell, tiled over every face
+    const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d');
+    g.fillStyle = '#77736c'; g.fillRect(0, 0, 64, 64); g.fillStyle = '#fff'; g.beginPath(); g.roundRect(6, 6, 52, 52, 12); g.fill();
+    const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
+  })();
+
+  let need = false, tween = null, userMoved = false, dead = false;
+  const requestRender = () => { if (!need && !dead) { need = true; requestAnimationFrame(frame); } };
+  function frame(now) {
+    need = false; if (dead) return;
+    if (tween) {
+      const k = tween.ms ? Math.max(0, Math.min(1, (now - tween.t0) / tween.ms)) : 1, e = k < .5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2;
+      controls.target.lerpVectors(tween.a.t, tween.b.t, e); camera.position.lerpVectors(tween.a.p, tween.b.p, e); camera.lookAt(controls.target);
+      if (k < 1) requestRender(); else tween = null;
+    }
+    if (glow) { try { glow.render(scene, camera); } catch (e) { glow.dispose(); glow = null; renderer.setRenderTarget(null); renderer.render(scene, camera); } } else renderer.render(scene, camera);
+    placeLabels();
+  }
+  controls.addEventListener('change', () => { if (!tween) requestRender(); });
+  const userCam = () => { tween = null; userMoved = true; };
+  function flyTo(target, dist, dir) {
+    const d = (dir ? dir.clone() : camera.position.clone().sub(controls.target)).normalize();
+    tween = {t0: performance.now(), ms: reduced.matches ? 0 : MS, a: {t: controls.target.clone(), p: camera.position.clone()}, b: {t: target.clone(), p: target.clone().add(d.multiplyScalar(dist))}};
+    requestRender();
+  }
+
+  function mat(color, extra = {}) { return new THREE.MeshStandardMaterial({color, map: cell, roughness: .55, metalness: .15, ...extra}); }
+  /** A glass plate, thickness along x; sIn != sOut makes the tapered plate of a sampler. */
+  function plate(t, sIn, sOut, fill, edge) {
+    const g = new THREE.BoxGeometry(t, 1, 1), pos = g.attributes.position, uv = g.attributes.uv;
+    for (let i = 0; i < pos.count; i++) { const s = pos.getX(i) < 0 ? sIn : sOut; pos.setXYZ(i, pos.getX(i), pos.getY(i) * s, pos.getZ(i) * s); }
+    g.computeVertexNormals();
+    const s = Math.max(sIn, sOut);
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * Math.max(1, Math.round(s / 1.1)), uv.getY(i) * Math.max(1, Math.round(s / 1.1)));
+    const m = new THREE.Mesh(g, mat(fill));
+    const lines = new THREE.LineSegments(new THREE.EdgesGeometry(g, 20), new THREE.LineBasicMaterial({color: edge, transparent: true, opacity: .9}));
+    m.add(lines); m.userData = {edge: lines, base: edge, fill};
+    return m;
+  }
+  /** The picture drawn on the camera side of a plate (feature map / weights). */
+  function face(m, t, s, canvasImg) {
+    let f = m.userData.face;
+    if (!f) {
+      f = m.userData.face = new THREE.Mesh(new THREE.PlaneGeometry(s * .94, s * .94), new THREE.MeshBasicMaterial({toneMapped: false}));
+      f.rotation.y = -Math.PI / 2; f.position.x = -t / 2 - .04; f.raycast = () => {}; m.add(f);
+    }
+    f.material.map?.dispose(); f.material.map = pixelTexture(canvasImg); f.material.needsUpdate = true; f.visible = true;
+  }
+
+  // ---------- framing
+  /** Fit world points into the free part of the stage (under the toolbar, above the step bar, beside the inspector window when `beside`). */
+  function framePoints(pts, dir, beside) {
+    const sr = stage.getBoundingClientRect(), w = sr.width || 800, h = sr.height || 600, aspect = w / h, t = Math.tan(FOV * Math.PI / 360);
+    const d = (dir ? dir.clone() : camera.position.clone().sub(controls.target)).normalize();
+    const r = new THREE.Vector3(0, 1, 0).cross(d).normalize(), u = d.clone().cross(r).normalize();
+    let left = 0, right = w;                                         // an inspector window over one side: use the wider rest
+    let sheet = 0;                                                    // a phone: the window is a sheet along the bottom
+    for (const q of beside ? [...document.querySelectorAll('.insp')].map(x => x.getBoundingClientRect()) : []) {
+      if (q.width <= 0 || q.height <= 80 || q.right <= sr.left || q.left >= sr.right) continue;
+      if (q.width >= w * .9) { sheet = Math.max(sheet, sr.bottom - q.top + 4); continue; }
+      const l = q.left - sr.left - 10 - left, r = right - (q.right - sr.left + 10);
+      if (l >= r) right = Math.min(right, Math.max(left + w * .45, q.left - sr.left - 10)); else left = Math.max(left, Math.min(right - w * .45, q.right - sr.left + 10));
+    }
+    const top = Math.min(h * .2, (root.querySelector('.sc-ctl').offsetHeight || 36) + 18), bot = Math.max(Math.min(h * .35, (bar.offsetHeight || 60) + 26), Math.min(h * .72, sheet));
+    const cx = (left + right) / w - 1, cy = (bot - top) / h, hx = (right - left) / w * .95, hy = (1 - (top + bot) / h) * .98;     // free region in NDC: centre, half size
+    const c = pts.reduce((a, p) => a.add(p), new THREE.Vector3()).divideScalar(pts.length), q = new THREE.Vector3();
+    let dist = 200;
+    for (let pass = 0; pass < 12; pass++) {                           // perspective: correct the centre and the distance until the picture sits in the region
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (const p of pts) { q.copy(p).sub(c); const z = Math.max(1, dist - q.dot(d)), X = q.dot(r) / (z * t * aspect), Y = q.dot(u) / (z * t); x0 = Math.min(x0, X); x1 = Math.max(x1, X); y0 = Math.min(y0, Y); y1 = Math.max(y1, Y); }
+      c.addScaledVector(r, (x0 + x1) / 2 * dist * t * aspect).addScaledVector(u, (y0 + y1) / 2 * dist * t);
+      dist = Math.max(8, dist * Math.max((x1 - x0) / 2 / hx, (y1 - y0) / 2 / hy));
+    }
+    flyTo(c.addScaledVector(r, -cx * dist * t * aspect).addScaledVector(u, -cy * dist * t), dist, d);
+  }
+
+  // ---------- labels (DOM, projected; a label that would collide with a more important one is left out)
+  let labels = [], labelsStale = true;
+  function label(text, pos, {cls = '', prio = 1, oid = null, title = '', keep = false} = {}) {
+    const node = document.createElement(oid ? 'button' : 'span');
+    node.className = `sl ${cls}`; node.textContent = text; if (title) node.title = title;
+    if (oid) { node.type = 'button'; node.dataset.oid = oid; node.tabIndex = -1; }
+    labelsEl.append(node); labels.push({node, pos, prio, keep});
+  }
+  const labelsDirty = () => { labelsStale = true; requestRender(); };
+  function placeLabels() {
+    if (labelsStale) { labels = []; labelsEl.textContent = ''; labelsStale = false; buildLabels(); }
+    const W = stage.clientWidth, H = stage.clientHeight, v = new THREE.Vector3(), taken = [];
+    const show = labels.map(l => {
+      const p = l.pos(); if (!p) return {l, off: true};
+      v.copy(p).project(camera);
+      return {l, off: v.z > 1 || Math.abs(v.x) > 1.05 || Math.abs(v.y) > 1.05, x: (v.x + 1) / 2 * W, y: (1 - v.y) / 2 * H};
+    });
+    for (const s of [...show].sort((a, b) => b.l.prio - a.l.prio)) {
+      const node = s.l.node; node.hidden = s.off; if (s.off) continue;
+      const w = s.l.w ||= node.offsetWidth, h = s.l.h ||= node.offsetHeight, x = node.classList.contains('un-pic') ? Math.max(w / 2 + 2, Math.min(W - w / 2 - 2, s.x)) : s.x;      // picture names stay on screen
+      const box = [x - w / 2, s.y, x + w / 2, s.y + h];
+      if (!s.l.keep && taken.some(t => box[0] < t[2] + 2 && box[2] > t[0] - 2 && box[1] < t[3] && box[3] > t[1])) { node.hidden = true; continue; }
+      taken.push(box); node.style.transform = `translate(${Math.round(box[0])}px, ${Math.round(s.y)}px)`;
+    }
+  }
+
+  // ---------- the pointer in the world, the wheel, the pan keys
+  const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+  ray.params.Line = {threshold: .5};
+  const cast = e => { const r = canvas.getBoundingClientRect(); ndc.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1); ray.setFromCamera(ndc, camera); };
+  const hitPoint = e => {
+    cast(e);
+    const h = ray.intersectObjects(pickables(), false)[0]; if (h) return h.point;
+    return ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -controls.target.z), new THREE.Vector3());
+  };
+  let zoomPend = 0, zoomP = null, zoomRaf = 0;
+  function zoomTick() {
+    zoomRaf = 0; if (tween || dead) { zoomPend = 0; return; }
+    const step = Math.abs(zoomPend) < 1e-3 ? zoomPend : zoomPend * .22; zoomPend -= step;
+    const d = camera.position.distanceTo(controls.target), k = Math.max(2 / d, Math.min(3000 / d, Math.exp(step)));
+    if (zoomP && Math.abs(k - 1) > 1e-6) { camera.position.sub(zoomP).multiplyScalar(k).add(zoomP); controls.target.sub(zoomP).multiplyScalar(k).add(zoomP); controls.update(); requestRender(); }
+    if (Math.abs(zoomPend) > 1e-4) zoomRaf = requestAnimationFrame(zoomTick); else zoomPend = 0;
+  }
+  window.addEventListener('wheel', e => { if (e.target !== canvas) { zoomPend = 0; tip.hidden = true; } }, {capture: true, passive: true, signal});
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault(); tip.hidden = true;
+    let dy = e.deltaMode === 1 ? e.deltaY * 33.4 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+    if (!dy || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    userCam();
+    dy = Math.max(-240, Math.min(240, dy)) * (e.ctrlKey ? 5 : 1);
+    const p = hitPoint(e), dist = camera.position.distanceTo(controls.target);
+    zoomP = p && p.distanceTo(camera.position) < dist * 6 ? p : controls.target.clone();
+    zoomPend += dy * .0016; if (!zoomRaf) zoomRaf = requestAnimationFrame(zoomTick);
+  }, {passive: false});
+
+  function pan(k) {                                                  // WASD / QE
+    const step = camera.position.distanceTo(controls.target) * .08, right = new THREE.Vector3().setFromMatrixColumn(camera.matrix, 0), up = new THREE.Vector3(0, 1, 0);
+    const mv = k === 'a' ? right.multiplyScalar(-step) : k === 'd' ? right.multiplyScalar(step) : up.multiplyScalar(k === 'w' || k === 'e' ? step : -step);
+    userCam(); controls.target.add(mv); camera.position.add(mv); controls.update(); requestRender();
+  }
+
+  let last = '';
+  const ro = new ResizeObserver(() => {
+    const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h || dead) return;
+    renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); if (glow) { glow.size(); glow.strength = w < 600 ? .18 : .45; }
+    const size = `${w}x${h}`, changed = size !== last;
+    last = size; watcher(w, h, changed);
+    if (changed) labels.forEach(l => { l.w = l.h = 0; });
+    requestRender();
+  });
+  let watcher = () => {};
+  function disposeTree(o) { o.traverse(c => { if (c.isSprite) return; c.geometry?.dispose(); for (const m of [].concat(c.material || [])) { if (m.map && m.map !== cell) m.map.dispose(); m.dispose(); } }); }
+
+  return {renderer, scene, camera, controls, cell, plate, face, ray, cast, hitPoint, requestRender, flyTo, userCam, framePoints, label, labelsDirty, pan, disposeTree,
+    get userMoved() { return userMoved; }, set userMoved(v) { userMoved = v; },
+    stopFly: () => { tween = null; }, snap: () => { if (tween) tween.ms = 0; },
+    watch(fn) { watcher = fn; ro.observe(stage); },
+    dispose() { dead = true; ro.disconnect(); cancelAnimationFrame(zoomRaf); controls.dispose(); disposeTree(scene); cell.dispose(); glow?.dispose(); renderer.dispose(); renderer.forceContextLoss(); }};
+}
+
+/** Arrow keys move the focus along the labelled parts, left to right. */
+export function arrowFocus(e, labelsEl) {
+  if (!['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'].includes(e.key)) return false;
+  const vis = [...labelsEl.querySelectorAll('button:not([hidden])')].sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+  if (!vis.length) return false;
+  e.preventDefault(); vis[Math.max(0, Math.min(vis.length - 1, vis.indexOf(document.activeElement) + (/Right|Down/.test(e.key) ? 1 : -1)))].focus({preventScroll: true});
+  return true;
+}
+
+// ---------------------------------------------------------------- an opened unit: its real parts, left to right, with what is added where
+
+export const leafs = mods => mods.flatMap(m => m.children?.length ? leafs(m.children) : [m]);
+export const partLabel = p => p.replace(/^(resnet|attn|sampler)\./, '').replace(/\.0$/, '').replace('to_', '').replace('time_emb_proj', 'time emb').replace('group_norm', 'attn norm').replace('conv_shortcut', 'shortcut 1×1');
+
+/** The parts of unit i as plates in a new group of `scene`; the plates are added to `pick`. -> {i, w, group, parts, marks, k} */
+export function buildParts({i, u, layer, plate, scene, pick}) {
+  const parts = leafs(layer.modules || []).filter(m => Object.keys(m.params || {}).length);
+  const group = new THREE.Group(), list = [], lines = [], marks = [];
+  const byName = re => parts.filter(m => re.test(m.name));
+  const short = byName(/shortcut/), emb = byName(/time_emb/), qkv = byName(/to_[qkv]$|\.(query|key|value)$/), out = byName(/to_out|proj_attn/);
+  const attn = parts.filter(m => m.name.startsWith('attn') && !qkv.includes(m) && !out.includes(m));
+  const res = parts.filter(m => !m.name.startsWith('attn') && !short.includes(m) && !emb.includes(m));
+  let x = 0;
+  const line = (pts, color = '#cfc9bd', opacity = .6) => lines.push({pts: pts.map(p => new THREE.Vector3(...p)), color, opacity});
+  const ring = (rx, text) => { const r = new THREE.Mesh(new THREE.TorusGeometry(.55, .09, 8, 32), new THREE.MeshBasicMaterial({color: '#e8e2d0'})); r.position.set(rx, 0, 0); r.rotation.y = -.5; group.add(r); marks.push({x: rx, y: -1.3, text}); };
+  const put = (m, px, py, kind, h, w) => {
+    const mesh = plate(w, h, h, FILL[kind], EDGE[kind]); mesh.position.set(px, py, 0); group.add(mesh);
+    mesh.userData.oid = `mod:${i}:${m.name}`; mesh.userData.part = m; mesh.userData.t = w; mesh.userData.s = h;
+    list.push({mesh, m, x: px, y: py - h / 2}); pick.push(mesh);
+  };
+  const chain = (m, kind) => {
+    const norm = /norm/.test(m.name), w = norm ? .35 : .9, h = norm ? 3.6 : 4.8;
+    line([[x, 0, 0], [x + 2.2, 0, 0]]); x += 2.2;
+    put(m, x + w / 2, 0, norm ? 'norm' : kind, h, w); x += w;
+  };
+  if (u.skip_ch) { x += 1; ring(x, `concat skip · ${u.skip_ch} ch`); x += .6; }
+  const start = x;
+  for (const m of res) {
+    chain(m, m.name.startsWith('sampler') ? 'samp' : 'res');
+    if (/conv1$/.test(m.name) && emb.length) {
+      line([[x, 0, 0], [x + 2, 0, 0]]); x += 2; ring(x, '+ time');
+      emb.forEach(e => { put(e, x, -5.4, 'emb', 2.4, .7); line([[x, -4.2, 0], [x, -.6, 0]], EDGE.emb, .9); });
+      x += .55;
+    }
+  }
+  if (u.type === 'res' || u.type === 'res+attn') {
+    line([[x, 0, 0], [x + 2.2, 0, 0]]); x += 2.2; ring(x, '+ shortcut');
+    const a = start + .4, mid = (a + x) / 2, top = 5.4;
+    line([[a, 0, 0], [a, top, 0], [x, top, 0], [x, .6, 0]], EDGE.res, .65);
+    short.forEach(m => put(m, mid, top, 'res', 2.4, .6));
+    if (!short.length) marks.push({x: mid, y: top + .9, text: 'shortcut (unchanged input)'});
+    x += .55;
+  }
+  if (qkv.length || out.length) {
+    line([[x, 0, 0], [x + 1.2, 0, 0]]); x += 1.2; const from = x;
+    attn.forEach(m => chain(m, 'attn'));
+    line([[x, 0, 0], [x + 1.4, 0, 0]]); x += 1.4; const fork = x; x += 2.2;
+    qkv.forEach((m, j) => { const y = (1 - j) * 3.9; line([[fork, 0, 0], [x, y, 0], [x + .6, y, 0], [x + 2.8, 0, 0]], EDGE.attn, .7); put(m, x + .3, y, 'attn', 2.2, .6); });
+    x += 2.8;
+    out.forEach(m => chain(m, 'attn'));
+    line([[x, 0, 0], [x + 3, 0, 0]]); x += 3; ring(x, '+ attention');
+    line([[from, 0, 0], [from, 7.2, 0], [x, 7.2, 0], [x, .6, 0]], EDGE.attn, .65);
+    x += .55;
+  }
+  line([[x, 0, 0], [x + 1, 0, 0]]); x += 1;
+  const w = x, shift = -w / 2;
+  list.forEach(p => { p.mesh.position.x += shift; p.x += shift; });
+  group.children.filter(c => c.geometry?.type === 'TorusGeometry').forEach(c => { c.position.x += shift; });
+  marks.forEach(m => { m.x += shift; });
+  lines.forEach(l => { group.add(lineOf(l.pts.map(p => p.setX(p.x + shift)), l.color, l.opacity)); });
+  scene.add(group);
+  return {i, w, group, parts: list, marks, k: 0};
+}
 
 // ---------------------------------------------------------------- the view
 
@@ -81,81 +335,18 @@ function createView(el) {
   const bar = root.querySelector('.un-bar'), tintEl = root.querySelector('.un-tint'), read = root.querySelector('.sc-read'), backBtn = root.querySelector('[data-act=back]');
   const legend = legendPanel(root, root.querySelector('[data-act=legend]'), KEYS);
 
-  // ---------- three
-  const renderer = new THREE.WebGLRenderer({canvas, antialias: true});
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color(css('--bg'));
-  let glow = null; { const ex = renderer.extensions; if (ex.has('EXT_color_buffer_float') || ex.has('EXT_color_buffer_half_float')) glow = new Glow(renderer); }
-  const camera = new THREE.PerspectiveCamera(FOV, 1, .5, 5000);
-  camera.position.copy(HOME).multiplyScalar(200);
-  scene.add(new THREE.HemisphereLight(0xf1ece2, 0x0a0a0a, 1.35));
-  const sun = new THREE.DirectionalLight(0xffffff, 1.5); sun.position.set(-40, 80, 60); scene.add(sun);
-  const controls = new OrbitControls(camera, canvas);
-  controls.enableZoom = false; controls.minDistance = 2; controls.maxDistance = 3000;
-  controls.mouseButtons = {LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN};
-  controls.screenSpacePanning = true; controls.panSpeed = 1.3; controls.maxPolarAngle = Math.PI * .92;
-  canvas.addEventListener('pointerdown', e => { controls.enableZoom = e.pointerType === 'touch'; }, {capture: true});
-  canvas.addEventListener('wheel', () => { controls.enableZoom = false; }, {capture: true});
-
-  const cell = (() => {                                            // the text scene's perforated glass: one faint inset cell, tiled over every face
-    const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d');
-    g.fillStyle = '#77736c'; g.fillRect(0, 0, 64, 64); g.fillStyle = '#fff'; g.beginPath(); g.roundRect(6, 6, 52, 52, 12); g.fill();
-    const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
-  })();
-
-  let need = false, tween = null, userMoved = false, dead = false, openRaf = 0;
-  const requestRender = () => { if (!need && !dead) { need = true; requestAnimationFrame(frame); } };
-  function frame(now) {
-    need = false; if (dead) return;
-    if (tween) {
-      const k = tween.ms ? Math.max(0, Math.min(1, (now - tween.t0) / tween.ms)) : 1, e = k < .5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2;
-      controls.target.lerpVectors(tween.a.t, tween.b.t, e); camera.position.lerpVectors(tween.a.p, tween.b.p, e); camera.lookAt(controls.target);
-      if (k < 1) requestRender(); else tween = null;
-    }
-    if (glow) { try { glow.render(scene, camera); } catch (e) { glow.dispose(); glow = null; renderer.setRenderTarget(null); renderer.render(scene, camera); } } else renderer.render(scene, camera);
-    placeLabels();
-  }
-  controls.addEventListener('change', () => { if (!tween) requestRender(); });
-  const userCam = () => { tween = null; userMoved = true; };
-  function flyTo(target, dist, dir) {
-    const d = (dir ? dir.clone() : camera.position.clone().sub(controls.target)).normalize();
-    tween = {t0: performance.now(), ms: reduced.matches ? 0 : MS, a: {t: controls.target.clone(), p: camera.position.clone()}, b: {t: target.clone(), p: target.clone().add(d.multiplyScalar(dist))}};
-    requestRender();
-  }
+  const pick = [];
+  const kit = stageKit({root, stage, canvas, labelsEl, tip, bar, signal: abort.signal, buildLabels: () => buildLabels(), pickables: () => pick.filter(visibleChain)});
+  const {renderer, scene, camera, controls, cell, plate, face, ray, cast, hitPoint, requestRender, flyTo, userCam, label, labelsDirty} = kit;
 
   // ---------- geometry of the plates
   const side = res => Math.max(3.4, 12 * Math.sqrt(res / S));
-  const thick = ch => Math.max(.5, Math.min(2.2, .35 + .45 * Math.log2(Math.max(32, ch) / 32)));
+  const thick = thickness;
   const lvl = res => Math.log2(S / Math.max(1, res));
   const levels = Math.max(1, ...units.map(u => lvl(u.res)));
 
-  function mat(color, extra = {}) { return new THREE.MeshStandardMaterial({color, map: cell, roughness: .55, metalness: .15, ...extra}); }
-  /** A glass plate, thickness along x; sIn != sOut makes the tapered plate of a sampler. */
-  function plate(t, sIn, sOut, fill, edge) {
-    const g = new THREE.BoxGeometry(t, 1, 1), pos = g.attributes.position, uv = g.attributes.uv;
-    for (let i = 0; i < pos.count; i++) { const s = pos.getX(i) < 0 ? sIn : sOut; pos.setXYZ(i, pos.getX(i), pos.getY(i) * s, pos.getZ(i) * s); }
-    g.computeVertexNormals();
-    const s = Math.max(sIn, sOut);
-    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * Math.max(1, Math.round(s / 1.1)), uv.getY(i) * Math.max(1, Math.round(s / 1.1)));
-    const m = new THREE.Mesh(g, mat(fill));
-    const lines = new THREE.LineSegments(new THREE.EdgesGeometry(g, 20), new THREE.LineBasicMaterial({color: edge, transparent: true, opacity: .9}));
-    m.add(lines); m.userData = {edge: lines, base: edge, fill};
-    return m;
-  }
-  /** The picture drawn on the camera side of a plate (feature map / weights). */
-  function face(m, t, s, canvasImg) {
-    let f = m.userData.face;
-    if (!f) {
-      f = m.userData.face = new THREE.Mesh(new THREE.PlaneGeometry(s * .94, s * .94), new THREE.MeshBasicMaterial({toneMapped: false}));
-      f.rotation.y = -Math.PI / 2; f.position.x = -t / 2 - .04; f.raycast = () => {}; m.add(f);
-    }
-    f.material.map?.dispose(); f.material.map = pixelTexture(canvasImg); f.material.needsUpdate = true; f.visible = true;
-  }
-
   // ---------- the U
   const nodes = [];                                                // [conv_in, ...units, conv_out]: {id, i, x, y, s, t, g, meshes, unit}
-  const pick = [];
   function addNode(o) { o.g = new THREE.Group(); o.meshes = []; scene.add(o.g); nodes.push(o); return o; }
   function addPlate(o, m, dx = 0) { m.position.x = dx; m.userData.node = o; o.g.add(m); o.meshes.push(m); pick.push(m); }
   const io = (id, i, name) => { const o = addNode({id, i, res: S, s: side(S), t: .6, name}); addPlate(o, plate(o.t, o.s, o.s, FILL.io, EDGE.io)); return o; };
@@ -200,7 +391,6 @@ function createView(el) {
   { const byLevel = {};                                             // skips of one level: the inner one lowest and nearest, the outer ones higher and further back
     for (const k of skips) (byLevel[lvl(k.b.unit.res_in ?? k.b.res).toFixed(1)] ??= []).push(k);
     for (const group of Object.values(byLevel)) group.sort((p, q) => (p.b.bx - p.a.bx) - (q.b.bx - q.a.bx)).forEach((k, r) => { k.r = r; k.of = group.length; }); }
-  const lineOf = (pts, color, opacity) => new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({color, transparent: true, opacity, depthWrite: false}));
   let arcLines = [];
   const portIn = o => open && open.i === o.i ? new THREE.Vector3(o.x - open.w / 2, o.y, 0) : new THREE.Vector3(o.x - o.t / 2, o.y, 0);
   const portOut = o => open && open.i === o.i ? new THREE.Vector3(o.x + open.w / 2, o.y, 0) : new THREE.Vector3(o.x + o.t / 2, o.y, 0);
@@ -242,7 +432,7 @@ function createView(el) {
     const key = l => l.map(a => a.id).join();
     if (key(list) === key(vaes.map(v => v.a))) return;
     if (hover?.userData.art) { hover = null; tip.hidden = true; }
-    for (const v of vaes) { for (const m of v.meshes) pick.splice(pick.indexOf(m), 1); scene.remove(v.g); disposeTree(v.g); }
+    for (const v of vaes) { for (const m of v.meshes) pick.splice(pick.indexOf(m), 1); scene.remove(v.g); kit.disposeTree(v.g); }
     vaes = list.map(a => {
       const i = a.meta.layer, out = units[a.meta.out_layer] ? a.meta.out_layer : i, g = new THREE.Group();
       const meshes = VAE_PARTS.map(([dx, w, h]) => {
@@ -251,7 +441,7 @@ function createView(el) {
       scene.add(g); return {a, i, out, g, meshes};
     });
     apply(); labelsDirty(); paintEdges(); updateLegend();
-    if (!userMoved && !open) frameHome();
+    if (!kit.userMoved && !open) frameHome();
   }
   function placeVaes() {
     const px = (stage.clientWidth || 900) / (2 * halfW + 2.4 * PIC);      // pixels per world unit in the home view: a small stage needs more room for the names
@@ -291,71 +481,12 @@ function createView(el) {
   }
 
   // ---------- opening a unit: its real parts, left to right, with what is added where
-  let open = null, openedAt = 0;
-  const leafs = mods => mods.flatMap(m => m.children?.length ? leafs(m.children) : [m]);
-  const partLabel = p => p.replace(/^(resnet|attn|sampler)\./, '').replace(/\.0$/, '').replace('to_', '').replace('time_emb_proj', 'time emb').replace('group_norm', 'attn norm').replace('conv_shortcut', 'shortcut 1×1');
-  function buildOpen(i) {
-    const u = units[i], parts = leafs(S0.layers[i].modules || []).filter(m => Object.keys(m.params || {}).length);
-    const group = new THREE.Group(), list = [], lines = [], marks = [];
-    const byName = re => parts.filter(m => re.test(m.name));
-    const short = byName(/shortcut/), emb = byName(/time_emb/), qkv = byName(/to_[qkv]$|\.(query|key|value)$/), out = byName(/to_out|proj_attn/);
-    const attn = parts.filter(m => m.name.startsWith('attn') && !qkv.includes(m) && !out.includes(m));
-    const res = parts.filter(m => !m.name.startsWith('attn') && !short.includes(m) && !emb.includes(m));
-    let x = 0;
-    const line = (pts, color = '#cfc9bd', opacity = .6) => lines.push({pts: pts.map(p => new THREE.Vector3(...p)), color, opacity});
-    const ring = (rx, text) => { const r = new THREE.Mesh(new THREE.TorusGeometry(.55, .09, 8, 32), new THREE.MeshBasicMaterial({color: '#e8e2d0'})); r.position.set(rx, 0, 0); r.rotation.y = -.5; group.add(r); marks.push({x: rx, y: -1.3, text}); };
-    const put = (m, px, py, kind, h, w) => {
-      const mesh = plate(w, h, h, FILL[kind], EDGE[kind]); mesh.position.set(px, py, 0); group.add(mesh);
-      mesh.userData.oid = `mod:${i}:${m.name}`; mesh.userData.part = m; mesh.userData.t = w; mesh.userData.s = h;
-      list.push({mesh, m, x: px, y: py - h / 2}); pick.push(mesh);
-    };
-    const chain = (m, kind) => {
-      const norm = /norm/.test(m.name), w = norm ? .35 : .9, h = norm ? 3.6 : 4.8;
-      line([[x, 0, 0], [x + 2.2, 0, 0]]); x += 2.2;
-      put(m, x + w / 2, 0, norm ? 'norm' : kind, h, w); x += w;
-    };
-    if (u.skip_ch) { x += 1; ring(x, `concat skip · ${u.skip_ch} ch`); x += .6; }
-    const start = x;
-    for (const m of res) {
-      chain(m, m.name.startsWith('sampler') ? 'samp' : 'res');
-      if (/conv1$/.test(m.name) && emb.length) {
-        line([[x, 0, 0], [x + 2, 0, 0]]); x += 2; ring(x, '+ time');
-        emb.forEach(e => { put(e, x, -5.4, 'emb', 2.4, .7); line([[x, -4.2, 0], [x, -.6, 0]], EDGE.emb, .9); });
-        x += .55;
-      }
-    }
-    if (u.type === 'res' || u.type === 'res+attn') {
-      line([[x, 0, 0], [x + 2.2, 0, 0]]); x += 2.2; ring(x, '+ shortcut');
-      const a = start + .4, mid = (a + x) / 2, top = 5.4;
-      line([[a, 0, 0], [a, top, 0], [x, top, 0], [x, .6, 0]], EDGE.res, .65);
-      short.forEach(m => put(m, mid, top, 'res', 2.4, .6));
-      if (!short.length) marks.push({x: mid, y: top + .9, text: 'shortcut (unchanged input)'});
-      x += .55;
-    }
-    if (qkv.length || out.length) {
-      line([[x, 0, 0], [x + 1.2, 0, 0]]); x += 1.2; const from = x;
-      attn.forEach(m => chain(m, 'attn'));
-      line([[x, 0, 0], [x + 1.4, 0, 0]]); x += 1.4; const fork = x; x += 2.2;
-      qkv.forEach((m, j) => { const y = (1 - j) * 3.9; line([[fork, 0, 0], [x, y, 0], [x + .6, y, 0], [x + 2.8, 0, 0]], EDGE.attn, .7); put(m, x + .3, y, 'attn', 2.2, .6); });
-      x += 2.8;
-      out.forEach(m => chain(m, 'attn'));
-      line([[x, 0, 0], [x + 3, 0, 0]]); x += 3; ring(x, '+ attention');
-      line([[from, 0, 0], [from, 7.2, 0], [x, 7.2, 0], [x, .6, 0]], EDGE.attn, .65);
-      x += .55;
-    }
-    line([[x, 0, 0], [x + 1, 0, 0]]); x += 1;
-    const w = x, shift = -w / 2;
-    list.forEach(p => { p.mesh.position.x += shift; p.x += shift; });
-    group.children.filter(c => c.geometry?.type === 'TorusGeometry').forEach(c => { c.position.x += shift; });
-    marks.forEach(m => { m.x += shift; });
-    lines.forEach(l => { group.add(lineOf(l.pts.map(p => p.setX(p.x + shift)), l.color, l.opacity)); });
-    scene.add(group);
-    return {i, w, group, parts: list, marks, k: 0};
-  }
+  let open = null, openedAt = 0, dead = false, openRaf = 0;
+  const buildOpen = i => buildParts({i, u: units[i], layer: S0.layers[i], plate, scene, pick});
   function dropOpen() {
     if (!open) return;
     for (const p of open.parts) { const j = pick.indexOf(p.mesh); if (j >= 0) pick.splice(j, 1); }
-    scene.remove(open.group); disposeTree(open.group); open = null;
+    scene.remove(open.group); kit.disposeTree(open.group); open = null;
   }
   function setOpen(i, frameIt = true) {
     cancelAnimationFrame(openRaf);
@@ -379,32 +510,7 @@ function createView(el) {
   }
 
   // ---------- framing
-  const corners = b => [b.min.x, b.max.x].flatMap(X => [b.min.y, b.max.y].flatMap(Y => [b.min.z, b.max.z].map(Z => new THREE.Vector3(X, Y, Z))));
-  /** Fit world points into the free part of the stage (under the toolbar, above the step bar, left of the inspector when a unit is open). */
-  function framePoints(pts, dir, beside = !!open) {          // beside: keep clear of the inspector window
-    const sr = stage.getBoundingClientRect(), w = sr.width || 800, h = sr.height || 600, aspect = w / h, t = Math.tan(FOV * Math.PI / 360);
-    const d = (dir ? dir.clone() : camera.position.clone().sub(controls.target)).normalize();
-    const r = new THREE.Vector3(0, 1, 0).cross(d).normalize(), u = d.clone().cross(r).normalize();
-    let left = 0, right = w;                                         // an inspector window over one side: use the wider rest
-    let sheet = 0;                                                    // a phone: the window is a sheet along the bottom
-    for (const q of beside ? [...document.querySelectorAll('.insp')].map(x => x.getBoundingClientRect()) : []) {
-      if (q.width <= 0 || q.height <= 80 || q.right <= sr.left || q.left >= sr.right) continue;
-      if (q.width >= w * .9) { sheet = Math.max(sheet, sr.bottom - q.top + 4); continue; }
-      const l = q.left - sr.left - 10 - left, r = right - (q.right - sr.left + 10);
-      if (l >= r) right = Math.min(right, Math.max(left + w * .45, q.left - sr.left - 10)); else left = Math.max(left, Math.min(right - w * .45, q.right - sr.left + 10));
-    }
-    const top = Math.min(h * .2, (root.querySelector('.sc-ctl').offsetHeight || 36) + 18), bot = Math.max(Math.min(h * .35, (bar.offsetHeight || 60) + 26), Math.min(h * .72, sheet));
-    const cx = (left + right) / w - 1, cy = (bot - top) / h, hx = (right - left) / w * .95, hy = (1 - (top + bot) / h) * .98;     // free region in NDC: centre, half size
-    const c = pts.reduce((a, p) => a.add(p), new THREE.Vector3()).divideScalar(pts.length), q = new THREE.Vector3();
-    let dist = 200;
-    for (let pass = 0; pass < 12; pass++) {                           // perspective: correct the centre and the distance until the picture sits in the region
-      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-      for (const p of pts) { q.copy(p).sub(c); const z = Math.max(1, dist - q.dot(d)), X = q.dot(r) / (z * t * aspect), Y = q.dot(u) / (z * t); x0 = Math.min(x0, X); x1 = Math.max(x1, X); y0 = Math.min(y0, Y); y1 = Math.max(y1, Y); }
-      c.addScaledVector(r, (x0 + x1) / 2 * dist * t * aspect).addScaledVector(u, (y0 + y1) / 2 * dist * t);
-      dist = Math.max(8, dist * Math.max((x1 - x0) / 2 / hx, (y1 - y0) / 2 / hy));
-    }
-    flyTo(c.addScaledVector(r, -cx * dist * t * aspect).addScaledVector(u, -cy * dist * t), dist, d);
-  }
+  const framePoints = (pts, dir, beside = !!open) => kit.framePoints(pts, dir, beside);
   const frameBox = (box, dir, beside) => framePoints(corners(box), dir, beside);
   const homePoints = () => {
     const out = [], add = (x, y, z = 0) => out.push(new THREE.Vector3(x, y, z));
@@ -413,24 +519,15 @@ function createView(el) {
     for (const p of [picIn, picOut]) { const v = p.spr.position; for (const sx of [-1, 1]) { add(v.x + sx * (PIC / 2 + 3), v.y + PIC / 2); add(v.x + sx * (PIC / 2 + 3), v.y - PIC / 2 - 2); } }
     return out;
   };
-  const frameHome = () => { userMoved = false; framePoints(homePoints(), HOME); };
+  const frameHome = () => { kit.userMoved = false; framePoints(homePoints(), HOME); };
   const frameOpen = () => { const o = nodes[open.i + 1], h = open.w / 2 + 2.5; frameBox(new THREE.Box3(new THREE.Vector3(o.x - h, o.y - 8, -2.5), new THREE.Vector3(o.x + h, o.y + 7.5, 2.5)), OPEN_DIR); };
   const frameNode = o => frameBox(new THREE.Box3(new THREE.Vector3(o.x - 24, o.y - 14, -4), new THREE.Vector3(o.x + 24, o.y + 14, 4)), HOME, true);
   function reset() { if (open) setOpen(null); else frameHome(); }
 
   // ---------- labels (DOM, projected; a label that would collide with a more important one is left out)
-  let labels = [], labelsStale = true;
   const typeText = u => ({res: 'resnet block', 'res+attn': 'resnet + attention', down: 'downsampler', up: 'upsampler'})[u.type] || u.type;
   const homeText = () => `${n} units · click one to open it`;
-  function label(text, pos, {cls = '', prio = 1, oid = null, title = '', keep = false} = {}) {
-    const node = document.createElement(oid ? 'button' : 'span');
-    node.className = `sl ${cls}`; node.textContent = text; if (title) node.title = title;
-    if (oid) { node.type = 'button'; node.dataset.oid = oid; node.tabIndex = -1; }
-    labelsEl.append(node); labels.push({node, pos, prio, keep});
-  }
-  const labelsDirty = () => { labelsStale = true; requestRender(); };
   function buildLabels() {
-    labels = []; labelsEl.textContent = ''; labelsStale = false;
     const sel = parseId(st.selection), eds = edits();
     for (const o of nodes) {
       const hidden = () => open && open.i === o.i, below = () => hidden() ? null : new THREE.Vector3(o.x, o.y - o.s / 2 - .4, 0);
@@ -463,23 +560,6 @@ function createView(el) {
       for (const m of open.marks) label(m.text, at(m.x, m.y), {cls: 'wire', prio: 2});
     }
   }
-  function placeLabels() {
-    if (labelsStale) buildLabels();
-    const W = stage.clientWidth, H = stage.clientHeight, v = new THREE.Vector3(), taken = [];
-    const show = labels.map(l => {
-      const p = l.pos(); if (!p) return {l, off: true};
-      v.copy(p).project(camera);
-      return {l, off: v.z > 1 || Math.abs(v.x) > 1.05 || Math.abs(v.y) > 1.05, x: (v.x + 1) / 2 * W, y: (1 - v.y) / 2 * H};
-    });
-    for (const s of [...show].sort((a, b) => b.l.prio - a.l.prio)) {
-      const node = s.l.node; node.hidden = s.off; if (s.off) continue;
-      const w = s.l.w ||= node.offsetWidth, h = s.l.h ||= node.offsetHeight, x = node.classList.contains('un-pic') ? Math.max(w / 2 + 2, Math.min(W - w / 2 - 2, s.x)) : s.x;      // picture names stay on screen
-      const box = [x - w / 2, s.y, x + w / 2, s.y + h];
-      if (!s.l.keep && taken.some(t => box[0] < t[2] + 2 && box[2] > t[0] - 2 && box[1] < t[3] && box[3] > t[1])) { node.hidden = true; continue; }
-      taken.push(box); node.style.transform = `translate(${Math.round(box[0])}px, ${Math.round(s.y)}px)`;
-    }
-  }
-
   // ---------- Stack edits, selection, block scan, running jobs: how a plate looks
   function edits() {
     const out = {};
@@ -692,9 +772,6 @@ function createView(el) {
   });
 
   // ---------- picking, mouse, keys
-  const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
-  ray.params.Line = {threshold: .5};
-  const cast = e => { const r = canvas.getBoundingClientRect(); ndc.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1); ray.setFromCamera(ndc, camera); };
   const visibleChain = o => { for (let x = o; x; x = x.parent) if (!x.visible) return false; return true; };
   const hit = e => { cast(e); return ray.intersectObjects(pick.filter(visibleChain), false)[0]?.object ?? ray.intersectObjects(arcLines, false)[0]?.object ?? null; };
   const oidOf = o => o?.userData.oid ?? o?.userData.node?.id ?? null;
@@ -706,9 +783,9 @@ function createView(el) {
     if (p?.kind === 'mod' && !p.path) setOpen(p.layer);
     labelsDirty();
   }
-  canvas.addEventListener('pointerdown', e => { down = {x: e.clientX, y: e.clientY}; tween = null; }, {capture: true});
+  canvas.addEventListener('pointerdown', e => { down = {x: e.clientX, y: e.clientY}; kit.stopFly(); }, {capture: true});
   canvas.addEventListener('pointerup', e => {
-    if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) { if (down) userMoved = true; return; }
+    if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) { if (down) kit.userMoved = true; return; }
     if (e.button || performance.now() - openedAt < 450) return;        // the second press of a double-click: the row has just slid apart
     const o = hit(e), id = oidOf(o);
     if (id) choose(id);
@@ -727,40 +804,15 @@ function createView(el) {
     if (text) { const r = stage.getBoundingClientRect(); tip.style.whiteSpace = 'pre-line'; tip.textContent = text; tip.style.transform = `translate(${Math.min(e.clientX - r.left + 14, r.width - 220)}px, ${e.clientY - r.top + 12}px)`; tipT = setTimeout(() => { tip.hidden = true; }, 6000); }
   });
   canvas.addEventListener('pointerleave', () => { tip.hidden = true; clearTimeout(tipT); if (hover) { hover = null; lightArcs(); } });
-  const hitPoint = e => {
-    cast(e);
-    const h = ray.intersectObjects(pick.filter(visibleChain), false)[0]; if (h) return h.point;
-    return ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -controls.target.z), new THREE.Vector3());
-  };
   canvas.addEventListener('dblclick', e => {
     if (performance.now() - openedAt < 700) return;
     const o = hit(e), p = hitPoint(e);
-    userMoved = true;
+    kit.userMoved = true;
     if (o?.userData.part) frameBox(new THREE.Box3().setFromObject(o).expandByScalar(2.5));
     else if (p) flyTo(p, camera.position.distanceTo(controls.target) * (o ? .6 : 1));
   });
   labelsEl.addEventListener('click', e => { const t = e.target.closest('[data-oid]'); if (t) choose(t.dataset.oid); });
   labelsEl.addEventListener('focusin', e => { const t = e.target.closest('[data-oid]'); if (t) labelsEl.querySelectorAll('[tabindex="0"]').forEach(x => { x.tabIndex = -1; }), t.tabIndex = 0; });
-
-  let zoomPend = 0, zoomP = null, zoomRaf = 0;
-  function zoomTick() {
-    zoomRaf = 0; if (tween || dead) { zoomPend = 0; return; }
-    const step = Math.abs(zoomPend) < 1e-3 ? zoomPend : zoomPend * .22; zoomPend -= step;
-    const d = camera.position.distanceTo(controls.target), k = Math.max(2 / d, Math.min(3000 / d, Math.exp(step)));
-    if (zoomP && Math.abs(k - 1) > 1e-6) { camera.position.sub(zoomP).multiplyScalar(k).add(zoomP); controls.target.sub(zoomP).multiplyScalar(k).add(zoomP); controls.update(); requestRender(); }
-    if (Math.abs(zoomPend) > 1e-4) zoomRaf = requestAnimationFrame(zoomTick); else zoomPend = 0;
-  }
-  window.addEventListener('wheel', e => { if (e.target !== canvas) { zoomPend = 0; tip.hidden = true; } }, {capture: true, passive: true, signal: abort.signal});
-  canvas.addEventListener('wheel', e => {
-    e.preventDefault(); tip.hidden = true;
-    let dy = e.deltaMode === 1 ? e.deltaY * 33.4 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
-    if (!dy || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-    userCam();
-    dy = Math.max(-240, Math.min(240, dy)) * (e.ctrlKey ? 5 : 1);
-    const p = hitPoint(e), dist = camera.position.distanceTo(controls.target);
-    zoomP = p && p.distanceTo(camera.position) < dist * 6 ? p : controls.target.clone();
-    zoomPend += dy * .0016; if (!zoomRaf) zoomRaf = requestAnimationFrame(zoomTick);
-  }, {passive: false});
 
   root.querySelector('[data-act=reset]').addEventListener('click', reset);
   backBtn.addEventListener('click', () => setOpen(null));
@@ -771,9 +823,7 @@ function createView(el) {
   root.addEventListener('keydown', e => {
     e.stopPropagation();                                              // the hidden text scene listens on the same parent
     if (e.target.closest('input,select,textarea')) return;
-    const vis = [...labelsEl.querySelectorAll('button:not([hidden])')].sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
-    const i = vis.indexOf(document.activeElement);
-    if (['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'].includes(e.key) && vis.length) { e.preventDefault(); vis[Math.max(0, Math.min(vis.length - 1, i + (/Right|Down/.test(e.key) ? 1 : -1)))].focus({preventScroll: true}); }
+    if (arrowFocus(e, labelsEl)) return;
     else if (e.key === 'Home') { e.preventDefault(); reset(); }
     else if (e.key === 'Escape') escape(e);
     else globalKeys(e);
@@ -784,12 +834,7 @@ function createView(el) {
     if (k === 'home') { e.preventDefault(); reset(); }
     else if (k === '[' || k === ']') { e.preventDefault(); stopPlay(); goStep(uview.step + (k === ']' ? 1 : -1)); }
     else if (e.code === 'Space' && !e.target.closest?.('button,a,[tabindex]')) { e.preventDefault(); if (!e.repeat) togglePlay(); }
-    else if (/^[wasdqe]$/.test(k)) {
-      e.preventDefault();
-      const step = camera.position.distanceTo(controls.target) * .08, right = new THREE.Vector3().setFromMatrixColumn(camera.matrix, 0), up = new THREE.Vector3(0, 1, 0);
-      const mv = k === 'a' ? right.multiplyScalar(-step) : k === 'd' ? right.multiplyScalar(step) : up.multiplyScalar(k === 'w' || k === 'e' ? step : -step);
-      userCam(); controls.target.add(mv); camera.position.add(mv); controls.update(); requestRender();
-    }
+    else if (/^[wasdqe]$/.test(k)) { e.preventDefault(); kit.pan(k); }
   }
   window.addEventListener('keydown', e => {
     if (e.defaultPrevented || document.querySelector('.dialog-back') || e.target.closest?.('input,select,textarea,[contenteditable],.insp') || root.contains(e.target)) return;
@@ -834,7 +879,7 @@ function createView(el) {
     const p = parseId(id);
     if (p?.kind === 'run') { try { const r = await api(`/api/runs/${p.id}`); if (!dead && r.result?.data?.scan) setScan(r.result.data.scan); } catch { /* the run window says why */ } }
     else if (p?.kind === 'mod' && units[p.layer] && !pickedHere && open?.i !== p.layer) setOpen(p.layer);
-    else if (p?.kind === 'iv' && !pickedHere) { const e = Object.entries(edits()).find(([, list]) => list.some(x => x.iv.id === p.id)); if (e) { if (open) setOpen(null); setTimeout(() => { if (!dead) { userMoved = true; frameNode(nodes[+e[0] + 1]); } }, 60); } }
+    else if (p?.kind === 'iv' && !pickedHere) { const e = Object.entries(edits()).find(([, list]) => list.some(x => x.iv.id === p.id)); if (e) { if (open) setOpen(null); setTimeout(() => { if (!dead) { kit.userMoved = true; frameNode(nodes[+e[0] + 1]); } }, 60); } }
     labelsDirty(); paintEdges(); lightArcs();
   });
   on('stack', () => { labelsDirty(); paintEdges(); weights.clear(); if (seeMode === 2) paintSee(); refreshState(); });
@@ -843,27 +888,17 @@ function createView(el) {
   on('layout', () => requestRender());
   on('shown', syncVaes); on('artifacts', syncVaes);
 
-  let last = '';
-  const ro = new ResizeObserver(() => {
-    const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h || dead) return;
-    renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); if (glow) { glow.size(); glow.strength = w < 600 ? .18 : .45; }
-    const size = `${w}x${h}`;
-    if (size !== last) { last = size; if (!open) { place(); apply(); if (!userMoved) { frameHome(); tween.ms = 0; } } labels.forEach(l => { l.w = l.h = 0; }); }
-    requestRender();
-  });
-
-  function disposeTree(o) { o.traverse(c => { if (c.isSprite) return; c.geometry?.dispose(); for (const m of [].concat(c.material || [])) { if (m.map && m.map !== cell) m.map.dispose(); m.dispose(); } }); }
+  kit.watch((w, h, changed) => { if (changed && !open) { place(); apply(); if (!kit.userMoved) { frameHome(); kit.snap(); } } });
 
   place(); apply(); paintEdges(); updateLegend(); barHtml(); read.textContent = homeText();
-  ro.observe(stage);
   jobsChanged(); refreshState(); syncVaes();
   root.sceneDebug = () => ({open: open?.i ?? null, nodes: nodes.map(o => [o.x, o.y]), see: seeMode, step: uview.step, textures: renderer.info.memory.textures, geometries: renderer.info.memory.geometries});
 
   return {destroy() {
-    dead = true; abort.abort(); offs.forEach(f => f()); ro.disconnect();
-    clearInterval(actTimer); actTimer = 0; clearTimeout(playTimer); clearTimeout(frameTimer); clearTimeout(tipT); cancelAnimationFrame(openRaf); cancelAnimationFrame(zoomRaf);
-    controls.dispose(); disposeTree(scene); picIn.tex.dispose(); picOut.tex.dispose(); picIn.spr.material.dispose(); picOut.spr.material.dispose(); cell.dispose();
-    glow?.dispose(); renderer.dispose(); renderer.forceContextLoss(); frames.clear(); maps.clear(); weights.clear();
+    dead = true; abort.abort(); offs.forEach(f => f());
+    clearInterval(actTimer); actTimer = 0; clearTimeout(playTimer); clearTimeout(frameTimer); clearTimeout(tipT); cancelAnimationFrame(openRaf);
+    picIn.tex.dispose(); picOut.tex.dispose(); picIn.spr.material.dispose(); picOut.spr.material.dispose();
+    kit.dispose(); frames.clear(); maps.clear(); weights.clear();
     store.anchorOf = prevAnchor;
     for (const r of restore) { r.b.textContent = r.text; r.b.title = r.title; r.b.setAttribute('aria-pressed', r.pressed); r.b.disabled = r.disabled; }
     root.remove(); el.classList.remove('unet-on');
@@ -875,22 +910,40 @@ function createView(el) {
 
 const SITE_TEXT = {block_in: 'input of the unit', block_out: 'output of the unit', res_out: 'what the resnet adds', res_neurons: 'channels inside the resnet', attn_out: 'what the attention adds',
   attn_heads: 'attention heads', skip_in: 'the skip part of the input'};
-const findIn = (mods, path) => { for (const m of mods || []) { if (m.name === path) return m; const c = findIn(m.children, path); if (c) return c; } return null; };
+export const findIn = (mods, path) => { for (const m of mods || []) { if (m.name === path) return m; const c = findIn(m.children, path); if (c) return c; } return null; };
 const leafsOf = mods => (mods || []).flatMap(m => m.children?.length ? leafsOf(m.children) : [m]);
 
+/** What differs between a UNet unit and an image VAE unit (imgvae.js has the other one). */
+const UNET_UNIT = {
+  stages: {down: 'down path', mid: 'middle', up: 'up path'},
+  maps: {event: 'wb:unetstep', wait: 'running one model call…', info: () => `step ${uview.step + 1}${uview.n_steps ? '/' + uview.n_steps : ''} (follows the step bar)`,
+    url: (layer, site) => `/api/diffusion/site_out?${new URLSearchParams({layer, site, step: uview.step, k: 24, i: uview.i})}`},
+  actions(L, u, add) {
+    const attn = u.sites.includes('attn_out');
+    return [
+      {tool: 'feature_maps', inputs: {layer: L, site: 'block_out', step: uview.step}},
+      ...(u.sites.includes('res_out') ? [add('Stack: zero what the resnet adds', {kind: 'zero', site: 'res_out'}), {tool: 'stack_bypass', label: 'Stack: skip this unit', inputs: {layers: String(L), part: 'block'}}] : []),
+      ...(attn ? [add('Stack: zero attention heads', {kind: 'ablate_heads', site: 'attn_heads'}), {tool: 'stack_bypass', label: 'Stack: skip attention', inputs: {layers: String(L), part: 'attn'}}] : []),
+      ...(u.skip_ch ? [add('Stack: zero the skip', {kind: 'zero', site: 'skip_in'})] : []),
+      {tool: 'block_scan'},
+      {tool: 'train_vae', inputs: {layer: L, in_site: 'block_out', out_site: 'same'}},
+    ];
+  },
+};
+
 /** ui = the inspector's helpers: {section, setTitle, kv, actions, openAction, weightView} */
-export function buildUnit(w, p, ui) {
+export function buildUnit(w, p, ui, kind = UNET_UNIT) {
   const s = store.state.structure, L = p.layer, layer = s.layers[L], u = layer?.unit, path = p.path;
   if (!u) { ui.setTitle(w, 'Unit'); w.body.innerHTML = '<p class="muted">This model has no such unit.</p>'; return; }
   const m = path ? findIn(layer.modules, path) : null;
   ui.setTitle(w, `${u.label}${path ? ` · ${path}` : ''}${m?.type ? ` · ${m.type}` : ''}`);
   const facts = ui.section(w, 'Facts');
   if (path && !m) { facts.insertAdjacentHTML('beforeend', `<p class="muted">Module ${esc(path)} is not part of ${esc(u.label)}.</p>`); return; }
-  const skip = (s.unet.skips || []).find(k => k.to === L), feeds = (s.unet.skips || []).find(k => k.from === L);
+  const skip = (s.unet?.skips || []).find(k => k.to === L), feeds = (s.unet?.skips || []).find(k => k.from === L);
   const shape = x => `[${x.join(' × ')}]`;
   facts.insertAdjacentHTML('beforeend', ui.kv([
     ['module', `<code>model.layers.${L}${path ? '.' + esc(path) : ''}</code>`], ['unit', `${esc(u.label)} (index ${L} of ${s.layers.length})`],
-    ['stage', esc({down: 'down path', mid: 'middle', up: 'up path'}[u.stage] || u.stage)], ['level', u.level],
+    ['stage', esc(kind.stages[u.stage] || u.stage)], ['level', u.level],
     ['resolution', `${u.res_in ?? u.res}×${u.res_in ?? u.res} → ${u.res}×${u.res}`], ['channels', `${u.ch_in} → ${u.ch_out}`],
     ['skip from', u.skip_ch ? `${esc(skip ? unitOf(skip.from)?.label ?? 'conv_in' : '?')} (+${u.skip_ch} channels)` : undefined],
     ['skip goes to', feeds ? esc(unitOf(feeds.to)?.label) : undefined], ['attention heads', u.heads ?? undefined],
@@ -914,24 +967,16 @@ export function buildUnit(w, p, ui) {
     if (dims.length === 4) sec.insertAdjacentHTML('beforeend', `<p class="faint">A convolution [${dims.join(' × ')}], shown as out channel (rows) × in·kh·kw (columns).</p>`);
     sec.append(ui.weightView(`model.layers.${L}.${own.name}.${k}`, dims.length === 4 ? [dims[0], dims[1] * dims[2] * dims[3]] : dims, w));
   }
-  featurePanel(w, ui, L, u, path);
+  featurePanel(w, ui, L, u, path, kind.maps);
   const add = (label, inputs) => ({tool: 'stack_add', label, inputs: {layers: String(L), steps: '', ...inputs}});
-  const attn = u.sites.includes('attn_out');
-  ui.actions(w, [
-    {tool: 'feature_maps', inputs: {layer: L, site: 'block_out', step: uview.step}},
-    ...(u.sites.includes('res_out') ? [add('Stack: zero what the resnet adds', {kind: 'zero', site: 'res_out'}), {tool: 'stack_bypass', label: 'Stack: skip this unit', inputs: {layers: String(L), part: 'block'}}] : []),
-    ...(attn ? [add('Stack: zero attention heads', {kind: 'ablate_heads', site: 'attn_heads'}), {tool: 'stack_bypass', label: 'Stack: skip attention', inputs: {layers: String(L), part: 'attn'}}] : []),
-    ...(u.skip_ch ? [add('Stack: zero the skip', {kind: 'zero', site: 'skip_in'})] : []),
-    {tool: 'block_scan'},
-    {tool: 'train_vae', inputs: {layer: L, in_site: 'block_out', out_site: 'same'}},
-  ]);
+  ui.actions(w, kind.actions(L, u, add));
 }
 
-function featurePanel(w, ui, L, u, path) {
+function featurePanel(w, ui, L, u, path, src) {
   const sec = ui.section(w, 'Feature maps', 'un-fm');
   const first = /conv2$/.test(path) ? 'res_out' : /^attn/.test(path) && u.sites.includes('attn_out') ? 'attn_out' : /norm2$/.test(path) ? 'res_neurons' : 'block_out';
   sec.insertAdjacentHTML('beforeend', `<div class="un-fmctl"><label>site <select>${u.sites.map(x => `<option value="${x}"${x === first ? ' selected' : ''}>${x}</option>`).join('')}</select></label><span class="faint un-fmstep"></span></div>
-    <div class="un-fmbody"><span class="muted">running one model call…</span></div><div class="un-fmpick" hidden></div><div class="insp-pane"></div>`);
+    <div class="un-fmbody"><span class="muted">${src.wait}</span></div><div class="un-fmpick" hidden></div><div class="insp-pane"></div>`);
   const sel = sec.querySelector('select'), body = sec.querySelector('.un-fmbody'), pickEl = sec.querySelector('.un-fmpick'), info = sec.querySelector('.un-fmstep'), pane = sec.querySelector('.insp-pane');
   let tok = 0, chosen = null;
   const choose = c => {
@@ -941,11 +986,11 @@ function featurePanel(w, ui, L, u, path) {
     pickEl.querySelectorAll('[data-k]').forEach(b => { b.onclick = () => ui.openAction(w, pane, {tool: 'stack_add', inputs: {kind: b.dataset.k, layers: String(L), site: sel.value, dims: String(c), factor: 2, steps: ''}}); });
   };
   async function load() {
-    const my = ++tok, site = sel.value, step = uview.step;
-    info.textContent = `${SITE_TEXT[site] || ''} · step ${step + 1}${uview.n_steps ? '/' + uview.n_steps : ''} (follows the step bar)`;
+    const my = ++tok, site = sel.value;
+    info.textContent = `${SITE_TEXT[site] || ''} · ${src.info()}`;
     body.classList.add('wait');
     try {
-      const d = await api(`/api/diffusion/site_out?${new URLSearchParams({layer: L, site, step, k: 24, i: uview.i})}`);
+      const d = await api(src.url(L, site));
       if (my !== tok || !sec.isConnected) return;
       const grid = document.createElement('div'); grid.className = 'un-tiles';
       for (const c of d.channels) {
@@ -965,8 +1010,8 @@ function featurePanel(w, ui, L, u, path) {
     body.classList.remove('wait');
   }
   let timer = 0;
-  const onStep = () => { if (!sec.isConnected) return window.removeEventListener('wb:unetstep', onStep); clearTimeout(timer); timer = setTimeout(load, 120); };
-  window.addEventListener('wb:unetstep', onStep);
+  const onStep = () => { if (!sec.isConnected) return window.removeEventListener(src.event, onStep); clearTimeout(timer); timer = setTimeout(load, 120); };
+  window.addEventListener(src.event, onStep);
   sel.onchange = () => { chosen = null; pickEl.hidden = true; load(); };
   load();
 }

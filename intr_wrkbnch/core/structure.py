@@ -238,6 +238,29 @@ def _trace_unet() -> dict:
                      "scheduler": SESSION.info()["scheduler"], "levels": len(cfg.block_out_channels)}}
 
 
+# ---------------------------------------------------------------- image VAEs (docs/PLAN_1.3.1.md)
+def _trace_image_vae() -> dict:
+    from . import image_vae as V
+    m, units = SESSION.model, SESSION.layers
+    order, hooks = [], []
+    for mod in m.modules():
+        hooks.append(mod.register_forward_pre_hook(lambda mod, _a: order.append(mod)))
+    try:
+        V.roundtrip(m, 64)
+    finally:
+        for h in hooks:
+            h.remove()
+    layers = [{"index": i, "same_as_0": False, "modules": [_unet_part(n, c, order) for n, c in u.named_children()],
+               "adds_after": [], "unit": dict(u.meta)} for i, u in enumerate(units)]
+    norm = "conv_norm_out" if hasattr(m.decoder, "conv_norm_out") else "norm_out"
+    size = V.LAST.x.shape[-1] if V.LAST is not None else V.SIZE
+    return {"kind": "image_vae", "model": SESSION.info(), "embed": _node("encoder.conv_in", m.encoder.conv_in),
+            "final_norm": _node(f"decoder.{norm}", getattr(m.decoder, norm)), "unembed": _node("decoder.conv_out", m.decoder.conv_out),
+            "sites": {k: v for k, v in UNET_SITE_HELP.items() if k != "skip_in"}, "layers": layers,
+            "image_vae": {"latent": V.latent_shape(), "latent_after": V.latent_after(), "sample_size": size,
+                          "class": type(m).__name__}}
+
+
 # ---------------------------------------------------------------- model files, view only (docs/PLAN_1.2.1.md)
 _GROUPS = {"attn": ("Attention", "attn"), "cross_attn": ("Cross-attention", "attn"), "mlp": ("MLP", "mlp"),
            "conv": ("Convolutions", "other"), "mod": ("Modulation", "other"), "norm": ("Norms", "norm"), "act": ("Activations", "act"),
@@ -325,8 +348,8 @@ def _trace() -> dict:
     key = (SESSION.source, id(SESSION.model))
     if key in _CACHE:                       # another thread traced it while this one waited for the lock
         return _CACHE[key]
-    if SESSION.kind == "unet":
-        out = _trace_unet()
+    if SESSION.has_units:
+        out = _trace_unet() if SESSION.kind == "unet" else _trace_image_vae()
         _CACHE.clear()
         _CACHE[key] = out
         return out

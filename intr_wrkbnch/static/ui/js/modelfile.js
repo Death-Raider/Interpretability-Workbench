@@ -102,7 +102,20 @@ export function buildFileInfo(w, h) {
     }
     sec.append(list, box);
   }
+  if (m.file_kind === 'vae') runButton(w, h, m.source);
   h.actions(w, [{tool: 'file_report'}, {tool: 'load_model'}]);
+}
+/** A VAE file of a known layout can run: load it as an image VAE. A refusal is shown under the button. */
+function runButton(w, h, source) {
+  const sec = h.section(w, 'Run it'), b = document.createElement('button'), out = document.createElement('p');
+  b.type = 'button'; b.className = 'primary'; b.textContent = 'Run this VAE'; out.setAttribute('role', 'status');
+  b.title = 'Load the file as an image VAE: encode a picture, look inside, edit the latent';
+  b.onclick = async () => {
+    b.disabled = true; out.className = 'muted'; out.textContent = 'loading…';
+    try { await runTool('load_model', {source, run: true}); await poll(); }
+    catch (e) { out.className = 'err'; out.textContent = e.message; b.disabled = false; }
+  };
+  sec.append(b, out);
 }
 
 // ---------------------------------------------------------------- library section "Model files"
@@ -172,7 +185,14 @@ export function initFileLib(libEl, render) {
 // ---------------------------------------------------------------- shell: "view only", the Part menu, controls that need a model that can run
 export function initModelFile(sceneEl) {
   const badge = Object.assign(document.createElement('span'), {id: 'view-only', className: 'tag', textContent: 'view only', hidden: true, title: 'A model file: it can be looked at but not run'});
-  document.getElementById('model-name').after(badge);
+  const run = Object.assign(document.createElement('button'), {id: 'run-vae', type: 'button', className: 'primary', textContent: 'Run this VAE', hidden: true,
+    title: 'Load the file as an image VAE: encode a picture, look inside, edit the latent'});
+  document.getElementById('model-name').after(badge, run);
+  run.onclick = async () => {
+    run.disabled = true; run.textContent = 'loading…';
+    try { await runTool('load_model', {source: store.state.model.source, run: true}); await poll(); } catch (e) { toast(e.message, 'error'); }
+    run.disabled = false; run.textContent = 'Run this VAE';
+  };
   const part = Object.assign(document.createElement('select'), {className: 'sc-part', hidden: true});
   part.setAttribute('aria-label', 'Part of the file'); part.title = 'Which list of blocks is shown';
   sceneEl.querySelector('.sc-seg').after(part);
@@ -198,7 +218,7 @@ export function initModelFile(sceneEl) {
   });
   store.on('model', m => {
     const on = !!m?.loaded && m.kind === 'file', b = document.getElementById('model-name');
-    badge.hidden = !on; b.classList.toggle('file', on);
+    badge.hidden = !on; run.hidden = !on || m.file_kind !== 'vae'; b.classList.toggle('file', on);
   });
 }
 export const modelTitle = m => m.kind === 'file' ? fileName(m.source) : shortModel(m.source);

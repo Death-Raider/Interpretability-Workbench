@@ -32,5 +32,5 @@ other format is still listed, and its weight view says which format is not suppo
 
 ## What is not possible
 
-Anything that needs the model to run answers "view only: <file> can be looked at but not run": generating, activations, the Stack, LoRAs, training.
+Anything that needs the model to run answers "view only: <file> can be looked at but not run": generating, activations, the Stack, LoRAs, training. Image VAEs are the exception: **Run this VAE** loads one from its file ([IMAGE_VAE.md](IMAGE_VAE.md)).
 To do those, load the model by its Hugging Face repo id or folder.

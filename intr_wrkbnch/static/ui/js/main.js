@@ -4,6 +4,7 @@ import {cancelJob, toggleEdit} from './api.js';
 import {store, loadStatic, loadArtifacts, poll} from './store.js';
 import {initScene} from './scene.js';
 import {initUnet} from './unet.js';
+import {initImgVae} from './imgvae.js';
 import {initModelFile, modelTitle, fileFacts} from './modelfile.js';
 import {initPanels} from './panels.js';
 import {initQueue} from './queue.js';
@@ -19,6 +20,7 @@ function topBar() {
   b.classList.toggle('loaded', !!m?.loaded);
   $('status-line').title = m?.kind === 'file' ? fileFacts(m).join(' · ') : '';
   $('status-line').textContent = !m?.loaded ? '' : m.kind === 'file' ? fileFacts(m).join(' · ') : m.kind === 'unet' ? `${m.n_layers} units · ${[m.sample_size].flat()[0]}x${[m.sample_size].flat().at(-1)} · ${m.device} · ${m.dtype}`
+    : m.kind === 'image_vae' ? `image VAE · ${m.n_layers} blocks · ${m.latent_channels} latent channels · ${m.device} · ${m.dtype}`
     : `${m.n_layers} layers · d ${m.d_model} · ${m.device} · ${m.dtype}`;
   const running = store.state.jobs.filter(j => j.status === 'running').length;
   $('btn-stop').disabled = !running;
@@ -86,7 +88,7 @@ async function boot() {
   ['model', 'jobs', 'stack', 'paused'].forEach(ev => store.on(ev, topBar));
   store.on('offline', msg => { $('status-line').textContent = `server unreachable: ${msg}`; });
 
-  initUnet($('scene')); initScene($('scene')); initModelFile($('scene')); initQueue();      // unet first: it is shown before the text scene re-frames
+  initImgVae($('scene')); initUnet($('scene')); initScene($('scene')); initModelFile($('scene')); initQueue();      // image VAE first: it leaves before a UNet view takes the buttons; both are shown before the text scene re-frames
   initPanels($('left'), $('right'));
   initInspector($('inspectors'));
   await Promise.all([loadStatic(), loadArtifacts()]);

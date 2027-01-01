@@ -610,7 +610,7 @@ function render(r, el, labelAt) {
     h += `<div class="scroll"><table><tr>${at ? '<th></th>' : ''}${t.columns.map(c => `<th>${esc(c)}</th>`).join('')}</tr>${t.rows.map((row, i) =>
       `<tr>${at ? `<td>${at(row) ? `<button type="button" data-pt="${ti}" data-pi="${i}" title="show the picture with this patch outlined">show</button>` : ''}</td>` : ''}${row.map(c => `<td>${esc(cell(c))}</td>`).join('')}</tr>`).join('')}</table></div>`;
   });
-  if (typeof Plotly !== 'undefined') (r.plots || []).forEach(p => { h += `<div class="plot" style="min-height:380px${p.layout?.height ? `;height:${+p.layout.height}px` : ''}"></div>`; });
+  if (typeof Plotly !== 'undefined') (r.plots || []).forEach(p => { h += `<div class="plot" style="min-height:${Math.min(380, +p.layout?.height || 380)}px${p.layout?.height ? `;height:${+p.layout.height}px` : ''}"></div>`; });
   if (r.artifacts?.length) h += `<p class="small">Saved artifacts: ${r.artifacts.map(a => `<a href="/api/artifacts/${encodeURIComponent(a)}/download">#${esc(a)}</a>`).join(' ')} (click to download)</p>`;
   if (r.data !== undefined) h += `<details><summary>data</summary><pre>${json(r.data)}</pre></details>`;
   el.innerHTML = h;
