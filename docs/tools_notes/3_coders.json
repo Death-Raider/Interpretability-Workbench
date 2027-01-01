@@ -428,7 +428,7 @@
     "needs": "A VAE artifact that reads and writes the same point of a text layer (train_vae), and the model it was trained on."
   },
   "latent_map": {
-    "does": "Draws a square map of one prompt's next word while the latent is moved. x goes from text set B to text set A. y is a second direction at right angles: another contrast, or the strongest variation of the latents. The centre is no change. Each cell is one run of the model with that edit, and a second map shows a plain steering vector that changes the activation by the same mean amount. In the app the result opens as the Latent pad: hover to read a cell, click or drag to pin a spot and write from it.",
+    "does": "Draws a square map of one prompt's next word while the latent is moved. x goes from text set B to text set A. y is a second direction at right angles: another contrast, or the strongest variation of the latents. The centre is no change. Each cell is one run of the model with that edit, and a second map shows a plain steering vector that changes the activation by the same mean amount. In the app the result opens as the Latent pad: hover to read a cell, click or drag to pin a spot and write from it. With a picture in the prompt, positions = text moves only the words; the picture is then read once, which is several times faster than positions = all.",
     "returns": {
       "text": "The axes, how many cells change the next word, and the mean damage of each method. With a target word, also a verdict along x.",
       "plots": "Two heatmaps, VAE latent and plain vector: the next word in each cell, coloured by damage, or by the target's score when a target is given.",

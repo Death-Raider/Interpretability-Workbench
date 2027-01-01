@@ -8,6 +8,7 @@ Text layers of language models only.
 """
 from __future__ import annotations
 
+import copy
 import inspect
 from typing import Literal
 
@@ -27,6 +28,7 @@ from .vae_tools import GROUP, NOTE, _load_vae, _other_model
 TOP = 5                  # next words kept per cell
 CLOUD = 1200             # most dots of real tokens
 BATCH_TOKENS = 2048      # cells x prompt length run together
+CACHED_CELLS = 8         # cells run together when the picture before the edit is read once
 METHODS = (("latent", "VAE latent"), ("plain", "plain vector"))
 
 
@@ -44,7 +46,7 @@ class LatentMapIn(BaseModel):
                             "angles to x)", json_schema_extra={"optional": True, "choices": "datasets:contrast"})
     target: str = Field("", description="a word: every cell also gets its next-word log-probability (blank = none)")
     foil: str = Field("", description="a word to compare the target against (with a target)")
-    positions: str = Field("all", description="all | last | prompt | gen | 3,4,-1")
+    positions: str = Field("all", description="all | last | prompt | gen | 3,4,-1; with a picture also image | text (text = only the words)")
     grid: int = Field(11, ge=5, le=21, description="cells along each side (odd, so that the centre is a cell)")
     range: float = Field(4.0, gt=0, le=20, description="x goes this many A - B differences to each side, y this many standard deviations")
 
@@ -77,10 +79,16 @@ def _cloud(X: torch.Tensor, here: torch.Tensor, dx: torch.Tensor, dy: torch.Tens
     return [[round(a, 3), round(b, 3)] for a, b in zip((off @ dx / (dx @ dx)).tolist(), (off @ dy / (dy @ dy)).tolist())]
 
 
-def _edited(h: torch.Tensor, vae, pos) -> list[int]:
+def _edited(h: torch.Tensor, vae, pos, ids: torch.Tensor) -> list[int]:
     """Prompt tokens an edit changes: never position 0, nor the very large ones the VAE leaves alone."""
     lim = vae.cfg.get("outlier_norm")
-    idx = [i for i in _pos_idx("last" if pos == "gen" else pos, len(h)) if i and (lim is None or float(h[i].norm()) <= lim)]
+    if pos in ("image", "text"):
+        if not SESSION.is_vlm:
+            raise ValueError(f"positions {pos!r} needs a vision-language model")
+        at = ((ids == SESSION.image_token_id) == (pos == "image")).nonzero()[:, 0].tolist()
+    else:
+        at = _pos_idx("last" if pos == "gen" else pos, len(h))
+    idx = [i for i in at if i and (lim is None or float(h[i].norm()) <= lim)]
     if not idx:
         raise ValueError("these positions touch no token of the prompt besides the first: use a longer prompt")
     return idx
@@ -94,16 +102,43 @@ def _latent_delta(vae, h: torch.Tensor, offsets: torch.Tensor) -> torch.Tensor:
 
 
 @torch.no_grad()
-def _next_logp(ids: torch.Tensor, key, idx: list[int], delta: torch.Tensor, ctx, desc: str) -> torch.Tensor:
-    """(cells, vocab) next-word log-probabilities, each cell being the prompt with its own delta added at the point."""
+def _read_once(ids: torch.Tensor, first: int, base: torch.Tensor):
+    """The cache of the prompt before token `first`, so that a picture in front of the edit is read once and not for every cell.
+    None: no picture there, or this model does not give its own next word back from such a cache."""
+    if not SESSION.is_vlm or first < 2 or not bool((ids[0, :first] == SESSION.image_token_id).any()):
+        return None
+    try:
+        with STACK.run(use_stack=False):
+            out = SESSION.model(input_ids=ids[:, :first], use_cache=True)
+            key = "cache" if hasattr(out, "cache") else "past_key_values"      # the name differs between transformers versions
+            cache = {key: getattr(out, key)}
+            lp = torch.log_softmax(SESSION.model(input_ids=ids[:, first:], use_cache=True, **copy.deepcopy(cache)).logits[0, -1].float(),
+                                   -1).cpu()
+        return cache if float((base.exp() * (base - lp)).sum()) < 0.01 else None
+    except Exception:
+        return None
+
+
+@torch.no_grad()
+def _next_logp(ids: torch.Tensor, key, idx: list[int], delta: torch.Tensor, ctx, desc: str, cache=None) -> torch.Tensor:
+    """(cells, vocab) next-word log-probabilities, each cell being the prompt with its own delta added at the point.
+    cache: what _read_once gave for the tokens before idx[0]."""
+    if cache is not None:
+        ids = ids[:, idx[0]:]
     T = ids.shape[1]
     keep = {"logits_to_keep": 1} if "logits_to_keep" in inspect.signature(SESSION.model.forward).parameters else {}
-    size = max(1, BATCH_TOKENS // T)
+    size = max(1, BATCH_TOKENS // T) if cache is None else CACHED_CELLS
     out = []
     for i in ctx.progress(range(0, len(delta), size), desc=desc):
         iv = Intervention("add", key[0], key[1], idx, {"vector": delta[i:i + size], "coef": 1.0})
-        with STACK.run(use_stack=False, extra=[iv], prompt_len=T):
-            logits = SESSION.model(input_ids=ids.expand(len(delta[i:i + size]), T), use_cache=False, **keep).logits[:, -1]
+        n, past = len(delta[i:i + size]), {"use_cache": False}
+        if cache is not None:
+            own = copy.deepcopy(cache)
+            for c in own.values():
+                c.batch_repeat_interleave(n)
+            past = {"use_cache": True, **own}
+        with STACK.run(use_stack=False, extra=[iv], prompt_len=T + (idx[0] if cache is not None else 0)):
+            logits = SESSION.model(input_ids=ids.expand(n, T), **past, **keep).logits[:, -1]
         out.append(torch.log_softmax(logits.float(), -1).cpu())
     return torch.cat(out)
 
@@ -118,7 +153,7 @@ def latent_map(inp: LatentMapIn, ctx):
     n = inp.grid
     if n % 2 == 0:
         raise ValueError(f"grid must be odd so that the centre (no change) is a cell: use {n - 1} or {n + 1}")
-    pos = parse_positions(inp.positions, roles=False)
+    pos = parse_positions(inp.positions)
     if not inp.prompt.strip():
         raise ValueError("give a prompt")
     if inp.foil.strip() and not inp.target.strip():
@@ -148,9 +183,10 @@ def latent_map(inp: LatentMapIn, ctx):
     # the prompt as it is
     logits, cap, toks = forward(inp.prompt, use_stack=False, capture=[key])
     h = cap[key].float()
-    idx = _edited(h, vae, pos)
-    base = torch.log_softmax(logits[-1], -1)
     enc = SESSION.encode(inp.prompt)
+    idx = _edited(h, vae, pos, enc["input_ids"][0].cpu())
+    base = torch.log_softmax(logits[-1], -1)
+    cache = _read_once(enc["input_ids"], idx[0], base)
     with torch.no_grad():
         z_last = vae.encode(h[-1:])[0].float().cpu()
 
@@ -181,7 +217,7 @@ def latent_map(inp: LatentMapIn, ctx):
     rows = lambda flat: [flat[j * n:(j + 1) * n] for j in range(n)]
     methods = {}
     for name, label in METHODS:
-        lp = _next_logp(enc["input_ids"], key, idx, deltas[name], ctx, label)
+        lp = _next_logp(enc["input_ids"], key, idx, deltas[name], ctx, label, cache)
         lp[mid] = base                                              # no change is the unedited model, not a batched copy of it
         kl = (base.exp() * (base - lp)).sum(-1).clamp(min=0)
         methods[name] = {"top": rows([top(r) for r in lp]), "kl": rows([round(float(k), 5) for k in kl]),
@@ -267,7 +303,7 @@ def latent_pick(inp: LatentPickIn, ctx):
     L, site = _point(vae, d["vae"])
     if (L, site, d["model"]) != (d["layer"], d["site"], SESSION.source) or int(vae.cfg["d_lat"]) != d["latent"]:
         raise ValueError(f"run #{inp.run} was made with another model or VAE: make the map again")
-    pos = parse_positions(d["positions"], roles=False)
+    pos = parse_positions(d["positions"])
     ax = d["axes"][inp.method]
     move = inp.x * torch.tensor(ax["x"]) + inp.y * torch.tensor(ax["y"])
     here = f"x{inp.x:+g} y{inp.y:+g}"
@@ -283,7 +319,7 @@ def latent_pick(inp: LatentPickIn, ctx):
         h = cap[(L, site)].float()
         ax_l = d["axes"]["latent"]
         off = inp.x * torch.tensor(ax_l["x"]) + inp.y * torch.tensor(ax_l["y"])
-        size = float(_latent_delta(vae, h[_edited(h, vae, pos)], off[None]).norm(dim=-1).mean())
+        size = float(_latent_delta(vae, h[_edited(h, vae, pos, SESSION.encode(d["prompt"])["input_ids"][0].cpu())], off[None]).norm(dim=-1).mean())
         iv = Intervention("add", L, site, pos, {"vector": move / move.norm().clamp(min=1e-8), "coef": size, "keep_sink": True},
                           f"plain vector, latent pad {here} @{L} {site}")
 

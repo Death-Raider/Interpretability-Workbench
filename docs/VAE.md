@@ -102,6 +102,10 @@ iwb.run("latent_pick", run=m.run_id, x=2.4, y=-1.6)              # or what="add 
 
 Text layers only, on a VAE that reads and writes the same point. The map is computed without the Stack.
 
+Vision-language models: put `<image>` in the prompt. The pad starts with positions `text`, so only the words are moved. That fits a VAE
+trained on text, and the picture is read once for the whole map. `image` moves the picture's tokens and `all` both; these read the
+picture again for every cell, which takes several times longer.
+
 ## Comparing with PCA, SAE and transcoder (`compare_coders`)
 
 Give any of a VAE, an SAE and a transcoder that sit on the same pair of points (a transcoder reads `mlp_in` and writes `mlp_out`).
