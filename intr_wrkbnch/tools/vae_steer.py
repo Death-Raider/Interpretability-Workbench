@@ -71,7 +71,7 @@ def _point(vae, aid: int) -> tuple[int, str]:
 
 
 @torch.no_grad()
-def _side_means(texts: list[str], key, later, vae, ctx, desc: str):
+def _side_means(texts: list[str], key, later, vae, ctx, desc: str, pool: list | None = None):
     """Means over texts of (latent mu, activation at the VAE's point, activation at the later point). Position 0 and the tokens the
     VAE leaves alone are left out."""
     sums = [0, 0, 0]
@@ -83,6 +83,8 @@ def _side_means(texts: list[str], key, later, vae, ctx, desc: str):
         if lim is not None and (keep & (h.norm(dim=-1) <= lim)).any():
             keep &= h.norm(dim=-1) <= lim
         h = h[keep]
+        if pool is not None:
+            pool.append(h)
         sums[0] = sums[0] + vae.encode(h).mean(0).float().cpu()
         sums[1] = sums[1] + h.mean(0).cpu()
         if later:

@@ -8,6 +8,7 @@ import {esc} from './ui.js';
 import {decode} from './wview.js';
 import {colorKey} from './viewkit.js';
 import {VAE_COLOR} from './scene.js';
+import {canPad, mountPanel} from './latentpad.js';
 
 const EDGE = '#6d86e0', TALL = 6, STEP = 4.4, THICK = .5;
 const NOTE = 'Latents of a VAE are not readable features. To find those, train an SAE.';
@@ -16,20 +17,23 @@ let view = null;
 
 export const closeVae = () => view?.close();
 
-export function openVae(aid) {
+store.on('latentPad', res => openVae(res.data.vae, {result: res}));            // "Open beside the VAE" on a latent_map result
+
+/** pad / result: open with the Latent pad (of that latent_map result) in place of the facts. */
+export function openVae(aid, {pad = false, result = null} = {}) {
   closeVae();
   const root = document.createElement('section'), from = document.activeElement, app = document.getElementById('app');
   root.className = 'va-view'; root.setAttribute('role', 'region'); root.setAttribute('aria-label', `VAE ${aid} on its own`);
   root.innerHTML = `<header><b class="va-title">VAE #${+aid}</b><span class="faint">on its own</span><button type="button" class="va-close" title="Close (Esc)">× Close</button></header>
     <div class="va-body"><div class="va-stage"><canvas></canvas><div class="va-labels"></div><div class="sc-tip" hidden></div></div>
-    <div class="va-side scroll"><p class="muted">loading…</p></div></div>`;
+    <div class="va-side scroll"><p class="muted">loading…</p></div><div class="va-pad scroll" aria-label="Latent pad"></div></div>`;
   app.append(root); app.classList.add('va-open');            // the windows are hidden meanwhile (css), not closed
   const me = view = {close};
   let scene3d = null;
   store.set('vaeView', aid);                                  // the scene stops animating while covered
   // Esc closes this view; Space and ? must not reach the hidden scene
   const onKey = e => {
-    if (document.querySelector('.dialog-back') || e.target.closest?.('input,select,textarea')) return;
+    if (document.querySelector('.dialog-back') || e.target.closest?.('input,select,textarea') || (e.key === 'Escape' && e.target.closest?.('.lp-pad[data-moved]'))) return;      // the pad's own Escape goes back to its centre first
     if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); close(); }
     else if (e.key === ' ' || e.key === '?') e.stopPropagation();
   };
@@ -58,6 +62,19 @@ export function openVae(aid) {
     side.innerHTML = `<h5>Facts</h5><dl class="va-kv">${facts.filter(f => f[1] != null && f[1] !== '').map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
       <p class="muted">${NOTE}</p><h5>Weights</h5><div class="va-chips">${d.weights.map((w, i) => `<button type="button" data-i="${i}" aria-pressed="false">${esc(w.name)}</button>`).join('')}</div>
       <div class="va-detail"><p class="faint">Click a connection to see its matrix.</p></div>`;
+    if (canPad(c)) {                                            // steering needs one text-layer point
+      const btn = document.createElement('button'), host = root.querySelector('.va-pad');
+      btn.type = 'button'; btn.className = 'primary va-padbtn'; btn.textContent = 'Latent pad';
+      btn.title = 'A map to steer through: the next word at every spot of a slice through the latent';
+      side.prepend(btn);
+      const back = () => { root.classList.remove('va-padding'); host.replaceChildren(); scene3d?.latent(null); btn.focus(); };
+      btn.onclick = () => {
+        root.classList.add('va-padding');
+        mountPanel(host, {aid: d.id, result, onBack: back, onMove: v => scene3d?.latent(v)});
+        result = null;
+      };
+      if (pad || result) setTimeout(() => btn.isConnected && btn.onclick());      // once the 3D picture below exists
+    }
     const detail = side.querySelector('.va-detail'), chips = [...side.querySelectorAll('.va-chips button')];
     let want = 0;
     const pick = i => {
@@ -199,7 +216,27 @@ function draw(stage, parts, weights, pick) {
     if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 6) { const u = under(e); if (u) pick(u.i); }
     down = null;
   };
+  let tiles = null;                                           // the latent move of the Latent pad: one tile per number, over the latent plate
+  function latent(v) {
+    if (tiles) tiles.visible = !!v;
+    const p = plates.find(q => q.key === 'latent');
+    if (v && p) {
+      if (tiles?.children.length !== v.length) {
+        tiles = new THREE.Group(); scene.add(tiles);
+        const cols = Math.max(1, Math.round(Math.sqrt(v.length / 2))), rows = Math.ceil(v.length / cols), size = Math.min(.4, TALL * .9 / rows);
+        const geo = new THREE.PlaneGeometry(size * .84, size * .84), z = Math.max(...plates.map(q => q.dz)) / 2 + .3;
+        v.forEach((_, i) => {
+          const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({depthTest: false, transparent: true}));
+          m.position.set(p.x + (i % cols - (cols - 1) / 2) * size, ((rows - 1) / 2 - Math.floor(i / cols)) * size, z); m.renderOrder = 5; tiles.add(m);
+        });
+      }
+      const dim = new THREE.Color('#2a2826'), neg = new THREE.Color('#ffa546'), pos = new THREE.Color('#5ad7ff');
+      v.forEach((x, i) => tiles.children[i].material.color.copy(dim).lerp(x < 0 ? neg : pos, Math.sqrt(Math.abs(x))));
+    }
+    request();
+  }
   return {
+    latent,
     select(i) { chosen = i; request(); },
     dispose() {
       resize.disconnect(); cancelAnimationFrame(raf); controls.dispose();

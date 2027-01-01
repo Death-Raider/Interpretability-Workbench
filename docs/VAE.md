@@ -16,6 +16,8 @@ Train one to see how few numbers that point needs, and to follow generations as 
 | `load_vae` | adds a saved VAE (folder or zip) to the library, no model needed |
 | `vae_steer` | steers through the latent, next to a plain steering vector of the same size of change |
 | `compare_coders` | VAE, PCA, SAE and transcoder as replacements of one point |
+| `latent_map` | the Latent pad: a map of one prompt's next word while its latent is moved |
+| `latent_pick` | writes at one spot of that map, or adds the edit to the Stack |
 
 Run a trainer with `confirm` off first: it only estimates time and GPU memory.
 
@@ -74,6 +76,31 @@ A method is called better only when it is ahead by 10% at every damage level. Th
 ```python
 iwb.run("vae_steer", vae=aid, contrast="contrast_sentiment", strengths="1,2,4")
 ```
+
+## The Latent pad (`latent_map`)
+
+A square you steer in. **x** goes from text set B to text set A in the latent, in multiples of the difference of their means. **y** is a
+second direction at right angles to it: another contrast dataset, or by default the direction in which the latents of real tokens vary
+most, in standard deviations. The centre is no change. Every cell is the `vae_steer` edit with direction `x*dx + y*dy`, computed once for
+your prompt, so hovering asks nothing of the model.
+
+Open it with **Latent pad** on a VAE's window or in its own 3D view, or run the tool (the result is the pad, also from History).
+
+- **Hover**: the next words with the change against no edit, the damage (next-token KL), the target's score, and below the pad how the
+  latent moves there (also as tiles on the 3D VAE).
+- **Click or drag**: pins the spot and writes a short continuation next to the unedited one. **Add to Stack**, **Clear**. Keys: arrows move
+  by one cell, Enter writes, Esc returns to the centre. On a phone, drag to look and lift the finger to pin.
+- **Dots** are the latents of real tokens from the texts of the axes, placed relative to your prompt's last token (the ring at the centre).
+  They are a flat shadow of a space with many more directions.
+- **VAE latent / Plain vector**: the same map with plain steering, its axes built the same way from the raw activations and every cell
+  scaled to change the activation by the same mean amount as the latent cell. Neither is better by nature: switch and see.
+
+```python
+m = iwb.run("latent_map", vae=aid, prompt="I think the weather today is", target="good", foil="bad")
+iwb.run("latent_pick", run=m.run_id, x=2.4, y=-1.6)              # or what="add to Stack", method="plain"
+```
+
+Text layers only, on a VAE that reads and writes the same point. The map is computed without the Stack.
 
 ## Comparing with PCA, SAE and transcoder (`compare_coders`)
 

@@ -35,6 +35,7 @@ export async function runTool(name, inputs, onJob = () => {}) {
     if (j.status !== 'running') {
       const run = await api(`/api/runs/${j.run_id}`);
       const res = run.result || {};
+      res.run_id ??= j.run_id;                          // the stored result does not carry it
       if (j.status !== 'done' || res.error) throw Object.assign(new Error(res.error || `job ${j.status}`), {result: res});
       return announce(name, res, inputs);
     }

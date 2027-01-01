@@ -11,6 +11,7 @@ import {buildUnit} from './unet.js';
 import {buildFileBlock, buildFileInfo} from './modelfile.js';
 import {buildTutorialPanel, buildLearnPanel, lessonButtons} from './tutorial.js';
 import {openVae} from './vae.js';
+import {canPad} from './latentpad.js';
 
 const MAX_WINDOWS = 3, WIDTH = 440, TENSOR_N = 16, TENSOR_BIG = 48;
 const CLASS_LABEL = {steer: 'steering', modified: 'values replaced', ablate: 'removal / suppression'};
@@ -774,6 +775,7 @@ function buildArt(w, id) {
   };
   bar.append(dl, rm);
   if (a.type === 'vae') { const solo = el('button', 'primary', 'Open on its own'); solo.type = 'button'; solo.onclick = () => openVae(a.id); bar.prepend(solo); }
+  if (a.type === 'vae' && canPad(a.meta)) { const lp = el('button', '', 'Latent pad'); lp.type = 'button'; lp.onclick = () => openVae(a.id, {pad: true}); bar.prepend(lp); }
   if (['transcoder', 'sae', 'vae', 'crosscoder', 'graph', 'trajectory', 'rotation'].includes(a.type)) {       // in the 3D scene or not (same as the library eye)
     const vis = el('button', '', ''); vis.type = 'button';
     const label = () => { if (!vis.isConnected && vis.dataset.done) return off(); vis.dataset.done = '1'; vis.textContent = store.isShown(a) ? 'Hide from scene' : 'Show in scene'; };

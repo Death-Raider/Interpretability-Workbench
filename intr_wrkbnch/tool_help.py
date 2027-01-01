@@ -2064,6 +2064,43 @@ HELP["vae_steer"] = r"""
 **Next step.** `compare_coders`, or `generate` with the edit on the Stack.
 """
 
+HELP["latent_map"] = r"""
+**What it does.** Draws a square map of one prompt's next word while its VAE latent is moved. x goes from text set B to text set A, y is a second direction at right angles (another contrast, or the strongest variation of the latents), and the centre is no change. Every cell is computed once, next to a **plain steering vector** that changes the activation by the same amount.
+
+**When to use it**
+- To look around a latent by hand and see where the next word changes, and whether plain steering would have done as well. Often it does, or better.
+
+**Inputs that matter**
+- `vae`: one that reads and writes the same point of a text layer.
+- `prompt`: the text whose next word is mapped.
+- `source` and the sides: the x axis, as in `vae_steer`. `y_contrast`: a second contrast dataset for y (blank = strongest variation).
+- `target`, `foil`: words; every cell then also has the change in log P(target) - log P(foil).
+- `grid` (odd), `range`: x in A - B differences, y in standard deviations.
+
+**How to read the output**
+- In the page: hover for the next words and damage, click or drag to pin a spot and write from it. Cells are coloured by next word, target or damage.
+- **Damage**: next-token KL from the unedited model. **Dots**: where the latents of real tokens lie. Far from all dots, the model never makes such a latent by itself.
+- One prompt and two directions: do not read it as a general result.
+
+**Next step.** `latent_pick`, or Add to Stack from the pad.
+"""
+
+HELP["latent_pick"] = r"""
+**What it does.** Takes one spot of a `latent_map` run and writes a short continuation there next to the unedited one, or puts that edit on the Stack.
+
+**When to use it**
+- The Latent pad calls it when you pin a spot. From Python, to use a spot of a map.
+
+**Inputs that matter**
+- `run`: the run id of a `latent_map`. `x`, `y`: the spot, in the map's units. `method`: `latent` or `plain`.
+- `what`: `generate` or `add to Stack` (`vae_steer` for latent, `add` for plain). The centre is no change and cannot be added.
+
+**How to read the output**
+- The continuation with the edit and without it. Both are greedy.
+
+**Next step.** `generate` with the edit on the Stack.
+"""
+
 HELP["compare_coders"] = r"""
 **What it does.** Puts each of a VAE, PCA of the VAE's latent size, an SAE and a transcoder in place of the same point and measures what each keeps.
 

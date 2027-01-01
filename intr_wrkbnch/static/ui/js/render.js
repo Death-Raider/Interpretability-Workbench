@@ -5,6 +5,7 @@ import {store, poll, modelKind} from './store.js';
 import {esc, toast, confirmDialog} from './ui.js';
 import {labelPanel} from './label.js';
 import {patchSpec, showPatch} from './patchview.js';
+import {padResult} from './latentpad.js';
 
 /** Tiny markdown -> html (headings, bold, italics, code, fenced code, lists, tables, paragraphs). */
 export function md(src) {
@@ -110,6 +111,7 @@ function plotTools(div, idx, r) {
 
 /** Render a tool result ({text, table, table2, tables[], plots[], data, artifacts[], run_id, error, trace}) into el. */
 export function renderResult(r, el, labelAt) {
+  if (r.data?.kind === 'latent_map' && !r.error) return padResult(r, el);
   let h = '';
   if (r.run_id) h += `<p class="faint rx-meta">run #${esc(r.run_id)}${r.status ? ` · ${esc(r.status)}` : ''}</p>`;
   if (r.error) h += `<p class="err">${esc(r.error)}</p>` + (r.trace ? `<details><summary>trace</summary><pre>${esc(r.trace)}</pre></details>` : '');

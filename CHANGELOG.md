@@ -4,6 +4,10 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
+### Added
+
+- **Latent pad** (`latent_map`, `latent_pick`): a map to steer through a VAE latent, with the next word at every spot, next to plain steering of the same size of change. See `docs/VAE.md`.
+
 ## [1.3.0] - 2027-01-01
 
 A small variational autoencoder trained on any one point of the model, to see how few numbers that point needs. It is not an SAE: its latents are not readable features. See `docs/VAE.md`.
