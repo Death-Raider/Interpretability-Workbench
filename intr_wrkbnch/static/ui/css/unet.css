@@ -6,6 +6,7 @@
 .sl.un-u.norm { font: 500 11px var(--mono); }
 .sl.un-lvl { font: 500 12px var(--mono); color: var(--text-3); }
 .sl.un-pic { font: 600 12px var(--font); color: var(--text-2); }
+.un-root .sl.ext { margin-top: 3px; }                     /* a VAE's name hangs under its hourglass */
 .un-root .sl.badge { font-size: 11px; padding: 1px 7px; margin-top: 0; }
 
 .un-bar { position: absolute; left: 50%; bottom: var(--sp-3); transform: translateX(-50%); z-index: 4; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--sp-2);

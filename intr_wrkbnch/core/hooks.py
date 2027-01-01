@@ -41,6 +41,10 @@ Transcoder kinds (registered on the MLP block, they see its input AND output; la
   tc_edge    tc (dst), feature, buf, weight   out += weight * tapped activation * W_dec[f]   (an edge edit;
                                         the tap can be a sae_tap or a tc_tap at an earlier point)
 
+VAE kind (same hooks; layer / site = the point it writes):
+  vae_replace tc (core.vae.VAE)          output point := VAE(input point), the same point or a later one. Position 0 (not on a UNet)
+                                        and tokens whose input norm is above cfg outlier_norm are left as they are
+
 A SPAN transcoder reads (layer, in_site) and writes (out_layer, out_site) (a later layer, or a later site of the same
 layer): its tc_* edits capture the input at the first point and edit the output at the second, in the same forward pass.
 The Intervention's layer/site are the output point (the input point for tc_tap).
@@ -67,10 +71,10 @@ import torch
 from .session import SESSION, ModelSession
 
 _ids = itertools.count(1)
-TC_KINDS = ("tc_replace", "tc_clamp", "tc_tap", "tc_edge")
+TC_KINDS = ("tc_replace", "tc_clamp", "tc_tap", "tc_edge", "vae_replace")
 CLT_KINDS = ("clt_replace", "clt_clamp")
 UNET_KINDS = ("add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "patch", "set_vec", "ablate_heads",
-              "weight_edit", "weight_mask", "bypass")
+              "weight_edit", "weight_mask", "bypass", "vae_replace")
 # where each site sits inside a layer (mlp_in = between attn_out and mlp_out)
 SITE_ORDER = {"resid_pre": 0, "attn_out": 2, "mlp_in": 3, "mlp_out": 4, "resid_post": 5}
 
@@ -287,9 +291,9 @@ class HookManager:
         h[:, mask] = x.to(h.dtype)
         return self._restore_sink(iv, h, h_in)
 
-    def _restore_sink(self, iv: Intervention, h: torch.Tensor, h_in: torch.Tensor) -> torch.Tensor:
+    def _restore_sink(self, iv: Intervention, h: torch.Tensor, h_in: torch.Tensor, force: bool = False) -> torch.Tensor:
         """keep_sink: leave each row's first real token (the attention sink) as it was. h is edited in place."""
-        if iv.params.get("keep_sink"):
+        if force or iv.params.get("keep_sink"):
             B, T = h.shape[:2]
             first = self._sink if self._sink is not None else torch.zeros(B, dtype=torch.long)
             rel = first.to(h.device).long() - self._offset
@@ -302,6 +306,11 @@ class HookManager:
         """Transcoder edits on one MLP: x_in = MLP input, h = MLP output, both (B, T, d)."""
         if h.dim() == 2:                                  # Qwen-VL's vision blocks are unbatched
             return self._apply_tc(iv, x_in[None], h[None])[0]
+        if h.dim() == 4:                                  # UNet feature maps: every pixel is a "token"
+            B, C, H, W = h.shape
+            flat = h.permute(0, 2, 3, 1).reshape(B, H * W, C)
+            new = self._apply_tc(iv, x_in.permute(0, 2, 3, 1).reshape(B, H * W, x_in.shape[1]), flat)
+            return h if new is flat else h.clone().copy_(new.reshape(B, H, W, C).permute(0, 3, 1, 2))
         T = h.shape[1]
         mask = self._positions(iv.positions, T, h.device)
         if not mask.any():
@@ -315,7 +324,12 @@ class HookManager:
         h_in = h
         h = h.clone()
         y = h[:, mask].float()
-        if k == "tc_replace":
+        if k == "vae_replace":
+            new, lim = tc.decode(z).to(y.device), tc.cfg.get("outlier_norm")
+            if lim:                                       # attention-sink tokens stay as they are
+                new = torch.where(x_in[:, mask].float().norm(dim=-1, keepdim=True).to(y.device) > lim, y, new)
+            y = new
+        elif k == "tc_replace":
             y = tc.decode(z, x_in[:, mask].float()).to(y.device)
         elif k == "tc_clamp":
             f = int(p["feature"])
@@ -329,7 +343,7 @@ class HookManager:
         else:
             raise ValueError(f"unknown transcoder kind {k!r}")
         h[:, mask] = y.to(h.dtype)
-        return self._restore_sink(iv, h, h_in)
+        return self._restore_sink(iv, h, h_in, force=k == "vae_replace" and self.s.kind != "unet")
 
     def _register_mlp_io(self, layer: int, fn, site: str = "mlp_out") -> torch.utils.hooks.RemovableHandle:
         mod = self.s.module_for(layer, site)
@@ -358,7 +372,10 @@ class HookManager:
 
         def edit(h):
             x = cell.get("x")
-            return None if x is None or x.shape[:2] != h.shape[:2] else self._apply_tc(iv, x, h)
+            if x is None:
+                return None
+            tokens = (lambda t: (t.shape[0], t.shape[2:])) if h.dim() == 4 else (lambda t: t.shape[:2])
+            return None if tokens(x) != tokens(h) else self._apply_tc(iv, x, h)
         return [self._register(li, si, grab), self._register(lo, so, edit)]
 
     def _register_clt(self, iv: Intervention) -> list:

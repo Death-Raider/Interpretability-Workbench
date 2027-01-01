@@ -225,12 +225,18 @@ class Transcoder(SAE):
 _CACHE: dict[int, SAE] = {}
 
 
-def load_artifact(aid: int, device: str | None = None) -> SAE:
-    """Load (and cache) an SAE artifact by id."""
+def load_artifact(aid: int, device: str | None = None, types: tuple = ("sae", "transcoder")) -> SAE:
+    """Load (and cache) an SAE / transcoder artifact by id; types may also name "vae" (core.vae.VAE)."""
     from . import db
     from .session import SESSION
-    if aid not in _CACHE:
-        a = db.get_artifact(aid, "sae", "transcoder")
-        _CACHE[aid] = SAE.load(a["path"])
+    o = _CACHE.get(aid)
+    vae = o is not None and o.cfg.get("kind") == "vae"
+    if o is None or (vae and "vae" not in types) or (not vae and types == ("vae",)):     # wrong type: refused by name
+        a = db.get_artifact(aid, *types)
+        if a["type"] == "vae":
+            from .vae import VAE
+            _CACHE[aid] = VAE.load(a["path"])
+        else:
+            _CACHE[aid] = SAE.load(a["path"])
         _CACHE[aid].cfg.setdefault("name", a["name"])
     return _CACHE[aid].to(device or SESSION.device).eval().requires_grad_(False)

@@ -62,7 +62,7 @@ def _load_stack_ivs(aid: int) -> list[Intervention]:
         if "sae_artifact" in p:
             p["sae"] = load_artifact(int(p.pop("sae_artifact")))
         if "tc_artifact" in p:
-            p["tc"] = load_artifact(int(p.pop("tc_artifact")))
+            p["tc"] = load_artifact(int(p.pop("tc_artifact")), types=("transcoder", "vae"))
         if "clt_artifact" in p:
             from ..core.clt import load_clt
             p["clt"] = load_clt(int(p.pop("clt_artifact")))

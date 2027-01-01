@@ -7,8 +7,9 @@ Version 1.0.0 (PyPI) released text causal language models (decoder-only, Hugging
 | 1.0, 1.1 | Text and vision-language models (LLaVA, InternVL, Qwen-VL, Gemma 4) | **released; gaps below** |
 | 1.1.1 | README and roadmap | released |
 | 1.2.0 | UNet image diffusion and denoising steps ([docs/DIFFUSION.md](docs/DIFFUSION.md)) | released |
-| 1.2.1 | Open any model file (GGUF, safetensors, ComfyUI-style checkpoints) and view it without running it ([docs/MODEL_FILES.md](docs/MODEL_FILES.md)) | this release |
-| 1.3.x | VAE, in both meanings: image VAEs, and a VAE trained on any layer, like an SAE or transcoder | planned |
+| 1.2.1 | Open any model file (GGUF, safetensors, ComfyUI-style checkpoints) and view it without running it ([docs/MODEL_FILES.md](docs/MODEL_FILES.md)) | done |
+| 1.3.0 | A VAE trained on any layer, next to SAEs and transcoders, always compared with PCA ([docs/VAE.md](docs/VAE.md)) | this release |
+| 1.3.x | Image VAEs: encode, view and edit the latent, decode | planned |
 | 1.4.x | DiT blocks and a text encoder: Qwen-Image 2.1 first, then MOSS-Image, then text-guided UNets | planned |
 | 1.5.x | Video models: LTX 2.5, and MiniMax H3 if it fits | planned |
 | 2.0.0 | Full text-to-image in one scene: prompt, text encoder, DiT or UNet over steps, VAE, picture | planned |

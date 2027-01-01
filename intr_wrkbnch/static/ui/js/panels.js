@@ -1,18 +1,18 @@
 // Left rail (live state: what is applied now), right rail (library: what exists) and the top-bar History popover.
 // Reads store.state only; mutating calls (toggle/remove/detach/cancel/clear) happen only inside click handlers.
 import {post, del, cancelJob, toggleEdit, removeEdit} from './api.js';
-import {store, editClass, stackWhere, stackSite, poll, loadDatasets, kindOk, modelKind, stepsText} from './store.js';
+import {store, editClass, stackWhere, stackSite, poll, loadDatasets, kindOk, modelKind, stepsText, unitOf} from './store.js';
 import {$, esc, toast, confirmDialog, shortModel, ago} from './ui.js';
 import {fileSection, fileActions, initFileLib, fileName, formatList} from './modelfile.js';
 
 const ART_SECTIONS = [  // [key, title, short label, artifact type]
-  ['model', 'Saved models', 'Model'], ['moe_patch', 'MoE training', 'MoE'], ['transcoder', 'Transcoders', 'TC'], ['clt', 'Cross-layer transcoders', 'CLT'], ['crosscoder', 'Crosscoders', 'CC'], ['sae', 'SAEs', 'SAE'], ['lora', 'LoRAs', 'LoRA'],
+  ['model', 'Saved models', 'Model'], ['moe_patch', 'MoE training', 'MoE'], ['transcoder', 'Transcoders', 'TC'], ['clt', 'Cross-layer transcoders', 'CLT'], ['crosscoder', 'Crosscoders', 'CC'], ['sae', 'SAEs', 'SAE'], ['vae', 'VAEs', 'VAE'], ['lora', 'LoRAs', 'LoRA'],
   ['vector', 'Vectors', 'Vec'], ['dataset', 'Datasets', 'Data'], ['acts', 'Activations', 'Acts'], ['graph', 'Graphs', 'Graph'],
   ['snapshot', 'Snapshots', 'Snap'], ['trajectory', 'Trajectories', 'Traj'], ['rotation', 'Rotations', 'Rot'], ['stack', 'Saved stacks', 'Stack'], ['tools', 'Tools', 'Tools'],
 ];
-const EYE_TYPES = ['transcoder', 'clt', 'crosscoder', 'sae', 'graph', 'trajectory', 'rotation'];
+const EYE_TYPES = ['transcoder', 'clt', 'crosscoder', 'sae', 'vae', 'graph', 'trajectory', 'rotation'];
 let filesOpen = null;           // null = as the server says (open once a folder is set)
-const openLib = new Set(['model', 'moe_patch', 'transcoder', 'clt', 'crosscoder', 'sae', 'lora']);
+const openLib = new Set(['model', 'moe_patch', 'transcoder', 'clt', 'crosscoder', 'sae', 'vae', 'lora']);
 const openLive = new Set(['stack', 'model', 'loras', 'jobs']);
 let filter = '';
 let datasets = [];
@@ -33,6 +33,12 @@ function artMeta(a) {
     case 'transcoder': parts.push(m.layer != null && `${P(m.in_site)}${m.layer} ${m.in_site || ''}→${m.out_layer != null && m.out_layer != m.layer ? `${P(m.out_site)}${m.out_layer} ` : ''}${m.out_site || ''}`, m.skip && 'skip', d); break;
     case 'clt': parts.push(Array.isArray(m.layers) && `L${m.layers[0]}–L${m.layers.at(-1)}`, d, m.k && `k ${m.k}`); break;
     case 'sae': parts.push(m.layer != null && `${P(m.site)}${m.layer}${site}`, d); break;
+    case 'vae': {
+      const ev = m.heldout_explained_variance ?? m.val_explained_variance, out = m.out_site && m.out_site !== 'same' ? m.out_site : m.in_site, other = m.out_layer >= 0 && m.out_layer != m.layer;
+      const s = store.state.structure, at = (site, l) => m.modality !== 'unet' ? `${P(site)}${l}` : (a.model === s?.model?.source && unitOf(l)?.label) || `unit ${l}`;      // a UNet's "layers" are named units
+      parts.push(m.layer != null && `${at(m.in_site, m.layer)} ${m.in_site || ''}${other || out !== m.in_site ? `→${other ? `${at(out, m.out_layer)} ` : ''}${out}` : ''}`,
+        m.d_in && `${m.d_in} → ${m.d_lat}`, ev != null && `EV ${(+ev).toFixed(2)}`); break;
+    }
     case 'crosscoder': {
       const src = Array.isArray(m.sources) ? m.sources : [];
       const ls = [...new Set(src.map(srcLayer).filter(Number.isFinite))];
@@ -61,7 +67,7 @@ function artRow(a) {
   return `<div class="row${eye ? ' has-act' : ''}" data-sel="${id}">
     <button class="main" data-act="go" data-id="${id}" title="${esc(a.name)}">
       <span class="l1"><span class="rid num">#${a.id}</span><span class="rname">${esc(a.name)}</span></span>
-      <span class="l2 num">${esc(artMeta(a)) || '&nbsp;'}</span></button>
+      <span class="l2 num${a.type === 'vae' ? ' wrap' : ''}">${esc(artMeta(a)) || '&nbsp;'}</span></button>
     ${eye ? `<button class="icon eye" data-act="eye" data-aid="${a.id}" aria-pressed="${on}"
       aria-label="Show ${esc(a.name)} in workspace" title="${on ? 'Shown in workspace: click to hide' : 'Show in workspace'}">${on ? '◉' : '○'}</button>` : ''}
   </div>`;
@@ -351,7 +357,7 @@ export function initPanels(liveEl, libEl) {
   ['stack', 'activeLoras', 'jobs', 'model', 'paused'].forEach(ev => store.on(ev, withMark(live)));
   let kind = modelKind();                          // another kind of model: other tools fit
   store.on('model', () => { if (modelKind() !== kind) { kind = modelKind(); withMark(lib)(); } });
-  store.on('structure', withMark(live));           // unit names on Stack items come from the structure
+  store.on('structure', () => { withMark(live)(); withMark(lib)(); });           // unit names on Stack items and UNet VAE rows come from the structure
   ['runs', 'jobs'].forEach(ev => store.on(ev, withMark(hist)));
   store.on('selection', sel => {
     const m = /^art:(\d+)$/.exec(sel || '');

@@ -46,6 +46,7 @@ button.sl:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px;
 .sl.wire { font: 12px var(--mono); color: var(--text-2); }
 .sl.wire[data-close] { background: rgba(14, 14, 13, .82); padding: 2px 8px; border: 1px solid var(--border-strong); border-radius: 4px; }
 .sl.ext { font: 600 12px var(--font); background: var(--surface); border: 1px solid var(--border-strong); padding: 3px 8px; margin-top: -4px; }
+.sl.ext-vae { border-color: #6d86e0; }
 .sl.heads { font: 700 13px var(--mono); }
 .sl.badge { font: 600 13px var(--mono); padding: 3px 10px; border-radius: 12px; border: 1.5px solid currentColor; background: var(--bg); }
 .sl.badge.off { border-style: dashed; opacity: .75; }

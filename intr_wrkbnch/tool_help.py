@@ -1955,3 +1955,89 @@ HELP["judge_demo_data"] = r"""
 
 **Limits.** The replies come from a few templates, so a high score here shows the tools work, not how a judge does on real model output.
 """
+
+
+# =====================================================================================
+# VAE
+# =====================================================================================
+HELP["train_vae"] = r"""
+**What it does.** Trains a small **variational autoencoder** on the activations of one point of the model: the vectors are squeezed into `d_lat` numbers and rebuilt. It tells you how few numbers that point needs. It is **not** an SAE: a latent unit of a VAE has no reason to mean one readable thing.
+
+**When to use it**
+- You want to know how low-dimensional a point is, and whether a nonlinear code beats PCA there.
+- You want a small space to follow generations in (`vae_trajectory`).
+
+**Inputs that matter**
+- `layer`, `in_site`: the point. `out_layer` / `out_site` (`same` = autoencoder): a later point makes the VAE predict that one from the first, like a transcoder.
+- `d_lat` (32), `hidden` (512; 0 = linear).
+- `beta` (weight of the KL term), `warmup` (share of the steps over which it rises from 0), `free_bits` (nats per latent unit that cost nothing).
+- `confirm`: **off first**: estimate of time and GPU memory. Tick to train.
+
+**How to read the output**
+- Held-out **explained variance** and, with the point replaced by the reconstruction, the **next-token KL** (vision sites: error of the projector output; image UNet: error of the final picture). Each next to **PCA of the same size** and the **zeroed** point. If PCA does as well, the text says so.
+- **Active units**: latent units that change with the input. 0 active = posterior collapse: lower `beta` or raise `free_bits`.
+- Position 0 and tokens with very large norms are left as they are; the share is stated.
+
+**Next step.** `vae_size_sweep` for the curve over sizes, `vae_trajectory`, or `stack_vae`.
+"""
+
+HELP["vae_size_sweep"] = r"""
+**What it does.** Collects the activations of one point once, then trains one VAE and fits one PCA for every size in `sizes`, and plots explained variance and KL (or the error) against size.
+
+**When to use it**
+- To answer "how few numbers does this point need?" and "does a nonlinear code help at any size?".
+
+**Inputs that matter**
+- Same as `train_vae`, with `sizes` instead of `d_lat`. `keep`: save the VAE of this size (0 = none).
+- `confirm`: off first for an estimate (training time grows with the number of sizes).
+
+**How to read the output.** Where the PCA line is on or above the VAE line, the VAE adds nothing there; the text names those sizes. Where both are flat, more numbers buy little.
+
+**Next step.** `train_vae` (or `keep`) at the size you pick.
+"""
+
+HELP["vae_trajectory"] = r"""
+**What it does.** Generates from each prompt (greedy) and records the VAE's input point at every token. Shows the paths in the VAE latent and in the raw activations (each through one joint 3D PCA), the distance of every path to the first one, and the first token where the texts differ.
+
+**When to use it**
+- To compare prompts, or the same prompts with and without the Stack.
+
+**Inputs that matter**
+- `vae`, `prompts` (one per line, the first is the reference), `new_tokens` (0 = only read the prompt), `compare_stack`.
+
+**How to read the output**
+- Distances are divided by the mean distance between random tokens of the same space: 1 = as far apart as two unrelated tokens.
+- Differences below the latent's own uncertainty (stated in the text) mean nothing.
+- A rank correlation above 0.95 between the two distance curves means the latent shows nothing the raw space does not.
+- Position 0 is left out. Vision VAEs are not supported yet.
+
+**Next step.** `stack_add` to edit the model and run it again with `compare_stack`.
+"""
+
+HELP["stack_vae"] = r"""
+**What it does.** Adds a Stack edit that replaces the VAE's output point by what the VAE makes of its input point. Every later run uses it until removed.
+
+**When to use it**
+- To see what the model still does when that point has to pass through `d_lat` numbers.
+
+**Inputs that matter**
+- `vae`: the artifact. `positions` (`all`). Position 0 and tokens with very large norms are always left as they are.
+
+**Pitfall.** A VAE fits the model and layer it was trained on. On another model of the same shape, such as a fine-tuned version, it still runs and the result says so; expect a worse fit.
+
+**Next step.** `generate`, `logit_lens`, `edit_effect`.
+"""
+
+HELP["load_vae"] = r"""
+**What it does.** Adds a saved VAE to the library from its two files, `cfg.json` and `vae_weights.safetensors`, in a folder or a `.zip` (the download of a `vae` artifact). No model is needed.
+
+**When to use it**
+- A VAE trained elsewhere, or in another data folder, that you want to look at or use.
+
+**Inputs that matter**
+- `path` (a folder or zip on this machine) or `file` (an uploaded zip), one of the two. `name` (blank = the saved name).
+
+**Pitfall.** `stack_vae` and `vae_trajectory` need a loaded model with the same point and width, best the one it was trained on. For SAEs use `load_sae`.
+
+**Next step.** Open it in the library to see its parts and weights.
+"""

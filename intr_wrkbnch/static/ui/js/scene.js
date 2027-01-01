@@ -31,10 +31,13 @@ const DIR0 = new THREE.Vector3(-0.62, 0.5, 1).normalize();    // default view di
 const DIRC = new THREE.Vector3(-0.7, 0.42, 0.85).normalize();  // opening a block: front-left, a little above: rings of heads/experts read as ellipses, later layers sit to the right (not behind)
 const MAIN = new Set(['', 'base', 'current']);
 const LORA_KIND = {q: 'q_proj', k: 'k_proj', v: 'v_proj', o: 'o_proj', gate: 'gate_proj', up: 'up_proj', down: 'down_proj'};
-const SHOWN_TYPES = ['transcoder', 'clt', 'sae', 'crosscoder', 'graph'];
-const BUILDS = {train_transcoder: 'transcoder', train_clt: 'cross-layer transcoder', clt_graph: 'graph', train_sae: 'SAE', train_crosscoder: 'crosscoder', feature_graph: 'graph'};
+const SHOWN_TYPES = ['transcoder', 'clt', 'sae', 'vae', 'crosscoder', 'graph'];
+const BUILDS = {train_transcoder: 'transcoder', train_clt: 'cross-layer transcoder', clt_graph: 'graph', train_sae: 'SAE', train_vae: 'VAE', train_crosscoder: 'crosscoder', feature_graph: 'graph'};
 const EXPERT_COLORS = ['#9fd27a', '#f2a6c8', '#f3c46d', '#7fc8e8', '#c9a7f2', '#ff8c6e', '#6fe0c4', '#e8e2d0'];   // expert e is always colour e % 8: fibres, dots and the readout agree
 const OVER_COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];   // fixed series order (validated on the dark surface)
+// a VAE is an hourglass of three pieces (encoder plate, small latent box, decoder plate) in a blue nothing else uses: [x offset, w, h, d]
+export const VAE_COLOR = '#26397a', VAE_PARTS = [[-1.5, .7, 2.2, 2.4], [0, .8, .8, .9], [1.5, .7, 2.2, 2.4]];
+export const VAE_LEGEND = {title: 'VAEs', rows: [[SW.vae, 'Blue hourglass', 'a VAE: encoder plate, small latent box, decoder plate; one line reads its input point, one writes its output point']]};
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -137,6 +140,8 @@ function sourcesRaw(a) {
     return [...ls.map(l => ({layer: l, site: 'mlp_in', cond: '', dir: 'in'})), ...ls.map(l => ({layer: l, site: 'mlp_out', cond: '', dir: 'out'}))]; }
   if (m.layer == null) return [];
   if (a.type === 'transcoder') return [{layer: +m.layer, site: m.in_site || 'mlp_in', cond: '', dir: 'in'}, {layer: +(m.out_layer ?? m.layer), site: m.out_site || 'mlp_out', cond: '', dir: 'out'}];
+  if (a.type === 'vae') { const site = m.in_site || m.site || 'resid_post', out = !m.out_site || m.out_site === 'same' ? site : m.out_site;
+    return [{layer: +m.layer, site, cond: '', dir: 'in'}, {layer: +(m.out_layer >= 0 ? m.out_layer : m.layer), site: out, cond: '', dir: 'out'}]; }
   return [{layer: +m.layer, site: m.site || 'resid_post', cond: ''}];
 }
 
@@ -235,7 +240,7 @@ export function initScene(el) {
   // moving light: its own ~30 fps loop that only redraws the canvas (labels move only with the camera); paused with the tab
   function animTick(now) {
     animReq = false;
-    if (!animOn || document.hidden || !flowShown()) return;
+    if (!animOn || document.hidden || st.vaeView || !flowShown()) return;     // st.vaeView: covered by a VAE's own view
     if (!need && now - lastDraw >= 30) { lastDraw = now; FLOW.uTime.value = now / 1000; tickJobs(now / 1000); draw(); }
     animReq = true; requestAnimationFrame(animTick);
   }
@@ -243,6 +248,7 @@ export function initScene(el) {
   const tickJobs = t => { for (const f of jobAnims) f(t); };
   const flowShown = () => !!(fibres?.visible || streamFlow?.visible || jobAnims.length);   // (the playhead has its own loop)
   function startAnim() { if (animOn && !animReq && flowShown()) { animReq = true; requestAnimationFrame(animTick); } }
+  store.on('vaeView', () => startAnim());
   reduced.addEventListener?.('change', () => { animOn = !reduced.matches; if (!animOn) setPlaying(false); startAnim(); requestRender(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) startAnim(); });
   function flyTo(target, dist, dir = null) {
@@ -653,7 +659,7 @@ export function initScene(el) {
   function visTargetOf(res, inputs) {
     const d = res?.data || {}, n = visBlocks(), site = d.site ?? inputs?.site, lay = d.layer ?? inputs?.layer;
     if (isVisSite(site)) { if (site === 'proj_out') return 'proj'; let L = Number(lay); if (!Number.isFinite(L)) return null; if (L < 0) L += n; return L >= 0 && L < n ? L : null; }
-    const aid = Number(inputs?.sae ?? inputs?.transcoder ?? inputs?.coder ?? inputs?.crosscoder), a = Number.isFinite(aid) ? artById(aid) : null, src = a ? sourcesOf(a) : [];
+    const aid = Number(inputs?.sae ?? inputs?.transcoder ?? inputs?.vae ?? inputs?.coder ?? inputs?.crosscoder), a = Number.isFinite(aid) ? artById(aid) : null, src = a ? sourcesOf(a) : [];
     if (src.length && src.every(x => x.vis)) return src[0].site === 'proj_out' ? 'proj' : src[0].layer;
     return null;
   }
@@ -1461,17 +1467,21 @@ export function initScene(el) {
       if (crossModel) z = (Math.min(...zs) + Math.max(...zs)) / 2;
       else { const key = Math.round(cx / P); slots[key] = (slots[key] ?? -1) + 1; const onVis = src.every(s => s.vis); z = (onVis ? VIS.z + VIS.d / 2 + 7 : LANE_Z) + slots[key] * SLOT_Z; if (onVis) yv = slots[key] * 3.4; }   // vision-site coders sit in front of the vision column, and stack upwards as well (two on one block: the labels would overlap seen from the front)
       const title = `${a.type} #${a.id}`, y0 = crossModel ? 7 : yv;
-      box(cx, y0, z, a.type === 'clt' ? Math.max(4.6, Math.max(...xs) - Math.min(...xs)) : a.type === 'crosscoder' ? 4.6 : 3.8, 2.2, 2.4, C.ext, {oid, aria: `${title} ${a.name}`});
+      const vae = a.type === 'vae', same = vae && src[0].layer === src[1].layer && src[0].site === src[1].site;
+      if (vae) for (const [dx, w, h, d] of VAE_PARTS) box(cx + dx, y0 + (2.2 - h) / 2, z, w, h, d, VAE_COLOR, {oid, aria: `${title} ${a.name}`});
+      else box(cx, y0, z, a.type === 'clt' ? Math.max(4.6, Math.max(...xs) - Math.min(...xs)) : a.type === 'crosscoder' ? 4.6 : 3.8, 2.2, 2.4, C.ext, {oid, aria: `${title} ${a.name}`});
       label(new THREE.Vector3(cx, y0 + 2.4, z), `${title} · ${short(a.name, 22)}`, {oid, cls: `ext ext-${a.type}`, aria: `${title} ${a.name}`});
       if (a.type === 'clt') { buildCLTWires(a, src, z, y0, oid); continue; }
       src.forEach((s, i) => {
-        const sp = sitePoint(s.layer, s.site, colZ(s.cond)), bp = new THREE.Vector3(cx + (i - (src.length - 1) / 2) * 1.2, y0 + 1.1, z + (sp.z > z ? 1.2 : -1.2));
+        const sp = sitePoint(s.layer, s.site, colZ(s.cond)), bp = new THREE.Vector3(cx + (i - (src.length - 1) / 2) * (vae ? 3 : 1.2), y0 + 1.1, z + (sp.z > z ? 1.2 : -1.2));
         const out = s.dir === 'out';
+        if (same) sp.x += (i - .5) * 1.2;                  // same point in and out: two lines, not one over the other
         tube(arc(out ? bp : sp, out ? sp : bp, 2.2), out ? C.accent : C.mixed, .08);
         const mid = sp.clone().lerp(bp, .3); mid.y += 1.2;
         label(mid, out ? `writes ${s.site}` : `${a.type === 'crosscoder' ? `L${s.layer} ` : 'reads '}${s.site}${s.cond && !MAIN.has(s.cond) || crossModel ? '' : s.cond ? ' · ' + s.cond : ''}`, {cls: 'wire', dy: -i * 18, when: lv => lv !== 'model'});
       });
       if (src.some(s => s.dir)) legendText.push('grey tube = reads from the model · cyan tube = writes back');
+      if (vae) legendText.push(VAE_LEGEND);
       if (a.type === 'crosscoder') buildCCFeatures(a, src, colZ, y0 + 2.2);
     }
     // graphs: a lane of their own in front of every coder block (they used to share the first lane and get cut through)
@@ -1955,6 +1965,7 @@ export function initScene(el) {
   function jobLayers(j) {
     const inp = jobInputs[j.run_id]; if (!inp || inp === 'loading') return [];
     if (j.tool === 'train_transcoder') return [+inp.layer, +(inp.out_layer >= 0 ? inp.out_layer : inp.layer), ...String(inp.more_layers || '').split(',').filter(x => x.trim()).map(Number)];
+    if (j.tool === 'train_vae') return isVisSite(inp.in_site) ? [] : [+inp.layer, +(inp.out_layer >= 0 ? inp.out_layer : inp.layer)];
     if (j.tool === 'train_clt') return cltLayers({layers: String(inp.layers || '')});
     if (j.tool === 'clt_graph') return [+inp.src_layer, +inp.dst_layer].filter(Number.isFinite);
     if (j.tool === 'train_crosscoder') return String(inp.sources || '').split(/\n/).map(l => parseInt(l)).filter(Number.isFinite);
@@ -1965,6 +1976,7 @@ export function initScene(el) {
   function jobVisSites(j) {              // the vision-encoder / projector sites a running build reads: anchored to the vision column, not to a language-model layer
     const inp = jobInputs[j.run_id]; if (!inp || inp === 'loading') return [];
     if (j.tool === 'train_sae') { const m = artById(+inp.acts)?.meta; return m && isVisSite(m.site) ? [{layer: +m.layer || 0, site: m.site, vis: true}] : []; }
+    if (j.tool === 'train_vae') return isVisSite(inp.in_site) ? [{layer: +inp.layer || 0, site: inp.in_site, vis: true}] : [];
     if (j.tool === 'feature_graph') return [inp.src_sae, inp.dst_sae].flatMap(id => { const a = artById(+id); return a ? sourcesOf(a).filter(x => x.vis).slice(0, 1) : []; });
     return [];
   }
