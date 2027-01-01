@@ -2,6 +2,7 @@
 every call. See docs/PLAN_1.4.md."""
 from __future__ import annotations
 
+import functools
 import math
 
 import torch
@@ -89,8 +90,11 @@ def read_raw(mf: ModelFile, name: str, pin: bool = False) -> tuple[torch.Tensor,
     """(the stored bytes of one tensor, its format)."""
     e = mf._all[name]
     fmt = e["dtype"]
-    if fmt not in PLAIN and (fmt not in BLOCKS or not mf._is_gguf):
-        raise ValueError(f"{name}: the format '{mf.fmt(name)}' cannot run; supported: gguf Q4_0, Q4_1, Q8_0, Q6_K, BF16, F16, F32")
+    if not mf._is_gguf and mf.fmt(name).startswith("int8"):
+        fmt = mf.fmt(name)                                  # "int8" or "int8 rotated": read_linear adds the scales
+    elif fmt not in PLAIN and (fmt not in BLOCKS or not mf._is_gguf):
+        raise ValueError(f"{name}: the format '{mf.fmt(name)}' cannot run; supported: gguf Q4_0, Q4_1, Q8_0, Q6_K, int8, "
+                         "BF16, F16, F32")
     shape = mf.shape(name)
     if fmt in BLOCKS and shape[-1] % BLOCKS[fmt][0]:
         raise ValueError(f"{name}: a {fmt} tensor with rows of {shape[-1]} values cannot be unpacked")
@@ -102,13 +106,42 @@ def read_raw(mf: ModelFile, name: str, pin: bool = False) -> tuple[torch.Tensor,
     return raw, fmt
 
 
-class StreamLinear(torch.nn.Module):
-    """A Linear without bias whose weight stays as the file stores it."""
-    bias = None
+@functools.lru_cache(maxsize=8)
+def hadamard(size: int, device="cpu") -> torch.Tensor:
+    """The rotation of "convrot" int8 weights, (size, size): symmetric and orthogonal."""
+    h = torch.ones(1, 1)
+    for _ in range(round(math.log(size, 4))):
+        h = torch.kron(h, HADAMARD4)
+    return h.to(device)
 
-    def __init__(self, raw: torch.Tensor, fmt: str, shape: tuple, device, dtype: torch.dtype):
+
+def _rotated(x: torch.Tensor, group: int) -> torch.Tensor:
+    """The last axis, `group` values at a time, times the rotation (in float32)."""
+    return (x.float().reshape(-1, group) @ hadamard(group, x.device)).reshape(x.shape)
+
+
+def read_linear(mf: ModelFile, name: str, shape: tuple, device, dtype: torch.dtype, pin: bool = False) -> "StreamLinear":
+    """A StreamLinear (without bias) of one stored weight."""
+    raw, fmt = read_raw(mf, name, pin)
+    scale, group = None, 0
+    if fmt.startswith("int8"):
+        scale = mf._values(mf._sibling(name, ".weight_scale") or mf._sibling(name, ".scale_weight"))
+        if fmt == "int8 rotated":
+            group = mf._conf[name[:-len(".weight")]].get("convrot_groupsize", 256)
+    return StreamLinear(raw, fmt, shape, device, dtype, scale, group)
+
+
+class StreamLinear(torch.nn.Module):
+    """A Linear whose weight stays as the file stores it. A bias, when there is one, is an ordinary parameter.
+    int8: `scale` is one number per row (or one in all); `group` > 0: the stored rows are rotated in groups of that size."""
+
+    def __init__(self, raw: torch.Tensor, fmt: str, shape: tuple, device, dtype: torch.dtype,
+                 scale: torch.Tensor | None = None, group: int = 0):
         super().__init__()
         self.out_features, self.in_features = shape
+        self.group = group
+        self.register_parameter("bias", None)
+        self.register_buffer("scale", scale, persistent=False)
         self.raw, self.fmt, self.device, self.dtype = raw, fmt, torch.device(device), dtype
         self.gpu: torch.Tensor | None = None            # the bytes on the GPU, when place() keeps them there
 
@@ -116,6 +149,10 @@ class StreamLinear(torch.nn.Module):
         return self.gpu if self.gpu is not None else self.raw.to(device, non_blocking=True)
 
     def _unpack(self, device, dtype) -> torch.Tensor:
+        if self.scale is not None:
+            w = self._bytes(device).view(torch.int8).float().reshape(self.out_features, self.in_features)
+            w = w * self.scale.to(w.device).view(-1, 1)
+            return (_rotated(w, self.group) if self.group else w).to(dtype)
         return unpack(self._bytes(device), self.fmt, (self.out_features, self.in_features), dtype)
 
     @property
@@ -126,8 +163,16 @@ class StreamLinear(torch.nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self.fmt in ("Q4_0", "Q4_1"):
             w = unpack(self._bytes(x.device), self.fmt, (self.out_features, self.in_features), x.dtype, interleaved=True)
-            return F.linear(interleave(x), w)
-        return F.linear(x, self._unpack(x.device, x.dtype))
+            return F.linear(interleave(x), w, self.bias)
+        if self.scale is not None:
+            # x (W R)^T = (x R) W^T, R being symmetric: rotating the input is far cheaper than rotating the weight
+            if self.group:
+                x = _rotated(x, self.group).to(x.dtype)
+            w = self._bytes(x.device).view(torch.int8).to(x.dtype).reshape(self.out_features, self.in_features)
+            y = F.linear(x, w)
+            y = (y.float() * self.scale.to(y.device)).to(y.dtype)
+            return y if self.bias is None else y + self.bias
+        return F.linear(x, self._unpack(x.device, x.dtype), self.bias)
 
     def extra_repr(self):
         return f"in_features={self.in_features}, out_features={self.out_features}, {self.fmt}"
@@ -168,10 +213,7 @@ def load_tensor(mf: ModelFile, name: str, device, dtype: torch.dtype) -> torch.T
         x = x * (scale[0] if scale.numel() == 1 else scale.view(-1, *[1] * (len(shape) - 1)))
         if fmt == "int8 rotated":
             size = mf._conf[name[:-len(".weight")]].get("convrot_groupsize", 256)
-            group = torch.ones(1, 1)
-            for _ in range(round(math.log(size, 4))):
-                group = torch.kron(group, HADAMARD4)
-            x = (x.reshape(-1, size) @ group.to(device)).reshape(shape)
+            x = (x.reshape(-1, size) @ hadamard(size, device)).reshape(shape)
         return x.to(dtype)
     if e["dtype"] in PLAIN:
         return unpack(torch.from_numpy(mf._bytes(name)).to(device), e["dtype"], shape, dtype)

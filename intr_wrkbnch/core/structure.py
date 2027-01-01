@@ -271,6 +271,10 @@ def _trace_dit() -> dict:
     its compressed weights takes seconds."""
     m, layers = SESSION.model, SESSION.layers
     d, order = SESSION.d_model, []
+    family = SESSION._dit["family"]
+    if family.groups:
+        per_layer = [_grouped_block(i, block, family.groups) for i, block in enumerate(layers)]
+        return _dit_structure(m, family, per_layer)
     hooks = [mod.register_forward_pre_hook(lambda mod, _a: order.append(mod)) for mod in layers[0].modules()]
     try:
         with torch.no_grad():
@@ -286,9 +290,31 @@ def _trace_dit() -> dict:
         parts = sorted(block.named_children(), key=lambda c: ran.index(c[1]) if c[1] in ran else len(ran))
         modules = [_unet_part(n, part, ran) for n, part in parts]
         per_layer.append({"index": i, "same_as_0": True, "modules": modules, "adds_after": _adds_after(modules)})
-    return {"model": SESSION.info(), "embed": _node("img_in", m.img_in), "final_norm": _node("norm_out", m.norm_out),
-            "unembed": _node("proj_out", m.proj_out), "tied_embeddings": False,
-            "residual_stream": {"d_model": d, "note": "every layer reads from and adds to it"},
+    return _dit_structure(m, family, per_layer)
+
+
+def _grouped_block(i: int, block: torch.nn.Module, groups) -> dict:
+    """A block shown as the family's groups of its real modules: (name, module paths), None = the module `name` itself."""
+    modules = []
+    for name, paths in groups:
+        if paths is None:
+            modules.append(dict(_node(name, block.get_submodule(name)), ran=True))
+            continue
+        kids = [dict(_node(p, block.get_submodule(p)), ran=True) for p in paths]
+        modules.append({"name": name, "type": "Attention" if name == "attn" else "MLP", "kind": name, "params": {},
+                        "children": kids, "ran": True})
+    return {"index": i, "same_as_0": True, "modules": modules, "adds_after": _adds_after(modules)}
+
+
+def _dit_structure(m: torch.nn.Module, family, per_layer: list) -> dict:
+    d = SESSION.d_model
+    note = "every layer reads from and adds to it"
+    if family.picture_first:
+        note += "; before the layers, 2 small text refiner blocks work on the prompt alone"
+    ends = {k: _node(n, m.get_submodule(n)) for k, n in (("embed", family.embed), ("final_norm", family.norm),
+                                                        ("unembed", family.head))}
+    return {"model": SESSION.info(), **ends, "tied_embeddings": False,
+            "residual_stream": {"d_model": d, "note": note},
             "sites": {"resid_pre": "the stream entering the block", "resid_post": "the stream after the block",
                       "attn_out": "what attention returns, before its time gate", "mlp_out": "what the MLP returns, before its time gate",
                       "attn_heads": "input of the attention output projection", "mlp_neurons": "MLP gated neurons"},

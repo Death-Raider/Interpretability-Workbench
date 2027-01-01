@@ -40,6 +40,11 @@ def _active() -> int:
     return sum(i.enabled for i in STACK.stack)
 
 
+def _own(inp: BaseModel, name: str):
+    """The field's value when the caller gave one, else None: the model's own default."""
+    return getattr(inp, name) if name in inp.model_fields_set else None
+
+
 def _decode(latent: torch.Tensor) -> torch.Tensor:
     return dit.decode(latent).clamp(-1, 1)
 
@@ -48,7 +53,7 @@ def _run(prompt: str, seed: int, ctx) -> dit.Run:
     """The last run, or a new kept one when a prompt is given or there is none."""
     SESSION.require()
     if prompt.strip() or dit.LAST is None:
-        return dit.sample(prompt.strip() or PROMPT, size=256, steps=12, guidance=4.0, seed=seed, keep=True,
+        return dit.sample(prompt.strip() or PROMPT, size=256, steps=12, seed=seed, keep=True,
                           progress=ctx.progress)
     return dit.current()
 
@@ -85,8 +90,9 @@ class TextToImageIn(BaseModel):
 def text_to_image(inp: TextToImageIn, ctx):
     SESSION.require()
     edits = _active()
-    run = dit.sample(inp.prompt, inp.negative, inp.size, inp.steps, inp.guidance, inp.seed, keep=True,
+    run = dit.sample(inp.prompt, inp.negative, inp.size, _own(inp, "steps"), _own(inp, "guidance"), inp.seed, keep=True,
                      plain=inp.compare_stack, progress=ctx.progress)
+    inp.steps, inp.guidance = run.steps, run.guidance
     final = _decode(run.xs[-1])
     text = f"{inp.size} px, seed {inp.seed}, {inp.steps} steps, guidance {inp.guidance:g}, {run.seconds:.1f} s."
     data = {"prompt": inp.prompt, "negative": inp.negative, "size": inp.size, "steps": inp.steps, "guidance": inp.guidance,
@@ -211,6 +217,8 @@ class ScanIn(BaseModel):
       long=True, kinds=("dit",))
 def dit_block_scan(inp: ScanIn, ctx):
     SESSION.require()
+    if "guidance" not in inp.model_fields_set:
+        inp.guidance = dit.family().guidance
     used = list(range(0, SESSION.n_layers, inp.stride))
     groups = [g.tolist() for g in np.array_split(np.arange(inp.steps), 3)]
     names = [f"{p} ({g[0]}-{g[-1]})" if len(g) > 1 else f"{p} ({g[0]})" for p, g in zip(PARTS, groups)]

@@ -19,7 +19,7 @@ class LoadIn(BaseModel):
                                                    "or a .safetensors / .gguf file (opened view-only)")
     device: Literal["auto", "cuda", "cpu"] = "auto"
     dtype: Literal["bfloat16", "float16", "float32"] = "bfloat16"
-    run: bool = Field(False, description="a single image VAE (.safetensors) or Qwen-Image 2.1 file: load it so that it can run "
+    run: bool = Field(False, description="a single image VAE (.safetensors), Qwen-Image 2.1 or MOSS-Image file: load it so that it can run "
                                          "(off: open it for viewing only)")
     restore: bool = Field(False, description="bring back the Stack, image and LoRAs you last had on this model")
 

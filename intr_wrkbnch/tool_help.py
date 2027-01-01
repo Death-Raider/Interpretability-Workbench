@@ -1863,7 +1863,7 @@ Load the VAE of an image model (`AutoencoderKL`, `AutoencoderKLFlux2`, `Autoenco
 
 ## Text-to-image transformers
 
-Load a Qwen-Image 2.1 transformer file with its text encoder and VAE beside it. The layers are its blocks: **Text to image**, **Step lens**, **Word maps** and **Block scan**, and Stack edits on the blocks, which can be limited to some steps. The language-model tools are hidden for it.
+Load a Qwen-Image 2.1 or MOSS-Image transformer file with its text encoder and VAE beside it. The layers are its blocks: **Text to image**, **Step lens**, **Word maps** and **Block scan**, and Stack edits on the blocks, which can be limited to some steps. The language-model tools are hidden for it.
 
 ## One example, end to end
 

@@ -338,7 +338,7 @@ export function initScene(el) {
     if (mm.kind === 'group') return planChain(mm);
     const kids = (mm.children || []).filter(c => c.kind !== 'rotary' && (Object.keys(c.params || {}).length || c.kind === 'act' || c.kind === 'proj'));   // dropouts etc. carry nothing (a projection whose weight is nested, e.g. a clippable linear, still is a part)
     if (!kids.length) return null;                                   // a norm / a leaf module: nothing to unfold, the plate stays
-    const outs = kids.filter(c => (OUT_RE.test(leaf(c)) || (dit() && /to_out(\.0)?$|\.out$/.test(c.name))) && (c.params?.weight || c.kind === 'proj'));
+    const outs = kids.filter(c => (OUT_RE.test(leaf(c)) || (dit() && /to_out(\.0)?$|\.out$|proj\.o$|\.ffn_down$/.test(c.name))) && (c.params?.weight || c.kind === 'proj'));
     const projs = kids.filter(c => !outs.includes(c) && (c.params?.weight || c.kind === 'proj') && c.kind !== 'norm');
     const posts = kids.filter(c => !outs.includes(c) && !projs.includes(c));
     const nodes = [], edges = [], by = {}, add = n => { nodes.push(n); by[n.key] = n; return n; }, pre = c => dit() ? leaf(c).split('_').pop() : leaf(c).split('_')[0];      // norm_q belongs to to_q

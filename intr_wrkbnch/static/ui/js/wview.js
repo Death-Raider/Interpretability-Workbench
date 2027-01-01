@@ -41,8 +41,8 @@ function headLayout(name, shape) {
   }
   if (!m || !hd || shape.length !== 2) return null;
   const dit = isDit(s);                                                                  // diffusers names: to_q / to_k / to_v, to_out.0
-  const q = (name.endsWith('q_proj.weight') || (dit && /\.to_q\.weight$/.test(name))) && ['rows', m.n_heads], kv = (/[kv]_proj\.weight$/.test(name) && ['rows', m.n_kv_heads]) || (dit && /\.to_[kv]\.weight$/.test(name) && ['rows', m.n_heads]),
-    o = (name.endsWith('o_proj.weight') || (dit && /\.to_out(\.0)?\.weight$/.test(name))) && ['cols', m.n_heads], pick = q || kv || o;
+  const q = (name.endsWith('q_proj.weight') || (dit && /\.to_q\.weight$/.test(name))) && ['rows', m.n_heads] || (dit && /\.proj\.qkv\.weight$/.test(name) && ['rows', 3 * m.n_heads]), kv = (/[kv]_proj\.weight$/.test(name) && ['rows', m.n_kv_heads]) || (dit && /\.to_[kv]\.weight$/.test(name) && ['rows', m.n_heads]),
+    o = (name.endsWith('o_proj.weight') || (dit && /\.(to_out(\.0)?|proj\.o)\.weight$/.test(name))) && ['cols', m.n_heads], pick = q || kv || o;
   if (!pick) return null;
   const [axis, count] = pick, total = axis === 'rows' ? shape[0] : shape[1];
   return count * hd === total ? {axis, count, size: hd} : null;
@@ -53,9 +53,9 @@ function axisNames(name, asGrid) {
   const n = unwrap(normName(name)).replace(/\.weight$/, ''), leaf = n.slice(n.lastIndexOf('.') + 1), mlp = /(^|\.)(mlp|feed_forward|experts|shared_experts?|block_sparse_moe)(\.|$)/.test(n);
   if (asGrid) return ['grid row', 'grid column', 'row', 'column'];
   if (isDit(store.state.structure)) {
-    if (/(^|\.)to_[qkv]$/.test(n)) return ['head × dim', 'reads residual dim', 'head×dim', 'dim'];
-    if (/(^|\.)to_out(\.0)?$/.test(n)) return ['writes to residual dim', 'head × dim', 'dim', 'head×dim'];
-    if (/img_mlp\.out$/.test(n)) return ['writes to residual dim', 'neuron', 'dim', 'neuron'];
+    if (/(^|\.)(to_[qkv]|proj\.qkv)$/.test(n)) return ['head × dim', 'reads residual dim', 'head×dim', 'dim'];
+    if (/(^|\.)(to_out(\.0)?|proj\.o)$/.test(n)) return ['writes to residual dim', 'head × dim', 'dim', 'head×dim'];
+    if (/(img_mlp\.out|proj\.ffn_down)$/.test(n)) return ['writes to residual dim', 'neuron', 'dim', 'neuron'];
   }
   if (leaf === 'down_proj' || (mlp && /^(w2|fc2)$/.test(leaf))) return ['writes to residual dim', 'neuron', 'dim', 'neuron'];
   if (leaf === 'gate_up_proj') return ['neuron (gate, then up)', 'reads residual dim', 'neuron', 'dim'];

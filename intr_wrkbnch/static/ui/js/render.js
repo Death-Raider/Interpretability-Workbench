@@ -186,6 +186,12 @@ function carried(name, value, cls) {
  *  Any other model: the schema as it is. */
 function forKind(tool) {
   const props = tool.schema?.properties || {}, s = store.state.structure;
+  if (modelKind() === 'dit' && ['text_to_image', 'dit_block_scan'].includes(tool.name) && s?.model) {     // the model's own defaults
+    const out = {...props};
+    if (out.guidance && s.model.guidance != null) out.guidance = {...out.guidance, default: s.model.guidance};
+    if (tool.name === 'text_to_image' && s.model.steps) out.steps = {...out.steps, default: s.model.steps};
+    return out;
+  }
   if (modelKind() === 'dit' && tool.name === 'stack_add' && s?.sites) {       // its own sites, token positions and denoising steps
     const out = {...props};
     if (out.site) out.site = {...out.site, enum: Object.keys(s.sites), default: 'resid_post'};

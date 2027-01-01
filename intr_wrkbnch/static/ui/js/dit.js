@@ -52,7 +52,8 @@ function createView(el) {
   let nowImg = null, aheadImg = null;
 
   const schema = st.tools.text_to_image?.schema?.properties || {};
-  const first = k => schema[k]?.default ?? DEFAULTS[k];
+  const own = st.structure?.model || {};                               // the model's own default steps and guidance
+  const first = k => ((k === 'steps' || k === 'guidance') ? own[k] : null) ?? schema[k]?.default ?? DEFAULTS[k];
 
   // ---------- the bar, the phone card, the words
   const root = document.createElement('div');
