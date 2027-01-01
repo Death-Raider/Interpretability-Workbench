@@ -14,6 +14,10 @@ A small variational autoencoder trained on any one point of the model, to see ho
 - Every VAE is measured next to PCA of the same size and the zeroed point.
 - Artifact type `vae` and Stack edit `vae_replace`, on text, vision-encoder and UNet points.
 
+### Fixed
+
+- Gemma 4 with recent `transformers`: the later layers received only the last token while generating or when only the last output was needed. Edits at chosen positions could land on the wrong token there, and activation patching crashed the GPU.
+
 ### Not yet
 
 Image VAEs, steering through the latent, and trajectories on image tokens or UNets.

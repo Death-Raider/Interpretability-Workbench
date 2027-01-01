@@ -25,7 +25,7 @@ def picture(size):
     return im
 
 
-def _build_gemma4(out):
+def _build_gemma4(out, shared=0):
     import transformers as T
     try:
         p = T.AutoProcessor.from_pretrained(GEMMA, local_files_only=True)
@@ -35,10 +35,10 @@ def _build_gemma4(out):
     vc = T.Gemma4VisionConfig(hidden_size=48, intermediate_size=96, num_hidden_layers=2, num_attention_heads=4, head_dim=16,
                               global_head_dim=16, patch_size=16, pooling_kernel_size=3, position_embedding_size=128,
                               standardize=False, num_key_value_heads=4)
-    tc = T.Gemma4TextConfig(hidden_size=64, intermediate_size=128, num_hidden_layers=3, num_attention_heads=4, num_key_value_heads=2,
-                            head_dim=16, vocab_size=262144, vocab_size_per_layer_input=262144, hidden_size_per_layer_input=32,
+    tc = T.Gemma4TextConfig(hidden_size=64, intermediate_size=128, num_hidden_layers=3 + shared, num_attention_heads=4, num_key_value_heads=2,
+                            num_kv_shared_layers=shared, head_dim=16, vocab_size=262144, vocab_size_per_layer_input=262144, hidden_size_per_layer_input=32,
                             tie_word_embeddings=False, sliding_window=512,
-                            layer_types=["sliding_attention", "sliding_attention", "full_attention"])
+                            layer_types=["sliding_attention", "sliding_attention", "full_attention"] + ["full_attention"] * shared)
     c = T.Gemma4Config(vision_config=vc, text_config=tc, audio_config=None, image_token_id=p.image_token_id,
                        vision_soft_tokens_per_image=70)
     torch.manual_seed(0)
@@ -172,6 +172,26 @@ def test_gemma_image_grid_and_model_view(gemma, iwb, shape):
     other = picture((64, 128))                                       # an arbitrary picture, not the active one
     v = visacts.encoder_view(other)
     assert v.size[1] > v.size[0] and v.size[0] % 48 == 0 and v.size[1] % 48 == 0 and _diff(v, other) < 4
+
+
+def test_gemma_layers_that_share_keys_see_every_token(iwb, tmp_path):
+    """The real models share keys and values in their later layers, where transformers would keep only the last token."""
+    from intr_wrkbnch.core.hooks import STACK
+    _build_gemma4(str(tmp_path), shared=2)
+    S = _load(iwb, str(tmp_path))
+    ids = S.encode("The Eiffel Tower is in the city of")["input_ids"]
+    T = ids.shape[1]
+    with torch.no_grad():
+        full = S.model(input_ids=ids).logits[:, -1]
+        for call in (lambda: S.model(input_ids=ids, logits_to_keep=1).logits[:, -1],
+                     lambda: S.model.generate(input_ids=ids, max_new_tokens=1, do_sample=False, output_logits=True,
+                                              return_dict_in_generate=True).logits[0]):
+            with STACK.run(use_stack=False, capture=[(l, "resid_post") for l in range(5)], prompt_len=T) as cap:
+                out = call()
+            assert [cap[(l, "resid_post")][0].shape[1] for l in range(5)] == [T] * 5
+            assert torch.allclose(out, full, atol=1e-5)
+    r = iwb.run("activation_patching", layers="all", target=" Paris", foil=" Rome")
+    assert len(r["data"]["recovery"]) == 5
 
 
 def test_gemma_block_order_and_adds_after(gemma):

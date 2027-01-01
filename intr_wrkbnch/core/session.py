@@ -90,6 +90,14 @@ def _model_file(source: str) -> Path | None:
     return Path(p).expanduser().resolve() if p.lower().endswith(MODEL_FILES) and Path(p).expanduser().is_file() else None
 
 
+def _keep_all_positions(model):
+    """Gemma 4: when only the last logits are wanted (always so in generate), transformers gives the later layers, which share
+    keys and values, only the last token. Hooks and position edits count tokens from the start of the prompt: keep them all."""
+    for m in model.modules():
+        if hasattr(m, "_maybe_slice_kv_shared_inputs"):
+            m._maybe_slice_kv_shared_inputs = lambda h, per_layer, pos, mask, *a, **k: (h, per_layer, pos, mask)
+
+
 @dataclass
 class ModelSession:
     model: torch.nn.Module | None = None
@@ -154,6 +162,7 @@ class ModelSession:
                 model = cls.from_pretrained(ref, dtype=dt, attn_implementation="eager")
                 self._make_room(model, device)
                 model = model.to(device).eval()
+                _keep_all_positions(model)
             except Exception as e:
                 model = None                # a half-moved model must not keep GPU memory
                 gone = " The previous model was already unloaded to make room: load a model again." if had and self.model is None else ""
