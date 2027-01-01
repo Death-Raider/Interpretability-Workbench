@@ -44,6 +44,8 @@ Transcoder kinds (registered on the MLP block, they see its input AND output; la
 VAE kind (same hooks; layer / site = the point it writes):
   vae_replace tc (core.vae.VAE)          output point := VAE(input point), the same point or a later one. Position 0 (not on a UNet)
                                         and tokens whose input norm is above cfg outlier_norm are left as they are
+  vae_steer  tc (VAE, same point), direction (d_lat,), coef     h += decode(mu(h) + coef * direction) - decode(mu(h)). coef = 0
+                                        changes nothing; position 0 and the same large-norm tokens are left as they are
 
 A SPAN transcoder reads (layer, in_site) and writes (out_layer, out_site) (a later layer, or a later site of the same
 layer): its tc_* edits capture the input at the first point and edit the output at the second, in the same forward pass.
@@ -71,7 +73,7 @@ import torch
 from .session import SESSION, ModelSession
 
 _ids = itertools.count(1)
-TC_KINDS = ("tc_replace", "tc_clamp", "tc_tap", "tc_edge", "vae_replace")
+TC_KINDS = ("tc_replace", "tc_clamp", "tc_tap", "tc_edge", "vae_replace", "vae_steer")
 CLT_KINDS = ("clt_replace", "clt_clamp")
 UNET_KINDS = ("add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "patch", "set_vec", "ablate_heads",
               "weight_edit", "weight_mask", "bypass", "vae_replace")
@@ -316,6 +318,8 @@ class HookManager:
         if not mask.any():
             return h
         p, k = iv.params, iv.kind
+        if k == "vae_steer" and not float(p["coef"]):
+            return h
         tc = p["tc"]
         z = tc.encode(x_in[:, mask].float())
         if k == "tc_tap":
@@ -329,6 +333,12 @@ class HookManager:
             if lim:                                       # attention-sink tokens stay as they are
                 new = torch.where(x_in[:, mask].float().norm(dim=-1, keepdim=True).to(y.device) > lim, y, new)
             y = new
+        elif k == "vae_steer":                            # only what moving the latent changes: no reconstruction error is added
+            delta = (tc.decode(z + float(p["coef"]) * p["direction"].to(z.device, z.dtype)) - tc.decode(z)).to(y.device)
+            lim = tc.cfg.get("outlier_norm")
+            if lim:
+                delta = torch.where(x_in[:, mask].float().norm(dim=-1, keepdim=True).to(y.device) > lim, 0.0, delta)
+            y = y + delta
         elif k == "tc_replace":
             y = tc.decode(z, x_in[:, mask].float()).to(y.device)
         elif k == "tc_clamp":
@@ -343,7 +353,7 @@ class HookManager:
         else:
             raise ValueError(f"unknown transcoder kind {k!r}")
         h[:, mask] = y.to(h.dtype)
-        return self._restore_sink(iv, h, h_in, force=k == "vae_replace" and self.s.kind != "unet")
+        return self._restore_sink(iv, h, h_in, force=k in ("vae_replace", "vae_steer") and self.s.kind != "unet")
 
     def _register_mlp_io(self, layer: int, fn, site: str = "mlp_out") -> torch.utils.hooks.RemovableHandle:
         mod = self.s.module_for(layer, site)
@@ -356,6 +366,8 @@ class HookManager:
 
     def _register_tc(self, iv: Intervention) -> list:
         li, si, lo, so = tc_sites(iv.params["tc"])
+        if iv.kind == "vae_steer" and (li, si) != (lo, so):
+            raise ValueError("vae_steer needs a VAE that reads and writes the same point")
         if (li, si, lo, so) == (li, "mlp_in", li, "mlp_out") and self.s.module_for(li, si) is self.s.module_for(li, so):
             # same MLP block: one hook sees both (not so with a post-MLP norm, or OPT's fc1 -> fc2)
             return [self._register_mlp_io(iv.layer, lambda xi, h: self._apply_tc(iv, xi, h))]

@@ -2041,3 +2041,44 @@ HELP["load_vae"] = r"""
 
 **Next step.** Open it in the library to see its parts and weights.
 """
+
+HELP["vae_steer"] = r"""
+**What it does.** Takes two sets of texts (A and B), finds the difference `d` of their mean latents in a VAE, and moves activations along it: `h' = h + decode(mu(h) + a*d) - decode(mu(h))`. At `a = 0` nothing changes, and the VAE's reconstruction error is never added. Next to it runs a **plain steering vector** (difference of means of the raw activations at the same point), scaled at every strength so that both change `h` by the same mean amount.
+
+**When to use it**
+- To see whether the VAE's latent gives a better steering direction than the plain difference of means. Often it does not.
+
+**Inputs that matter**
+- `vae`: one that reads and writes the same point of a text layer.
+- `source` and the sides: as in `make_direction`.
+- `strengths`: multiples of the latent difference; negative steers toward B.
+- `prompts`: neutral texts on which effect and damage are measured.
+- `target`, `foil`: words; blank target = projection on the raw difference 4 layers later.
+- `add_to_stack`: strength of the latent edit to put on the Stack (0 = none).
+
+**How to read the output**
+- **Damage**: next-token KL from the unedited model. **Effect**: change in the target's log-probability (against the foil) or in the projection.
+- A method higher on the plot at the same damage is better. The text says so only when it is ahead by 10% at every damage level.
+- One direction and a few texts: treat small gaps as noise.
+
+**Next step.** `compare_coders`, or `generate` with the edit on the Stack.
+"""
+
+HELP["compare_coders"] = r"""
+**What it does.** Puts each of a VAE, PCA of the VAE's latent size, an SAE and a transcoder in place of the same point and measures what each keeps.
+
+**When to use it**
+- To compare saved artifacts on one point with the same texts and the same rules (position 0 and very large norms are left alone by all).
+
+**Inputs that matter**
+- `vae`, `sae`, `transcoder`: give at least one. All must read and write the same pair of points; a transcoder reads `mlp_in` and writes `mlp_out`.
+- `dataset`, `n_texts`: PCA is fitted on these texts; the next 30 are held out.
+
+**How to read the output**
+- **Explained variance** and next-token **KL** with the point replaced. **Relative KL**: 0 = no change, 1 = as bad as zeroing the point.
+- **Numbers per token**: latent size, or mean active features. An SAE or transcoder also needs the index of each one. VAE and PCA latents are not readable features.
+- The methods differ in size, so the best number alone is not a ranking.
+- Text layers only.
+
+**Next step.** `feature_browser` on the SAE, or `vae_steer` with the VAE.
+"""

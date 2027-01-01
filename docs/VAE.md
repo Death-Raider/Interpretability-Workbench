@@ -14,6 +14,8 @@ Train one to see how few numbers that point needs, and to follow generations as 
 | `vae_trajectory` | paths of several generations in the latent and in the raw activations |
 | `stack_vae` | replaces the point by the VAE's reconstruction in every later run |
 | `load_vae` | adds a saved VAE (folder or zip) to the library, no model needed |
+| `vae_steer` | steers through the latent, next to a plain steering vector of the same size of change |
+| `compare_coders` | VAE, PCA, SAE and transcoder as replacements of one point |
 
 Run a trainer with `confirm` off first: it only estimates time and GPU memory.
 
@@ -54,6 +56,36 @@ error of the final picture (activations and pictures come from 20-step DDIM runs
 
 Position 0 and tokens with a norm above 8 times the median (attention sinks) are not trained on, and a replacement leaves them as they are.
 
+## Steering through the latent (`vae_steer`)
+
+Take two sets of texts A and B, and let `d` be the difference of their mean latents. The edit is
+
+    h' = h + decode(mu(h) + a*d) - decode(mu(h))
+
+so `a` = 0 changes nothing and the VAE's reconstruction error is never added. Position 0 and very large norms are left alone, as with
+the replacement. The VAE must read and write the same point of a text layer.
+
+At every strength it is set against a plain steering vector (difference of means of the raw activations at that point), scaled so that
+both change `h` by the same mean amount. For each the tool reports next-token KL from the unedited model (damage), the effect (log
+probability of a target word against a foil, or the projection on the raw difference a few layers later) and a short generation.
+A method is called better only when it is ahead by 10% at every damage level. There is no reason to expect the latent to win.
+`add_to_stack` puts the latent edit on the Stack as `vae_steer`.
+
+```python
+iwb.run("vae_steer", vae=aid, contrast="contrast_sentiment", strengths="1,2,4")
+```
+
+## Comparing with PCA, SAE and transcoder (`compare_coders`)
+
+Give any of a VAE, an SAE and a transcoder that sit on the same pair of points (a transcoder reads `mlp_in` and writes `mlp_out`).
+PCA of the VAE's latent size is fitted on the spot. Each replaces the point on held-out texts, all with the same rules.
+
+- **Explained variance** and next-token **KL**; **relative KL** is 0 for no change and 1 for a zeroed point.
+- **Numbers per token** (latent size, or mean active features) and **parameters**. An SAE or transcoder also needs the index of each
+  active feature. VAE and PCA latents are not readable features.
+
+Text layers only.
+
 ## Limits
 
-No image VAEs, no steering through the latent, and `vae_trajectory` works on text only.
+No image VAEs, and `vae_trajectory` works on text only.
