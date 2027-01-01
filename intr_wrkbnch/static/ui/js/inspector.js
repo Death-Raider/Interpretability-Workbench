@@ -1,12 +1,13 @@
 // Floating inspectors: one window per selected object (UI_SPEC "Inspector"). Talks to the rest of the UI only via store.js.
 import {addToQueue} from './queue.js';
 import {api, post, del, runTool, toggleEdit, removeEdit} from './api.js';
-import {store, parseId, editClass, stackWhere, stackSite, loadArtifacts, poll, PLE, layerItems} from './store.js';
+import {store, parseId, editClass, stackWhere, stackSite, loadArtifacts, poll, PLE, layerItems, kindOk, stepsText} from './store.js';
 import {esc, toast, confirmDialog} from './ui.js';
 import {md, renderResult, toolForm, collectForm, darkLayout} from './render.js';
 import {mountMatrix, mountSphere} from './rotview.js';
 import {weightView} from './wview.js';
 import {outputView} from './outview.js';
+import {buildUnit} from './unet.js';
 import {buildTutorialPanel, buildLearnPanel, lessonButtons} from './tutorial.js';
 
 const MAX_WINDOWS = 3, WIDTH = 440, TENSOR_N = 16, TENSOR_BIG = 48;
@@ -161,7 +162,8 @@ async function build(w) {
   w.run = null; w.refresh = null; w.focusNeuron = null; w.tensorReload = []; w.body.replaceChildren();
   const live = () => w.token === t;
   try {
-    if (['mod', 'resid', 'embed', 'unembed', 'final_norm'].includes(p.kind)) buildModel(w, p);
+    if (p.kind === 'mod' && st().structure?.kind === 'unet') buildUnit(w, p, {section, setTitle, kv, actions, openAction, weightView});
+    else if (['mod', 'resid', 'embed', 'unembed', 'final_norm'].includes(p.kind)) buildModel(w, p);
     else if (p.kind === 'vis' || p.kind === 'vproj') buildVision(w, key);
     else if (p.kind === 'iv') buildIv(w, p.id);
     else if (p.kind === 'art') buildArt(w, p.id);
@@ -230,7 +232,7 @@ function openAction(w, pane, {tool: name, inputs, note}) {
 /** Actions section: one button per {tool, inputs, label, note}; picking one opens its form below. */
 function actions(w, list) {
   const sec = section(w, 'Actions'), row = el('div', 'insp-actions'), pane = el('div', 'insp-pane');
-  const avail = list.filter(a => st().tools[a.tool]);
+  const avail = list.filter(a => st().tools[a.tool] && kindOk(st().tools[a.tool]));
   if (!avail.length) { sec.append(el('p', 'muted', 'No tools available for this object.')); return; }
   for (const a of avail) {
     const b = el('button', '', esc(a.label || st().tools[a.tool].title)); b.type = 'button'; b.setAttribute('aria-pressed', 'false');
@@ -508,7 +510,7 @@ function buildModelInfo(w) {
   const f = section(w, 'Facts');
   f.insertAdjacentHTML('beforeend', m?.loaded
     ? kv([['source', esc(m.source)], ['class', esc(m.class)], ['device', esc(m.device)], ['dtype', esc(m.dtype)], ['layers', m.n_layers], ['d_model', m.d_model],
-          ['heads', `${m.n_heads} (${m.n_kv_heads} KV)`], ['vocab', m.vocab], ['parameters', `${m.params_M} M`]])
+          ['heads', m.kind === 'unet' ? null : `${m.n_heads} (${m.n_kv_heads} KV)`], ['vocab', m.vocab], ['parameters', `${m.params_M} M`]])
     : '<p class="muted">No model loaded. Use load_model below.</p>');
   actions(w, [{tool: 'model_info'}, {tool: 'load_model'}, {tool: 'generate'}, {tool: 'safety_eval'}]);
 }
@@ -519,7 +521,7 @@ const TXT = v => Array.isArray(v) ? v.join(',') : v === null || v === undefined 
 /** Editable fields per kind, mapped onto stack_add's schema. null = this kind cannot be re-created faithfully. */
 function draftFields(iv) {
   const p = iv.params || {}, dir = p.direction, okDir = typeof dir === 'string' && dir && dir !== 'random' && dir !== 'paste';
-  const common = [['layers', String(iv.layer)], ['positions', TXT(iv.positions)], ['label', iv.label || '']];
+  const common = [['layers', String(iv.layer)], ['positions', TXT(iv.positions)], ['label', iv.label || ''], ...(st().structure?.kind === 'unet' ? [['steps', stepsText(iv.steps)]] : [])];
   const by = {
     add: okDir && [['direction', dir], ['coef', TXT(p.coef)]],
     set_proj: okDir && [['direction', dir], ['value', TXT(p.value)]],
@@ -868,7 +870,10 @@ export function initInspector(container) {
   root = container;
   store.on('selection', id => { if (id) open(id); });
   store.on('openTool', ({name, inputs, note}) => open(`tool:${name}`, {inputs, note}));
+  let wasUnet = false;
   store.on('structure', st => {
+    if (wasUnet !== (st?.kind === 'unet')) for (const w of wins.filter(w => /^(mod|resid):\d+/.test(w.key))) closeWin(w);      // text layers and UNet units share ids
+    wasUnet = st?.kind === 'unet';
     const nVis = st?.vision?.n_layers | 0, nL = st?.layers?.length | 0;
     for (const w of wins.filter(w => /^(vis|vproj)/.test(w.key) && !nVis)) closeWin(w);                      // the new model has no vision encoder: its vision windows have nothing to show
     for (const w of wins.filter(w => /^(mod|resid):\d+/.test(w.key) && +w.key.split(':')[1] >= nL)) closeWin(w);     // a layer the new model does not have

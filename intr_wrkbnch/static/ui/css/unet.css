@@ -1,0 +1,45 @@
+/* The UNet view (js/unet.js). It sits in #scene over the text scene, which is hidden while a UNet is loaded. */
+#scene.unet-on > :not(.un-root) { display: none !important; }
+.un-root { position: absolute; inset: 0; }
+
+.sl.un-u { font: 600 12px var(--mono); }
+.sl.un-u.norm { font: 500 11px var(--mono); }
+.sl.un-lvl { font: 500 12px var(--mono); color: var(--text-3); }
+.sl.un-pic { font: 600 12px var(--font); color: var(--text-2); }
+.un-root .sl.badge { font-size: 11px; padding: 1px 7px; margin-top: 0; }
+
+.un-bar { position: absolute; left: 50%; bottom: var(--sp-3); transform: translateX(-50%); z-index: 4; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--sp-2);
+  width: max-content; max-width: calc(100% - 2 * var(--sp-3)); background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-l); padding: 6px var(--sp-3); font-size: var(--fs-s); box-shadow: var(--shadow); }
+.un-slider { width: 160px; padding: 0; accent-color: var(--accent); }
+.un-read { min-width: 15ch; color: var(--text-2); white-space: nowrap; }
+.un-img select { padding: 1px 4px; }
+.un-stale { color: var(--ablate); display: inline-flex; align-items: center; gap: var(--sp-2); }
+.un-root .sc-note { bottom: 72px; }
+
+.un-tint { position: absolute; right: var(--sp-3); bottom: 72px; z-index: 3; width: 250px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-m); padding: 6px 10px 8px; font-size: var(--fs-xs); }
+.un-tint[hidden] { display: none; }
+.un-th { display: flex; justify-content: space-between; align-items: center; font-size: var(--fs-s); }
+.un-ramp { height: 8px; border-radius: 4px; margin-top: 6px; }
+.un-rr { display: flex; justify-content: space-between; color: var(--text-2); }
+.un-tint select { width: 100%; margin-top: 4px; }
+
+/* inspector: feature maps of one site */
+.un-fmctl { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; margin-bottom: var(--sp-2); font-size: var(--fs-s); }
+.un-fmbody.wait { opacity: .55; }
+.un-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: var(--sp-1); }
+.un-tiles button { display: flex; flex-direction: column; gap: 2px; padding: 2px; background: var(--bg); border-radius: var(--r-s); }
+.un-tiles button.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.un-tiles canvas { width: 100%; aspect-ratio: 1; image-rendering: pixelated; display: block; }
+.un-tiles span { font: 10px var(--mono); color: var(--text-2); }
+.un-key { display: flex; align-items: center; gap: 6px; margin-top: var(--sp-2); font-size: var(--fs-xs); }
+.un-rms { width: 100%; height: 48px; image-rendering: pixelated; cursor: crosshair; border-bottom: 1px solid var(--border-strong); }
+.un-fmpick { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-2); }
+.un-fmpick[hidden] { display: none; }
+
+@media (max-width: 760px) {
+  .un-bar { left: var(--sp-1); right: var(--sp-1); bottom: var(--sp-1); transform: none; width: auto; max-width: none; gap: var(--sp-1); padding: var(--sp-1) var(--sp-2); }
+  .un-slider { flex: 1 1 100%; width: 100%; order: -1; }
+  .un-tint { top: 52px; bottom: auto; right: var(--sp-1); width: 190px; }
+  .un-root .sc-note { bottom: 120px; }
+  .un-root .sc-read { display: none; }
+}

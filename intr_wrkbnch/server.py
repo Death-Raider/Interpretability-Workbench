@@ -28,7 +28,7 @@ from .core import persist
 from .core import lora as _lora
 from .core.hooks import STACK
 from .core.registry import JOBS, TOOLS, get_run, run_tool
-from .core.session import SESSION
+from .core.session import SESSION, UNET_SITES
 
 import json as _json
 import math as _math
@@ -61,9 +61,9 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")   # plotly.mi
 
 @app.middleware("http")
 async def revalidate_static(request, call_next):
-    """Browsers must re-check our JS/CSS on every load (etag -> 304 if unchanged), so UI updates show after a plain reload."""
+    """Browsers must re-check our pages and JS/CSS on every load (etag -> 304 if unchanged), so UI updates show after a plain reload."""
     resp = await call_next(request)
-    if request.url.path.startswith("/static/"):
+    if request.url.path.startswith("/static/") or request.url.path in ("/", "/ui", "/classic"):
         resp.headers["Cache-Control"] = "no-cache"
     return resp
 
@@ -185,7 +185,7 @@ def model_tensor(name: str, r0: int = 0, c0: int = 0, rows: int = 16, cols: int 
     import torch
     p = _param(name)
     t = p.detach()
-    t2 = t if t.dim() == 2 else t.reshape(1, -1)
+    t2 = t if t.dim() == 2 else t.reshape(t.shape[0], -1) if t.dim() == 4 and SESSION.kind == "unet" else t.reshape(1, -1)
     rows, cols = max(1, min(rows, 64)), max(1, min(cols, 64))
     sl = t2[r0:r0 + rows, c0:c0 + cols].float().cpu()
     f = t.float()
@@ -301,6 +301,8 @@ def _view2d(name: str, expert: int):
         t = t[e]
     if t.dim() == 2:
         return p, t, t
+    if t.dim() == 4 and SESSION.kind == "unet":     # a conv weight: out x (in*kh*kw)
+        return p, t, t.reshape(t.shape[0], -1)
     n = t.numel()                                   # a vector (norm weight, bias) is shown as the squarest A x B grid
     A = max(d for d in range(1, int(_math.isqrt(n)) + 1) if n % d == 0)
     return p, t, t.reshape(A, n // A)
@@ -1042,6 +1044,75 @@ def resid_norm(layer: int, site: str = "resid_post"):
     return {"layer": layer, "site": site, "norm": norms[layer], "n_texts": len(_NORM_TEXTS)}
 
 
+# ---------- image UNets: the denoising run (core/diffusion.py) ----------
+def _need_unet():
+    if SESSION.kind != "unet":
+        raise HTTPException(404, "the loaded model is not an image UNet")
+
+
+def _need_run():
+    from intr_wrkbnch.core import diffusion
+    _need_unet()
+    if diffusion.LAST is None:
+        raise HTTPException(404, "no denoising run yet: run Denoise first")
+    return diffusion, diffusion.LAST
+
+
+def _u8(a, lo: float, hi: float) -> str:
+    return _b64(((a - lo) / max(hi - lo, 1e-12) * 255).round().clamp(0, 255).byte(), "uint8")
+
+
+@app.get("/api/diffusion/state")
+def diffusion_state():
+    from intr_wrkbnch.core import diffusion
+    _need_unet()
+    return diffusion.state()
+
+
+@app.get("/api/diffusion/frame")
+def diffusion_frame(step: int = 0, which: str = "x", i: int = 0):
+    from fastapi.responses import Response
+    diffusion, run = _need_run()
+    if which not in ("x", "x0"):
+        raise HTTPException(400, "which must be x or x0")
+    frames = run.xs if which == "x" else run.x0s
+    if not (0 <= step < len(frames) and 0 <= i < run.n):
+        raise HTTPException(400, f"step must be 0..{len(frames) - 1} and i 0..{run.n - 1}")
+    return Response(diffusion.png_bytes(diffusion.to_uint8(frames[step, i])), media_type="image/png",
+                    headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/diffusion/maps")
+@_locked
+def diffusion_maps(step: int = 0, i: int = 0):
+    """RMS over channels of every unit's output, per position."""
+    from intr_wrkbnch.core import diffusion
+    _need_unet()
+    pairs = [(l, "block_out") for l in range(SESSION.n_layers)]
+    maps = diffusion.features(step, pairs, i=i)
+    units = []
+    for l, site in pairs:
+        a = maps[(l, site)].pow(2).mean(0).sqrt()
+        lo, hi = float(a.min()), float(a.max())
+        units.append({"index": l, "h": a.shape[0], "w": a.shape[1], "lo": lo, "hi": hi, "data": _u8(a, lo, hi)})
+    return {"step": step, "t": diffusion.LAST.timesteps[step], "units": units}
+
+
+@app.get("/api/diffusion/site_out")
+@_locked
+def diffusion_site_out(layer: int, site: str = "block_out", step: int = 0, k: int = 24, i: int = 0):
+    from intr_wrkbnch.core import diffusion
+    _need_unet()
+    if not 0 <= layer < SESSION.n_layers:
+        raise HTTPException(400, f"layer {layer} out of range (0-{SESSION.n_layers - 1})")
+    a = diffusion.features(step, [(layer, site)], i=i)[(layer, site)].float()
+    rms = a.flatten(1).pow(2).mean(1).sqrt()
+    top = rms.topk(max(1, min(k, len(rms)))).indices.tolist()
+    return {"h": a.shape[1], "w": a.shape[2], "n_channels": a.shape[0], "rms": rms.tolist(),
+            "channels": [{"c": c, "rms": float(rms[c]), "lo": float(a[c].min()), "hi": float(a[c].max()),
+                          "data": _b64(a[c].contiguous(), "float32")} for c in top]}
+
+
 @app.get("/api/tools")
 def tools():
     return [t.schema() for t in TOOLS.values()]
@@ -1182,6 +1253,8 @@ def choices(kind: str):
         return [{"value": a["id"], "label": f"#{a['id']} {a['name']}" + (f" [{a['type']}]" if len(types) > 1 else "")}
                 for t in types for a in db.list_artifacts(t)]
     if kind == "layers":
+        if SESSION.kind == "unet":
+            return [{"value": i, "label": f"{i} {u['label']}"} for i, u in enumerate(SESSION.unet_units())]
         return [{"value": i, "label": str(i)} for i in range(SESSION.n_layers)] if SESSION.model else []
     if kind == "wdirs":
         out = [{"value": "random:0", "label": "random (seed 0)"}, {"value": "random:1", "label": "random (seed 1)"},
@@ -1190,7 +1263,7 @@ def choices(kind: str):
         out += [{"value": f"wdir:{a['id']}", "label": f"wdir #{a['id']} {a['name']}"} for a in db.list_artifacts("wdir")]
         return out
     if kind == "sites":
-        sites = ("resid_post", "resid_pre", "attn_out", "mlp_out", "attn_heads", "mlp_neurons")
+        sites = UNET_SITES if SESSION.kind == "unet" else ("resid_post", "resid_pre", "attn_out", "mlp_out", "attn_heads", "mlp_neurons")
         return [{"value": s, "label": s} for s in sites]
     if kind == "sites:transcoder":
         sites = ["resid_pre", "attn_out", "mlp_in", "mlp_out", "resid_post"]

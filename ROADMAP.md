@@ -5,8 +5,8 @@ Version 1.0.0 (PyPI) released text causal language models (decoder-only, Hugging
 | Version | Focus | Status |
 |---------|-------|--------|
 | 1.0, 1.1 | Text and vision-language models (LLaVA, InternVL, Qwen-VL, Gemma 4) | **released; gaps below** |
-| 1.1.1 | README and roadmap | this release |
-| 1.2.0 | UNet image diffusion and denoising steps | planned |
+| 1.1.1 | README and roadmap | released |
+| 1.2.0 | UNet image diffusion and denoising steps ([docs/DIFFUSION.md](docs/DIFFUSION.md)) | this release |
 | 1.2.1 | Open any model file (GGUF, safetensors, ComfyUI-style checkpoints) and view it without running it | planned |
 | 1.3.x | VAE, in both meanings: image VAEs, and a VAE trained on any layer, like an SAE or transcoder | planned |
 | 1.4.x | DiT blocks and a text encoder: Qwen-Image 2.1 first, then MOSS-Image, then text-guided UNets | planned |
@@ -20,7 +20,7 @@ A family is done only when each check has passed.
 
 | Model family | Planned | Opens | Looks clean | Matches a reference | Runs at size | Time and memory |
 |--------------|---------|-------|-------------|---------------------|--------------|-----------------|
-| Small DDPM UNet | 1.2.0 | not yet | not yet | not yet | not yet | not yet |
+| Small DDPM UNet (`google/ddpm-cifar10-32`) | 1.2.0 | yes | yes | yes, equal to the `diffusers` DDIM and DDPM pipelines | 32×32 | 20 steps in about 1 s on a laptop RTX 2050 |
 | Flux2 VAE | 1.3.x | not yet | not yet | not yet | not yet | not yet |
 | Qwen-Image VAE | 1.3.x | not yet | not yet | not yet | not yet | not yet |
 | Text encoders | 1.4.x | not yet | not yet | not yet | not yet | not yet |

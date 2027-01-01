@@ -156,6 +156,7 @@ async function runQuiet(name, inputs) {
 }
 
 const isVlm = () => !!STATUS?.model?.vlm;
+const modelKind = () => STATUS?.model?.kind === 'unet' ? 'unet' : 'lm';      // which tools and fields fit the loaded model
 const visSite = v => typeof v === 'string' && (v.startsWith('vis_') || v === 'proj_out');
 
 // ---------------- guide / lessons ----------------
@@ -205,6 +206,7 @@ async function openStep(l, i) {
 function drawTools() {
   const q = $('filter').value.trim().toLowerCase(), groups = {};
   for (const t of Object.values(TOOLS)) {
+    if (t.kinds && !t.kinds.includes(modelKind())) continue;
     if (t.group === 'Vision' && !isVlm()) continue;          // Vision tools only make sense for a vision-language model
     const extra = t.group === 'Vision' ? ' image picture patch vision encoder projector' : '';
     if (q && !`${t.name} ${t.title} ${t.group} ${t.desc}${extra}`.toLowerCase().includes(q)) continue;
@@ -217,11 +219,11 @@ function drawTools() {
 
 // ---------------- forms (schema hints: choices, multiline, optional, show_if, option_help, upload, multi_upload) ----------------
 function field(name, p) {
-  if (p.hidden) return '';                                     // filled by code, not by a person
+  if (p.hidden || (p.only_kind && p.only_kind !== modelKind())) return '';                                     // filled by code, not by a person
   const id = 'f_' + name, n = esc(name);
   const help = p.description ? `<span class="help"> — ${esc(p.description)}</span>` : '';
   const def = p.default ?? '';
-  let enumVals = p.enum || (p.anyOf && p.anyOf.find(a => a.enum)?.enum);
+  let enumVals = (modelKind() === 'unet' && p.unet_enum) || p.enum || (p.anyOf && p.anyOf.find(a => a.enum)?.enum);
   if (p.type === 'boolean') return `<div class="row" data-name="${n}"><label><input type="checkbox" id="${esc(id)}" name="${n}" ${def ? 'checked' : ''}> ${n}${help}</label></div>`;
   let input;
   const a = `id="${esc(id)}" name="${n}"`;
@@ -737,7 +739,7 @@ async function refresh() {
   try {
     const s = await api('/api/status'), m = s.model;
     STATUS = s;
-    const key = m.loaded ? `${m.source}|${!!m.vlm}` : 'none';
+    const key = m.loaded ? `${m.source}|${!!m.vlm}|${m.kind || ''}` : 'none';
     if (key !== modelKey) {
       modelKey = key;
       STRUCT = m.vlm ? await api('/api/model/structure').catch(() => null) : null;

@@ -1594,6 +1594,69 @@ HELP["transcoder_features"] = r"""
 **Next step.** `feature_graph` with the same transcoder and feature ids, then `graph_edit` to ablate one for real.
 """
 
+
+# =====================================================================================
+# Diffusion (image UNets)
+# =====================================================================================
+HELP["denoise"] = r"""
+**What it does.** Starts from seeded noise and runs the UNet for `steps` steps until a picture comes out. With an active Stack it also makes the plain pictures from the same noise and shows the difference.
+
+**When to use it**
+- The first run after loading a UNet: its run is kept and is what the model view and **Feature maps** show.
+- Seeing what an edit does to the result.
+
+**Inputs that matter**
+- `seed`, `steps`, `scheduler`: same values = same picture. `ddim` works with 20 steps; `ddpm` needs many more (up to 1000).
+- `n_images`: up to 16 in one batch. Lower it if memory runs out.
+- `compare_stack`: also make the plain pictures.
+
+**How to read the output.** Rows of pictures: with the Stack, plain, and |difference| (scaled so the largest change is white). The text gives the RMS difference; pixels run from -1 to 1.
+
+**Next step.** `step_lens` to see when the picture forms.
+"""
+
+HELP["step_lens"] = r"""
+**What it does.** At a few evenly spaced steps shows `x`, the noisy picture going into the step, and `x0`, the clean picture the model predicts from it.
+
+**When to use it**
+- Seeing when shapes and colours get decided.
+- Seeing at which step an edit starts to change the prediction (with an active Stack both runs are shown).
+
+**Inputs that matter**
+- `seed`, `steps`, `scheduler`: as in `denoise`.
+- `show`: how many steps; the first and the last are always included.
+
+**How to read the output.** Left to right from noisy to finished. Early `x0` are blurry averages; detail comes late. The curve is the RMS distance of each prediction from the final picture.
+"""
+
+HELP["feature_maps"] = r"""
+**What it does.** Reads one site of one unit at one step of the last run and draws its strongest channels as pictures.
+
+**When to use it**
+- Finding channels that light up on a part of the picture.
+- Comparing a unit with the Stack on and off (`use_stack`).
+
+**Inputs that matter**
+- `layer`: the unit number. `site`: `block_out` (output), `block_in`, `res_out`, `res_neurons`, `attn_out`, `attn_heads`, `skip_in`. Not every unit has every site.
+- `step`: 0 = noisiest, -1 = last. `k`: how many channels.
+
+**How to read the output.** Red = positive, blue = negative, white = 0, one scale for all maps. The titles and table give each channel's RMS. Without an earlier `denoise`, one run with default settings is made first.
+"""
+
+HELP["block_scan"] = r"""
+**What it does.** Switches one unit off during one group of steps, makes the picture again from the same noise, and measures how much it changed. Repeats for every unit and group.
+
+**When to use it**
+- Finding which blocks and which part of the loop matter for a picture.
+
+**Inputs that matter**
+- `part`: `block` (resnet and attention add nothing), `attn` (attention only), `skip` (zero the skip connection of an up unit). Units without the part are skipped.
+- `step_groups`: how finely the steps are split. Time grows with units x groups x steps; the log gives an estimate after the first cell.
+
+**How to read the output.** Heatmap: units (down) against step groups (across); bright = switching it off changes the picture a lot. The table lists the strongest. It runs on top of the active Stack. One seed and one picture: check another seed before drawing conclusions.
+"""
+
+
 # =====================================================================================
 GUIDE: str = r"""
 # How the workbench fits together
@@ -1611,6 +1674,10 @@ The workbench is a toolbox, not a pipeline. Every tool stands alone, but they sh
 **LoRAs** are small trained weight adapters (low-rank updates on some layers). `lora_apply` attaches one and, like the stack, it then applies to every tool. It can be switched off or made weaker or stronger, and detaching restores the model exactly. `lora_import` brings in a Hugging Face PEFT LoRA. A LoRA is how you bake a stack into weights (`distil_stack`).
 
 **Conditions** are named versions of the model used by comparison tools (`circuit_diff`, `circuit_graph`, `train_crosscoder`, `train_transcoder`): `base` (no stack, no LoRA), `current` (what is live), `stack:<id>`, `lora:<id>`, and combinations joined with `+`. A tool swaps in that version, runs, and restores everything afterwards. The first line is usually the reference.
+
+## Image UNets
+
+Load an unconditional `diffusers` UNet (e.g. `google/ddpm-cifar10-32`) and the workbench works on units and denoising steps instead of layers and tokens: **Denoise**, **Step lens**, **Feature maps** and **Block scan**, and Stack edits that can be limited to some steps. The language-model tools are hidden for it.
 
 ## One example, end to end
 

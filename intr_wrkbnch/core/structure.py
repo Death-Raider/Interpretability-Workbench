@@ -184,6 +184,56 @@ def _vision() -> dict | None:
         return None
 
 
+# ---------------------------------------------------------------- image UNets (docs/PLAN_1.2.md)
+UNET_SITE_HELP = {"block_in": "input of the unit (up units: hidden + skip)", "block_out": "output of the unit, after its attention",
+                  "res_out": "what the resnet adds to its shortcut", "res_neurons": "channels after norm2 + activation",
+                  "attn_out": "what the attention adds", "attn_heads": "attention heads before the output projection",
+                  "skip_in": "the skip part of an up unit's input"}
+
+
+def _unet_part(name: str, mod: torch.nn.Module, order: list) -> dict:
+    """The node of one child of a unit (resnet / attn / sampler) with its own modules in execution order."""
+    rank = {m: i for i, m in reversed(list(enumerate(order)))}
+    node = _node(name, mod)
+    kids = []
+    for n, child in mod.named_children():
+        if isinstance(child, torch.nn.ModuleList):                 # attn.to_out: show the Linear itself
+            kids += [(f"{n}.{j}", c) for j, c in enumerate(child)]
+        else:
+            kids.append((n, child))
+    kids.sort(key=lambda k: rank.get(k[1], 1e9))
+    node["children"] = [dict(_node(f"{name}.{n}", c), ran=c in rank) for n, c in kids]
+    node["ran"] = True
+    return node
+
+
+def _trace_unet() -> dict:
+    m, cfg, units = SESSION.model, SESSION.model.config, SESSION.layers
+    order, hooks = [], []
+    for mod in m.modules():
+        hooks.append(mod.register_forward_pre_hook(lambda mod, _a: order.append(mod)))
+    try:
+        with torch.no_grad():
+            from .diffusion import sample_hw
+            m(torch.zeros(1, cfg.in_channels, *sample_hw(m), device=SESSION.device, dtype=SESSION.dtype), 0)
+    finally:
+        for h in hooks:
+            h.remove()
+    layers = [{"index": i, "same_as_0": False, "modules": [_unet_part(n, c, order) for n, c in u.named_children()],
+               "adds_after": [], "unit": dict(u.meta)} for i, u in enumerate(units)]
+    time = []
+    for n in ("time_proj", "time_embedding"):
+        mod = getattr(m, n)
+        time.append(dict(_node(n, mod), children=[_node(f"{n}.{k}", c) for k, c in mod.named_children()]))
+    return {"kind": "unet", "model": SESSION.info(),
+            "embed": _node("conv_in", m.conv_in), "final_norm": _node("conv_norm_out", m.conv_norm_out),
+            "unembed": _node("conv_out", m.conv_out), "sites": dict(UNET_SITE_HELP), "layers": layers,
+            "unet": {"time": time, "skips": [dict(s) for s in SESSION._skips], "sample_size": cfg.sample_size,
+                     "in_channels": cfg.in_channels, "out_channels": cfg.out_channels,
+                     "train_steps": (SESSION.scheduler_config or {}).get("num_train_timesteps", 1000),
+                     "scheduler": SESSION.info()["scheduler"], "levels": len(cfg.block_out_channels)}}
+
+
 def structure() -> dict:
     SESSION.require()
     key = (SESSION.source, id(SESSION.model))
@@ -199,6 +249,11 @@ def _trace() -> dict:
     key = (SESSION.source, id(SESSION.model))
     if key in _CACHE:                       # another thread traced it while this one waited for the lock
         return _CACHE[key]
+    if SESSION.kind == "unet":
+        out = _trace_unet()
+        _CACHE.clear()
+        _CACHE[key] = out
+        return out
     layers = SESSION.layers
     names0 = [n for n, _ in layers[0].named_modules()]
     order0 = _order(layers[0])

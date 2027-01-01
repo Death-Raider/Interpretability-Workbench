@@ -24,7 +24,7 @@ export function parseEntry(e) {
 }
 
 /** root: the scene element; btn: the toolbar button. -> {set(entries, notes), toggle(on), open} ; onNote: called when the note's height changes */
-export function legendPanel(root, btn) {
+export function legendPanel(root, btn, keys = KEYS) {
   const panel = document.createElement('div'), note = root.querySelector('.sc-note');
   panel.className = 'sc-help scroll'; panel.hidden = true; panel.id = 'scene-legend'; panel.setAttribute('role', 'region'); panel.setAttribute('aria-label', 'Legend of the 3D scene');
   root.append(panel); btn.setAttribute('aria-controls', panel.id);
@@ -36,7 +36,7 @@ export function legendPanel(root, btn) {
     set(entries, notes) {
       const html = `<div class="lg-h"><b>What you are looking at</b><button type="button" class="icon" data-lg="x" aria-label="Close the legend" title="Close (Esc)">×</button></div>`
         + (entries.map(parseEntry).map(e => `${e.title ? `<h5>${esc(e.title[0].toUpperCase() + e.title.slice(1))}</h5>` : ''}${e.rows.map(row).join('')}`).join(''))
-        + `<h5>Mouse and keys</h5><dl class="lg-k">${KEYS.map(([k, t]) => `<dt>${esc(k)}</dt><dd>${esc(t)}</dd>`).join('')}</dl>`;
+        + `<h5>Mouse and keys</h5><dl class="lg-k">${keys.map(([k, t]) => `<dt>${esc(k)}</dt><dd>${esc(t)}</dd>`).join('')}</dl>`;
       if (html !== shown) { const y = panel.scrollTop; panel.innerHTML = shown = html; panel.scrollTop = y; }
       note.hidden = !notes.length; note.textContent = [...new Set(notes)].join(' · ');
     },

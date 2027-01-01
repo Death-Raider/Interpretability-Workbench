@@ -68,7 +68,7 @@ const WARP_GLSL = `uniform vec3 uSplit;
 const warpX = x => { const {x: s, y: e, z: o} = SPLIT.value; return o <= 0 ? x : x >= s + e ? x - o : x > s ? s + (x - s) * (e - o) / e : x; };
 
 /** Bloom without the addons: scene -> half-float target, bright pass, three blur scales, added back on the screen. */
-class Glow {
+export class Glow {
   constructor(renderer) {
     this.r = renderer; this.strength = 0.45; this.threshold = 1.0;
     this.cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
@@ -257,7 +257,7 @@ export function initScene(el) {
     wide: world.children.map((o, i) => { const b = new THREE.Box3().setFromObject(o), z = b.getSize(new THREE.Vector3()); return {i, t: o.type, vis: o.visible, trough: o === trough, x0: +b.min.x.toFixed(1), x1: +b.max.x.toFixed(1), y: +((b.min.y + b.max.y) / 2).toFixed(1), z: +((b.min.z + b.max.z) / 2).toFixed(1), w: +z.x.toFixed(1), h: +z.y.toFixed(1), d: +z.z.toFixed(1), oid: o.userData?.oid}; }).filter(o => o.w > 30)});
 
   // ---------- view state (shared contract: level/first/span/focus)
-  const layers = () => st.structure?.layers || [];
+  const layers = () => st.structure?.kind === 'unet' ? [] : st.structure?.layers || [];      // a UNet is drawn by unet.js
   const nL = () => layers().length;
   const spanOf = () => Math.max(1, Math.min(st.view.span || 3, nL()));
   const itemsOf = L => layerItems(layers()[L]?.modules || []);                    // the layer's parts as drawn (Gemma's per-layer-embedding modules are one box)
@@ -2658,6 +2658,7 @@ export function initScene(el) {
     return slabs.reduce((best, m, L) => Math.abs(m.position.x - x) < Math.abs(slabs[best].position.x - x) ? L : best, 0) - half;
   }
   seeBtn?.addEventListener('click', () => {
+    if (st.structure?.kind === 'unet') return;
     seeMode = (seeMode + 1) % 3; if (seeMode === 1) { actData = null; visNoImg = false; if (!visAct?.data) visAct = null; }
     const atVision = visOpenK != null || ['vis', 'vproj'].includes(parseId(st.selection)?.kind);      // the vision blocks are drawn alike in both levels
     if (seeMode && st.view.level === 'model' && !atVision) { setView({level: 'layer', first: lookedAtFirst()}); toast('see through works on the detailed blocks: switched to Layer view'); }
@@ -2983,7 +2984,7 @@ export function initScene(el) {
     if (!glowRaf) drawGlow();
   }
   function glowSync() {
-    const busy = (st.jobs || []).some(j => j.status === 'running');
+    const busy = st.structure?.kind !== 'unet' && (st.jobs || []).some(j => j.status === 'running');
     if (busy && !glowTimer) { actPrev = null; rate = 0; glowTimer = setInterval(pollActivity, 150); pollActivity(); }
     if (!busy && glowTimer) { clearInterval(glowTimer); glowTimer = null; act = null; imgSweep = null; if (glowRaf) cancelAnimationFrame(glowRaf); glowRaf = null; drawGlow(); }
   }
@@ -3001,6 +3002,7 @@ export function initScene(el) {
   }
   let pickedInScene = false;
   function reveal() {
+    if (st.structure?.kind === 'unet') return;
     const sp = parseId(st.selection), sa = sp?.kind === 'art' ? artById(sp.id) : null;
     if (sa && OVERLAY_TYPES.includes(sa.type) && !store.isShown(sa)) store.overlayAdd('art', sa.id);
     if (sa && SHOWN_TYPES.includes(sa.type) && !st.shown.has(sa.id)) store.toggleShown(sa.id);   // selecting it = see it

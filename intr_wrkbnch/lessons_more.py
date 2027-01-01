@@ -591,3 +591,70 @@ use its name; the question assumes there is a circle).
                  "- Vision sites (vis_*) use vision-block numbers for 'layers', not decoder layers.\n"
                  "- Remove the stack item when you are done: it changes every later run, including other lessons.",
 })
+
+# Image-diffusion lesson. Like the vision lesson it needs its own model; numbers are not quoted, so the look_for lines say what to check.
+_RUN = {"seed": 0, "steps": 20, "scheduler": "ddim"}
+_RUN_F = {"seed": "0: the same noise every time, so runs can be compared.", "steps": "20 denoising steps.",
+          "scheduler": "ddim: works well with few steps."}
+LESSONS_MORE.append({
+    "id": "diffusion",
+    "title": "Look inside an image diffusion UNet",
+    "time": "~5 min on a GPU",
+    "intro": r"""
+**Needs the small DDPM UNet** `google/ddpm-cifar10-32` (the first step loads it, replacing the model you have loaded; it needs
+`pip install interpretability-workbench[diffusion]` and, the first time, internet). Load your language model again afterwards.
+
+**Goal:** watch a picture appear out of noise, look inside one block, then cut the finest skip connections in the late steps only.
+
+```
+noise ──► UNet (down ─ middle ─ up, skips across) ──► a little less noise ──► … 20 times ──► picture
+```
+""",
+    "steps": [
+        {"tool": "load_model", "title": "Load the UNet",
+         "inputs": {"source": "google/ddpm-cifar10-32", "device": "auto", "dtype": "float32"},
+         "why": "A 32x32 unconditional picture model, small enough to run many times.",
+         "look_for": "The model view changes to a U, with 28 units.",
+         "fields": {"source": "The Hugging Face repo id.", "device": "auto: the GPU if there is one.",
+                    "dtype": "float32: image UNets run in full precision here."}},
+        {"tool": "denoise", "title": "Make a few pictures",
+         "inputs": dict(_RUN, n_images=4, compare_stack=True),
+         "why": "This is the run the other views look at.",
+         "look_for": "Four small blurry-but-recognisable CIFAR-like pictures.",
+         "fields": dict(_RUN_F, n_images="4 pictures in one batch.",
+                        compare_stack="No effect yet: the Stack is empty.")},
+        {"tool": "step_lens", "title": "When does the picture form?",
+         "inputs": dict(_RUN, show=8),
+         "why": "x0 is the clean picture the model already expects at that step.",
+         "look_for": "Find the step from which the x0 picture hardly changes any more; the curve drops towards 0.",
+         "fields": dict(_RUN_F, show="8 steps, first and last included.")},
+        {"tool": "feature_maps", "title": "Look inside a top-level up block",
+         "inputs": {"layer": 25, "site": "block_out", "step": -1, "k": 12, "use_stack": True},
+         "why": "Unit 25 is in the last, full-size part of the up path.",
+         "look_for": "Some channels follow outlines or colour areas of the picture, others look like noise.",
+         "fields": {"layer": "25: the first 32x32 unit of the up path.", "site": "block_out: what the unit passes on.",
+                    "step": "-1: the last step.", "k": "The 12 strongest channels.", "use_stack": "On (the Stack is empty)."}},
+        {"tool": "stack_add", "title": "Cut the finest skips, late steps only",
+         "inputs": {"kind": "zero", "layers": "25-27", "site": "skip_in", "positions": "all", "dims": "", "steps": "10-19",
+                    "label": "no top skips, late"},
+         "why": "Skip connections carry detail from the down path to the up path.",
+         "look_for": "The edit appears in the Stack panel with its steps.",
+         "fields": {"kind": "zero.", "layers": "25-27: the three 32x32 up units.", "site": "skip_in: only the skip part of their input.",
+                    "positions": "all.", "dims": "Blank = every channel.", "steps": "10-19: the second half of the 20 steps.",
+                    "label": "A name for the item."}},
+        {"tool": "denoise", "title": "Compare with the plain model",
+         "inputs": dict(_RUN, n_images=4, compare_stack=True),
+         "why": "Same noise, with and without the edit.",
+         "look_for": "The edited pictures turn into coloured noise: without the full-size skips the late steps no longer remove "
+                     "the noise. Then try steps 0-9 in the edit and compare.",
+         "fields": dict(_RUN_F, n_images="4, as before.", compare_stack="On: also make the plain pictures.")},
+        {"tool": "block_scan", "title": "Which skips matter, and when?",
+         "inputs": dict(_RUN, part="skip", step_groups=4),
+         "why": "Remove your Stack item first, so the scan measures the plain model.",
+         "look_for": "Bright cells: the unit and steps whose skip changes the picture most.",
+         "fields": dict(_RUN_F, part="skip: zero one unit's skip at a time.", step_groups="4 groups of 5 steps.")},
+    ],
+    "takeaways": "- The loop runs the same UNet many times; an edit can act in some steps only.\n"
+                 "- One seed is one example: repeat with another seed before concluding anything.\n"
+                 "- Remove the Stack item and load your language model again before other lessons.",
+})

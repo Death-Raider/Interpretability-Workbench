@@ -18,7 +18,7 @@ from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")  # Xet stalls on this network
 
 
-from .hfcache import resolve_local
+from .hfcache import read_json, resolve_local
 
 
 def parse_hf_ref(src: str) -> str:
@@ -44,6 +44,36 @@ SUPPORTED_HINT = ("Supported: text causal LMs (Llama, Qwen, Mistral, Gemma, Smol
                   "plain MLPs, encoder-only models and models that need trust_remote_code.")
 
 
+# sites of a UNet unit; the language-model names work as aliases
+UNET_SITES = ("block_in", "block_out", "res_out", "res_neurons", "attn_out", "attn_heads", "skip_in")
+UNET_ALIASES = {"resid_pre": "block_in", "resid_post": "block_out", "mlp_out": "res_out", "mlp_neurons": "res_neurons"}
+
+# diffusers model classes that are not supported yet -> the release that is planned to bring them
+_PLANNED = {"UNet2DConditionModel": "1.4", "AutoencoderKL": "1.3", "VQModel": "1.3", "Transformer2DModel": "1.4",
+            "DiTTransformer2DModel": "1.4", "SD3Transformer2DModel": "1.4", "FluxTransformer2DModel": "1.4",
+            "PixArtTransformer2DModel": "1.4"}
+
+
+def find_unet(ref: str) -> tuple[str, dict] | None:
+    """(subfolder, config) when `ref` is a diffusers UNet2DModel; None when it is not a diffusers model at all."""
+    sub, cfg = "", read_json(ref, "config.json")
+    if cfg is None:
+        if read_json(ref, "model_index.json") is None:
+            return None
+        sub, cfg = "unet", read_json(ref, "unet/config.json")
+        if cfg is None:
+            raise ValueError(f"{ref!r} is a diffusers pipeline without a UNet. Supported: unconditional pixel UNets "
+                             "(UNet2DModel), e.g. google/ddpm-cifar10-32. DiT and text encoders are planned for 1.4.")
+    cls = cfg.get("_class_name")
+    if cls is None:
+        return None
+    if cls != "UNet2DModel":
+        when = f"it is planned for {_PLANNED[cls]}" if cls in _PLANNED else "it is not planned yet"
+        raise ValueError(f"{ref!r} is a diffusers {cls}, which is not supported: {when}. Supported: unconditional pixel "
+                         "UNets (UNet2DModel), e.g. google/ddpm-cifar10-32.")
+    return sub, cfg
+
+
 def _get(obj, path):
     for p in path.split("."):
         obj = getattr(obj, p)
@@ -65,6 +95,9 @@ class ModelSession:
     image: object | None = None         # the active PIL image; each <image> in a prompt becomes its tokens
     image_name: str | None = None
     image_version: int = 0              # bumped by every set_image (incl. clearing): clients key image caches on it
+    _units: list | None = None          # image UNets: the units the workbench calls layers (core/diffusion.py)
+    _skips: list | None = None
+    scheduler_config: dict | None = None
 
     # ---------- loading ----------
     def load(self, source: str, device: str | None = None, dtype: str = "bfloat16"):
@@ -73,6 +106,9 @@ class ModelSession:
         device = device or os.environ.get("WB_DEVICE") or ("cuda" if torch.cuda.is_available() else "cpu")
         with self.lock:
             # Build the new model first and swap only on success, so a failed load keeps the current one.
+            unet = find_unet(ref)          # before any tokenizer work
+            if unet is not None:
+                return self._load_unet(ref, shown, unet, device, dtype)
             try:
                 vlm = getattr(AutoConfig.from_pretrained(ref), "vision_config", None) is not None
             except Exception:
@@ -101,14 +137,7 @@ class ModelSession:
                 if vlm:
                     from transformers import AutoModelForImageTextToText as cls
                 model = cls.from_pretrained(ref, dtype=dt, attn_implementation="eager")
-                if str(device).startswith("cuda") and self.model is not None:
-                    # Keeping the old model until the new one works needs room for both. On a small GPU there is
-                    # none (a CUDA out-of-memory can leave the GPU unusable until restart), so free the old one first.
-                    need = sum(t.numel() * t.element_size() for t in list(model.parameters()) + list(model.buffers()))
-                    free, _ = torch.cuda.mem_get_info()
-                    if need * 1.15 > free:
-                        print(f"load: {need / 2**30:.1f} GiB needed, {free / 2**30:.1f} GiB free: unloading the current model first")
-                        self.unload()
+                self._make_room(model, device)
                 model = model.to(device).eval()
             except Exception as e:
                 model = None                # a half-moved model must not keep GPU memory
@@ -148,6 +177,87 @@ class ModelSession:
                 print(f"structure trace failed: {type(e).__name__}: {e}")
         return self.info()
 
+    def _make_room(self, model, device):
+        if str(device).startswith("cuda") and self.model is not None:
+            # Keeping the old model until the new one works needs room for both. On a small GPU there is
+            # none (a CUDA out-of-memory can leave the GPU unusable until restart), so free the old one first.
+            need = sum(t.numel() * t.element_size() for t in list(model.parameters()) + list(model.buffers()))
+            free, _ = torch.cuda.mem_get_info()
+            if need * 1.15 > free:
+                print(f"load: {need / 2**30:.1f} GiB needed, {free / 2**30:.1f} GiB free: unloading the current model first")
+                self.unload()
+
+    def _load_unet(self, ref: str, shown: str, found: tuple, device: str, dtype: str):
+        try:
+            from diffusers import UNet2DModel
+        except ImportError as e:
+            raise ValueError(f"{shown!r} is an image UNet: pip install interpretability-workbench[diffusion]") from e
+        from .diffusion import build_units
+        sub, _ = found
+        dt = torch.float16 if dtype == "float16" else torch.float32       # bfloat16 is the text default, not a request
+        had, model = self.model is not None, None
+        try:
+            model = UNet2DModel.from_pretrained(ref, torch_dtype=dt, low_cpu_mem_usage=False,
+                                                **({"subfolder": sub} if sub else {}))
+            self._make_room(model, device)
+            model = model.to(device).eval()
+            units, skips = build_units(model)
+        except Exception as e:
+            model = None
+            gone = " The previous model was already unloaded to make room: load a model again." if had and self.model is None else ""
+            raise ValueError(f"{shown!r} could not be loaded as an image UNet ({type(e).__name__}: {str(e)[:300]}).{gone}") from e
+        sched = read_json(ref, "scheduler_config.json") or read_json(ref, "scheduler/scheduler_config.json") or {}
+        self.unload()
+        self.model, self.dtype, self.device, self.source = model, dt, device, shown
+        self._units, self._skips, self.scheduler_config, self._paths = units, skips, sched, None
+        self.image_version += 1
+        self._track_activity()
+        try:
+            from .structure import structure
+            structure()
+        except Exception as e:
+            print(f"structure trace failed: {type(e).__name__}: {e}")
+        return self.info()
+
+    # ---------- image UNets ----------
+    @property
+    def kind(self) -> str:
+        """"lm" (also when nothing is loaded) | "vlm" | "unet"."""
+        if self.model is None:
+            return "lm"
+        return "unet" if self._units is not None else "vlm" if self.is_vlm else "lm"
+
+    def unet_units(self) -> list[dict]:
+        self.require()
+        return [dict(u.meta) for u in self._units or []]
+
+    def canon_site(self, site: str) -> str:
+        return UNET_ALIASES.get(site, site) if self.kind == "unet" else site
+
+    def head_dim_at(self, layer: int) -> int:
+        if self.kind != "unet":
+            return self.head_dim
+        att = self.module_for(layer, "attn_heads")
+        return att.in_features // self.layers[layer].attn.heads
+
+    def unit_of(self, module_path: str) -> int:
+        """The unit a module path belongs to; 0 for modules outside every unit (conv_in, time embedding, ...)."""
+        return next((i for i, u in enumerate(self._units or []) for p in u.paths.values()
+                     if module_path == p or module_path.startswith(p + ".")), 0)
+
+    def _unet_module(self, layer: int, site: str) -> torch.nn.Module:
+        u = self.layers[layer]
+        site = self.canon_site(site)
+        if site not in u.meta["sites"]:
+            raise ValueError(f"unit {layer} ({u.meta['label']}) has no site {site!r}: it has {', '.join(u.meta['sites'])}")
+        if site in ("block_in", "skip_in"):
+            return u.first
+        if site == "block_out":
+            return u.last
+        if site in ("res_out", "res_neurons"):
+            return u.resnet.conv2
+        return u.attn.to_out[0]
+
     # ---------- live activity (which layer is computing right now; drives the scene's layer glow) ----------
     ACT = {"layer": None, "t": 0.0, "forwards": 0}
 
@@ -161,11 +271,18 @@ class ModelSession:
                 act["layer"], act["t"] = i, time.time()
                 if "phase" in act:
                     act["phase"], act["proj"], act["vis"] = "lm", False, None
-                if i == 0:
+                if i == 0 and not unet:
                     act["forwards"] += 1
             return pre
+        unet = self.kind == "unet"
         for i, L in enumerate(self.layers):
-            L.register_forward_pre_hook(mk(i))
+            (L.first if unet else L).register_forward_pre_hook(mk(i))
+        if unet:                                             # one pass is one call of the whole model, not "unit 0 ran"
+            def count(mod, args):
+                act["forwards"] += 1
+            self.model.register_forward_pre_hook(count)
+        for k in ("step", "n_steps"):
+            act.pop(k, None)
         for k in ("vis", "proj", "phase", "vforwards"):      # keys of an earlier vision-language model must not leak into a text model
             act.pop(k, None)
         if self.is_vlm:                                      # image pass: vision blocks in order, then the projector, then the decoder layers
@@ -193,6 +310,8 @@ class ModelSession:
                "forwards": a["forwards"], "n_layers": self.n_layers if self.model is not None else 0}
         if "phase" in a:                     # vision-language models only: where the image pass is (vision block / projector / decoder)
             out.update(vis=a.get("vis"), proj=bool(a.get("proj")), phase=a["phase"], vforwards=a.get("vforwards", 0))
+        if "step" in a:                      # image UNets, while sampling
+            out.update(step=a["step"], n_steps=a.get("n_steps"))
         return out
 
     def unload(self):
@@ -202,6 +321,11 @@ class ModelSession:
         if self.image is not None:
             self.image_version += 1
         self.image = self.image_name = self._pixels = self._ph_cache = None
+        if self._units is not None:
+            from . import diffusion, structure
+            self._units = self._skips = self.scheduler_config = None
+            diffusion.reset()
+            structure._CACHE.clear()
         from .conditions import invalidate_original_copy
         invalidate_original_copy()
         import gc
@@ -217,7 +341,7 @@ class ModelSession:
     @property
     def layers(self):
         self.require()
-        return _get(self.model, self._paths[0])
+        return self._units if self._units is not None else _get(self.model, self._paths[0])
 
     @property
     def final_norm(self):
@@ -247,11 +371,19 @@ class ModelSession:
 
     @property
     def d_model(self) -> int:
-        return self.cfg.hidden_size
+        return max(self.model.config.block_out_channels) if self._units is not None else self.cfg.hidden_size
 
     def info(self) -> dict:
         if self.model is None:
             return {"loaded": False}
+        if self._units is not None:
+            m = self.model.config
+            return {"loaded": True, "source": self.source, "class": type(self.model).__name__, "device": self.device,
+                    "dtype": str(self.dtype).replace("torch.", ""), "n_layers": self.n_layers,
+                    "d_model": max(m.block_out_channels), "n_heads": None, "n_kv_heads": None, "vocab": None,
+                    "params_M": round(sum(p.numel() for p in self.model.parameters()) / 1e6, 1), "kind": "unet",
+                    "sample_size": m.sample_size, "in_channels": m.in_channels,
+                    "scheduler": (self.scheduler_config or {}).get("_class_name", "DDPMScheduler")}
         c = self.cfg
         return {
             "loaded": True,
@@ -432,7 +564,14 @@ class ModelSession:
 
     def real_name(self, name: str) -> str:
         """'model.layers.N...' (how the 3D views name layer weights) -> the loaded model's real path, e.g. LLaVA's
-        'model.language_model.layers.N...' or GPT-2's 'transformer.h.N...'. Other names are returned unchanged."""
+        'model.language_model.layers.N...' or GPT-2's 'transformer.h.N...'. Other names are returned unchanged.
+        On a UNet 'model.layers.N.resnet.conv1.weight' is unit N's module."""
+        if self._units is not None and name.startswith("model.layers."):
+            n, _, rest = name[len("model.layers."):].partition(".")
+            child, _, tail = rest.partition(".")
+            if n.isdigit() and int(n) < len(self._units) and child in self._units[int(n)].paths:
+                return ".".join(x for x in (self._units[int(n)].paths[child], tail) if x)
+            return name
         if self._paths and name.startswith("model.layers.") and self._paths[0] != "model.layers":
             return self._paths[0] + name[len("model.layers"):]
         return name
@@ -557,7 +696,10 @@ class ModelSession:
 
     def module_for(self, layer: int, site: str) -> torch.nn.Module:
         """resid_post/resid_pre -> decoder layer; attn_out -> attention block; mlp_out -> MLP block.
-        vis_* -> the same sites on vision-encoder block `layer`; proj_out -> the projector (layer is ignored)."""
+        vis_* -> the same sites on vision-encoder block `layer`; proj_out -> the projector (layer is ignored).
+        Image UNets have their own sites (UNET_SITES, see docs/PLAN_1.2.md)."""
+        if self._units is not None:
+            return self._unet_module(layer, site)
         if site in self.PROJ_SITES:
             return self.projector
         obj_is_vision = site in self.VIS_SITES
@@ -612,7 +754,20 @@ class ModelSession:
             hd = c.__dict__.get("head_dim")
         return hd or c.hidden_size // c.num_attention_heads
 
-    def site_dim(self, site: str) -> int:
+    def site_dim(self, site: str, layer: int | None = None) -> int:
+        """Width of a site. Only a UNet needs `layer`: its units differ."""
+        if self._units is not None:
+            if layer is None:
+                raise ValueError("on an image UNet the width of a site depends on the unit: pass layer")
+            m, site = self.module_for(layer, site), self.canon_site(site)
+            meta = self.layers[layer].meta
+            if site in ("block_in", "block_out", "skip_in"):
+                return meta[{"block_in": "ch_in", "block_out": "ch_out", "skip_in": "skip_ch"}[site]]
+            if site == "res_out":
+                return m.out_channels
+            if site == "res_neurons":
+                return m.in_channels
+            return m.out_features if site == "attn_out" else m.in_features
         if site in ("vis_mlp_neurons", "vis_attn_heads"):
             m = self.module_for(0, site)
             return getattr(m, "in_features", None) or m.linear.in_features             # Gemma 4 wraps each linear layer
