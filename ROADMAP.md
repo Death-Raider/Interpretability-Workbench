@@ -1,21 +1,43 @@
 # Roadmap
 
-Version 1.0.0 (PyPI) releases text causal language models (decoder-only, Hugging Face) and vision-language models together. Diffusion comes later. This file is the plan from here.
+Version 1.0.0 (PyPI) released text causal language models (decoder-only, Hugging Face) and vision-language models together. Image diffusion comes next, and text diffusion comes after 2.0. This file is the plan from here.
 
-| Line | Focus | Status |
-|------|-------|--------|
-| 1.x | Text and vision-language models (LLaVA, InternVL, Qwen-VL, Gemma 4) | **released in 1.0.0; gaps below** |
-| 2.x | Diffusion models | later |
+| Version | Focus | Status |
+|---------|-------|--------|
+| 1.0, 1.1 | Text and vision-language models (LLaVA, InternVL, Qwen-VL, Gemma 4) | **released; gaps below** |
+| 1.1.1 | README and roadmap | this release |
+| 1.2.0 | UNet image diffusion and denoising steps | planned |
+| 1.2.1 | Open any model file (GGUF, safetensors, ComfyUI-style checkpoints) and view it without running it | planned |
+| 1.3.x | VAE, in both meanings: image VAEs, and a VAE trained on any layer, like an SAE or transcoder | planned |
+| 1.4.x | DiT blocks and a text encoder: Qwen-Image 2.1 first, then MOSS-Image, then text-guided UNets | planned |
+| 1.5.x | Video models: LTX 2.5, and MiniMax H3 if it fits | planned |
+| 2.0.0 | Full text-to-image in one scene: prompt, text encoder, DiT or UNet over steps, VAE, picture | planned |
+| 2.1 | Text diffusion ([docs/DIFFUSION_PLAN.md](docs/DIFFUSION_PLAN.md)) | planned |
 
-## Next steps
+## Checks per model family
 
-In this order:
+A family is done only when each check has passed.
+
+| Model family | Planned | Opens | Looks clean | Matches a reference | Runs at size | Time and memory |
+|--------------|---------|-------|-------------|---------------------|--------------|-----------------|
+| Small DDPM UNet | 1.2.0 | not yet | not yet | not yet | not yet | not yet |
+| Flux2 VAE | 1.3.x | not yet | not yet | not yet | not yet | not yet |
+| Qwen-Image VAE | 1.3.x | not yet | not yet | not yet | not yet | not yet |
+| Text encoders | 1.4.x | not yet | not yet | not yet | not yet | not yet |
+| Qwen-Image 2.1 | 1.4.x | not yet | not yet | not yet | not yet | not yet |
+| MOSS-Image | 1.4.x | not yet | not yet | not yet | not yet | not yet |
+| LTX 2.5 | 1.5.x | not yet | not yet | not yet | not yet | not yet |
+| MiniMax H3 | 1.5.x, if it fits | not yet | not yet | not yet | not yet | not yet |
+| Wan 2.1 14B (view only for now) | 1.2.1 | not yet | not yet | not yet | not yet | not yet |
+
+## Open 1.x items
+
+No version is set for these. In this order:
 
 1. Longer vision SAE / transcoder runs on Qwen-VL and Gemma 4: training works on the real models (small test runs, 2026-12-22), but nothing has been trained long enough to study.
 2. The 7B LLaVA check on a rented GPU ([docs/RUNPOD_VLM_CHECK.md](docs/RUNPOD_VLM_CHECK.md)).
 3. Dead features in vision SAEs.
 4. Parity of `/classic` with the 3D interface.
-5. Diffusion (2.x).
 
 ## 1.x: text models
 
@@ -76,11 +98,11 @@ Each step ships on its own and keeps every text-model feature working.
 Needs from the start: 2-D (patch grid) awareness in views and positions, high-resolution / many-token images, and Stack
 edits that can target image tokens.
 
-## 2.x: diffusion
+## Diffusion
 
 Harder than VLMs: UNet or DiT blocks, timestep conditioning, a denoising trajectory, spatial latents.
-Text diffusion (`diffusion_gemma`) reuses the token view plus a step axis, so it comes first. Image diffusion follows
-once the spatial views of 1.x are mature. Not in the same major version as VLM support.
+Image diffusion comes first, starting with UNets in 1.2.0, and 2.0.0 puts the whole text-to-image path in one scene.
+Text diffusion (`diffusion_gemma`) reuses the token view plus a step axis. It is planned for 2.1.
 
 ## Risks
 
