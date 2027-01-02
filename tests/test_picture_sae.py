@@ -3,6 +3,7 @@ the Stack's sae_clamp. Tiny random UNets and a tiny random Qwen-Image transforme
 Run:  .venv\\Scripts\\python -m pytest tests/test_picture_sae.py -q
 """
 import json
+import time
 
 import numpy as np
 import pytest
@@ -138,10 +139,10 @@ def trained(m):
 
 def _dataset():
     try:
-        Ds.get("picture_prompts")
+        Ds.get("three_prompts")
     except KeyError:
-        Ds.add_inline("picture_prompts", "corpus", "\n".join(PROMPTS))
-    return "picture_prompts"
+        Ds.add_inline("three_prompts", "corpus", "\n".join(PROMPTS))
+    return "three_prompts"
 
 
 def test_train_browse_search(model):
@@ -217,3 +218,28 @@ def test_clamp_and_loading_are_checked(model):
     got = tool("load_sae", file="picture_sae.pt", layer=layer, site=site, activation="topk", k=4,
                input_scale=sae.scale)
     assert got["data"]["validation"]["tokens"] > 0 and got["data"]["site"] == SESSION.canon_site(site)
+
+
+def test_built_in_picture_prompts():
+    Ds.add_builtin("picture_prompts", name="builtin_prompts")            # no download: the test run is offline
+    got = Ds.texts("builtin_prompts")
+    assert len(got) == len(set(got)) == 200 and len({t.split(" at ")[0] for t in got[:10]}) == 10
+
+
+def test_picture_defaults_reach_the_tool(dirs, monkeypatch):
+    SESSION.load(dirs["text"], device="cpu")
+    D.reset()
+    layer = next(i for i, u in enumerate(SESSION.unet_units()) if u["label"] == "D0.0")
+    got = registry.run_tool("collect_activations", {"layer": layer, "site": "attn_out", "steps": 2, "guidance": 1.0, "size": 16})
+    job = registry.JOBS[got["job"]]
+    while job.status == "running":
+        time.sleep(.1)
+    meta = registry.get_run(got["run_id"])["result"]["data"]
+    assert meta["dataset"] == "picture_prompts" and meta["n_pictures"] == 50          # both from picture_default
+
+    spec = registry.TOOLS["make_direction"]
+    assert spec.inputs({}).source == "two prompts" and "source" not in spec.inputs({}).model_fields_set
+    assert spec.inputs({"contrast": "contrast_sentiment"}).source == "contrast dataset"      # what was set still counts
+    monkeypatch.setattr(type(SESSION), "kind", property(lambda _: "lm"))
+    assert spec.inputs({}).source == "contrast dataset"
+    assert registry.TOOLS["train_clt"].inputs({}).dataset == "corpus_mix"

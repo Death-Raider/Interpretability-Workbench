@@ -144,7 +144,8 @@ def build(inp, ctx, src, dst, prompts: list[str], method: str, head: dict, name:
 
 
 def prompts_of(inp) -> list[str]:
-    lines = [l.strip() for l in inp.prompts.splitlines() if l.strip()]
+    own = "prompts" in inp.model_fields_set or "dataset" not in inp.model_fields_set      # a dataset given: not the default prompts
+    lines = [l.strip() for l in inp.prompts.splitlines() if l.strip()] if own else []
     most = inp.max_texts if "max_texts" in inp.model_fields_set else 3      # a picture takes seconds
     if SESSION.kind == "unet" and not SESSION.is_text:
         return [""] * most

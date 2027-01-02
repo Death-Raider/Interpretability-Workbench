@@ -109,6 +109,8 @@ function neighbours(L) {
   const ls = store.state.structure?.layers || [], same = (a, b) => ls[a] && ls[b] && (!ls[a].unit || ['res', 'ch_out'].every(k => ls[a].unit[k] === ls[b].unit?.[k]));
   return same(L, L + 1) ? [L, L + 1] : same(L - 1, L) ? [L - 1, L] : null;
 }
+/** On an image model: the dataset a block was trained on, for the tools that measure its features. */
+export const trainedOn = a => modelSide() === 'picture' && a.meta?.dataset ? {dataset: a.meta.dataset} : {};
 /** Training a block at (L, site), and the tools of the blocks already trained there. `group` = the fold the button goes into. */
 function coderActions(L, site) {
   const unet = modelKind() === 'unet', src = store.state.model.source, mine = type => (store.state.artifacts?.[type] || []).filter(a => a.model === src && artLayers(a).includes(L)).sort((a, b) => b.id - a.id);
@@ -119,10 +121,10 @@ function coderActions(L, site) {
   const onePoint = vae && (!vae.meta.out_site || ['same', vae.meta.in_site].includes(vae.meta.out_site)) && !(vae.meta.out_layer >= 0 && vae.meta.out_layer != vae.meta.layer);
   return [train('train_transcoder', {layer: L}), ...(vaeSite ? [train('train_vae', {layer: L, in_site: vaeSite, out_site: 'same'}), train('vae_size_sweep', {layer: L, in_site: vaeSite, out_site: 'same'})] : []),
     ...(near ? [train('train_crosscoder', {sources: near.map(l => `${l} ${unet ? 'block_out' : 'resid_post'} base`).join('\n')}), train('train_clt', {layers: near.join('-')})] : []),
-    ...(sae ? [use('sae_feature_report', {sae: sae.id})] : []),
-    ...(tc ? [use('transcoder_features', {transcoder: tc.id}), stack(`Stack: replace with transcoder #${tc.id}`, {kind: 'tc_replace', transcoder: tc.id})] : []),
+    ...(sae ? [use('sae_feature_report', {sae: sae.id, ...trainedOn(sae)})] : []),
+    ...(tc ? [use('transcoder_features', {transcoder: tc.id, ...trainedOn(tc)}), stack(`Stack: replace with transcoder #${tc.id}`, {kind: 'tc_replace', transcoder: tc.id})] : []),
     ...(cc ? [use('crosscoder_features', {crosscoder: cc.id})] : []),
-    ...(clt ? [use('clt_features', {clt: clt.id}), use('clt_feature_report', {clt: clt.id, layer: L}), stack(`Stack: replace with CLT #${clt.id}`, {kind: 'clt_replace', clt: clt.id}),
+    ...(clt ? [use('clt_features', {clt: clt.id}), use('clt_feature_report', {clt: clt.id, layer: L, ...trainedOn(clt)}), stack(`Stack: replace with CLT #${clt.id}`, {kind: 'clt_replace', clt: clt.id}),
       stack(`Stack: clamp a feature of CLT #${clt.id}`, {kind: 'clt_clamp', clt: clt.id, layers: String(L)})] : []),
     ...(vae ? [use('stack_vae', {vae: vae.id}), use('vae_trajectory', {vae: vae.id}), ...(onePoint ? [use('vae_steer', {vae: vae.id}), use('latent_map', {vae: vae.id})] : []),
       use('compare_coders', {vae: vae.id, sae: 0, transcoder: 0})] : [])];

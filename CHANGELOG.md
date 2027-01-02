@@ -28,6 +28,7 @@ Also on language models:
 
 - Forms show only the fields that fit the loaded model, and layer defaults that exist in it.
 - `train_vae` and `vae_size_sweep` on a text-guided UNet learn from pictures of the dataset's prompts. Before, they used pictures made without a prompt. New fields: `denoise_steps`, `size`, `guidance`, `record`.
+- On image models, `iwb.run` uses the same defaults as the forms, and dataset fields default to the new built-in `picture_prompts`.
 
 ## [2.0.0] - 2027-01-02
 

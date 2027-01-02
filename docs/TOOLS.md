@@ -2472,18 +2472,18 @@ One table row per feature plus plots, depending on what was switched on: EV lost
 | Name | Type | Default | Meaning |
 |---|---|---|---|
 | `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
-| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = 256 or smaller; a UNet without a prompt ignores it). Larger is much slower |
 | `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
 | `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
 | `record` | text | blank | denoising steps to look at, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
 | `dataset` | text | `corpus_mix` | text to measure on (a corpus; use the kind of text the dictionary was trained on); for a vision-encoder dictionary an image dataset (the top pictures are drawn with the patch outlined); on an image model each text is a prompt Dropdown, filled from datasets loaded in the workbench; the app fills the first one in when the field is empty. |
 | `features` | text | `top` | 'top' = the n most active features; 'separating' = the n that differ most between harmful and harmless prompts; or ids like '12, 407, 1999' |
-| `n` | whole number | `10` | features shown when features='top' |
-| `max_texts` | whole number | `300` | texts to run through the model (on an image model: pictures to make, 16 unless set) |
+| `n` | whole number | `10` | features shown when features='top' (6 on an image model) |
+| `max_texts` | whole number | `300` | texts to run through the model (on an image model: pictures to make, 16 unless set; each takes seconds, and more at a larger size) |
 | `max_length` | whole number | `64` |  |
 | `examples` | whole number | `5` | strongest contexts shown per feature |
 | `ablate` | yes/no | yes | measure the effect of switching each feature off in the real model |
-| `ablate_texts` | whole number | `6` | texts per feature used for the ablation (the ones where it fires most) |
+| `ablate_texts` | whole number | `6` | texts per feature used for the ablation (the ones where it fires most). On an image model each is one more picture per feature, the slowest part: 1 unless set |
 | `routing` | yes/no | yes | MoE models: expert routing on the tokens where each feature fires |
 | `use_stack` | yes/no | no | run the model with the current stack edits during ablation |
 | `harmful` | text | `train_harm` | used when features='separating' Dropdown, filled from datasets loaded in the workbench; the app fills the first one in when the field is empty. |
@@ -2531,18 +2531,18 @@ r = iwb.run("transcoder_features", transcoder=1, dataset="corpus_mix", features=
 | Name | Type | Default | Meaning |
 |---|---|---|---|
 | `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
-| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = 256 or smaller; a UNet without a prompt ignores it). Larger is much slower |
 | `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
 | `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
 | `record` | text | blank | denoising steps to look at, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
 | `dataset` | text | `corpus_mix` | text to measure on (a corpus; use the kind of text the dictionary was trained on); for a vision-encoder dictionary an image dataset (the top pictures are drawn with the patch outlined); on an image model each text is a prompt Dropdown, filled from datasets loaded in the workbench; the app fills the first one in when the field is empty. |
 | `features` | text | `top` | 'top' = the n most active features; 'separating' = the n that differ most between harmful and harmless prompts; or ids like '12, 407, 1999' |
-| `n` | whole number | `10` | features shown when features='top' |
-| `max_texts` | whole number | `300` | texts to run through the model (on an image model: pictures to make, 16 unless set) |
+| `n` | whole number | `10` | features shown when features='top' (6 on an image model) |
+| `max_texts` | whole number | `300` | texts to run through the model (on an image model: pictures to make, 16 unless set; each takes seconds, and more at a larger size) |
 | `max_length` | whole number | `64` |  |
 | `examples` | whole number | `5` | strongest contexts shown per feature |
 | `ablate` | yes/no | yes | measure the effect of switching each feature off in the real model |
-| `ablate_texts` | whole number | `6` | texts per feature used for the ablation (the ones where it fires most) |
+| `ablate_texts` | whole number | `6` | texts per feature used for the ablation (the ones where it fires most). On an image model each is one more picture per feature, the slowest part: 1 unless set |
 | `routing` | yes/no | yes | MoE models: expert routing on the tokens where each feature fires |
 | `use_stack` | yes/no | no | run the model with the current stack edits during ablation |
 | `harmful` | text | `train_harm` | used when features='separating' Dropdown, filled from datasets loaded in the workbench; the app fills the first one in when the field is empty. |
@@ -2584,18 +2584,18 @@ r = iwb.run("sae_feature_report", sae=1, dataset="corpus_mix", features="top", n
 | Name | Type | Default | Meaning |
 |---|---|---|---|
 | `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
-| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = 256 or smaller; a UNet without a prompt ignores it). Larger is much slower |
 | `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
 | `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
 | `record` | text | blank | denoising steps to look at, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
 | `dataset` | text | `corpus_mix` | text to measure on (a corpus; use the kind of text the dictionary was trained on); for a vision-encoder dictionary an image dataset (the top pictures are drawn with the patch outlined); on an image model each text is a prompt Dropdown, filled from datasets loaded in the workbench; the app fills the first one in when the field is empty. |
 | `features` | text | `top` | 'top' = the n most active features; 'separating' = the n that differ most between harmful and harmless prompts; or ids like '12, 407, 1999' |
-| `n` | whole number | `10` | features shown when features='top' |
-| `max_texts` | whole number | `300` | texts to run through the model (on an image model: pictures to make, 16 unless set) |
+| `n` | whole number | `10` | features shown when features='top' (6 on an image model) |
+| `max_texts` | whole number | `300` | texts to run through the model (on an image model: pictures to make, 16 unless set; each takes seconds, and more at a larger size) |
 | `max_length` | whole number | `64` |  |
 | `examples` | whole number | `5` | strongest contexts shown per feature |
 | `ablate` | yes/no | yes | measure the effect of switching each feature off in the real model |
-| `ablate_texts` | whole number | `6` | texts per feature used for the ablation (the ones where it fires most) |
+| `ablate_texts` | whole number | `6` | texts per feature used for the ablation (the ones where it fires most). On an image model each is one more picture per feature, the slowest part: 1 unless set |
 | `routing` | yes/no | yes | MoE models: expert routing on the tokens where each feature fires |
 | `use_stack` | yes/no | no | run the model with the current stack edits during ablation |
 | `harmful` | text | `train_harm` | used when features='separating' Dropdown, filled from datasets loaded in the workbench; the app fills the first one in when the field is empty. |

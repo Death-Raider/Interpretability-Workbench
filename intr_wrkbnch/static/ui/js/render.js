@@ -140,7 +140,7 @@ function fitFigure(plot, width) {
     lay.margin = {...lay.margin, b: 40};                                  // the last row's two-line captions
   }
   if (plot.data?.[0]?.type === 'surface') lay.scene = {...lay.scene, camera: {eye: {x: 1.7, y: 1.7, z: 1.25}}};     // room for the axis names
-  if (lay.scene && lay.showlegend !== false && plot.data?.length > 1) { lay.legend = {...lay.legend, orientation: 'h'}; lay.margin = {...lay.margin, r: 0}; }     // beside a 3D plot the names are cut off
+  if (lay.scene && lay.showlegend !== false && plot.data?.length > 1) { lay.legend = {...lay.legend, orientation: 'h', y: 0, yanchor: 'top'}; lay.margin = {...lay.margin, r: 0, b: Math.max(36, lay.margin?.b ?? 0)}; }     // beside a 3D plot the names are cut off
   if (typeof full === 'string') {
     const [head, ...rest] = full.split('<br>'), lines = [''], room = Math.max(24, Math.floor(width / 8.5));
     for (const word of head.split(' ')) { const i = lines.length - 1; if (lines[i] && lines[i].length + word.length >= room) lines.push(word); else lines[i] += (lines[i] ? ' ' : '') + word; }

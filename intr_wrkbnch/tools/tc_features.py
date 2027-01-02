@@ -38,7 +38,7 @@ from ..core.hooks import STACK
 from ..core.registry import tool
 from ..core.session import SESSION
 from ..core.structure import moe_router
-from .sae_tools import KINDS, LM, _PictureIn, _clean, _picture, picture_feature
+from .sae_tools import KINDS, LM, PICTURE, _PictureIn, _clean, _picture, picture_feature
 from .stack import parse_steps
 
 GROUP = "Coders"
@@ -48,21 +48,26 @@ class FeatureIn(_PictureIn):
     dataset: str = Field("corpus_mix", description="text to measure on (a corpus; use the kind of text the dictionary was trained on); "
                                                    "for a vision-encoder dictionary an image dataset (the top pictures are drawn with the patch outlined); "
                                                    "on an image model each text is a prompt",
-                         json_schema_extra={"choices": "datasets"})
+                         json_schema_extra={"choices": "datasets", "picture_default": "picture_prompts"})
     features: str = Field("top", description="'top' = the n most active features; 'separating' = the n that differ most between "
                                             "harmful and harmless prompts; or ids like '12, 407, 1999'")
-    n: int = Field(10, description="features shown when features='top'")
-    max_texts: int = Field(300, description="texts to run through the model (on an image model: pictures to make, 16 unless set)",
+    n: int = Field(10, description="features shown when features='top' (6 on an image model)", json_schema_extra={"picture_default": 6})
+    max_texts: int = Field(300, description="texts to run through the model (on an image model: pictures to make, 16 unless set; each "
+                                                  "takes seconds, and more at a larger size)",
                            json_schema_extra={"picture_default": 16})
     max_length: int = Field(64, json_schema_extra=LM)
     examples: int = Field(5, description="strongest contexts shown per feature")
     ablate: bool = Field(True, description="measure the effect of switching each feature off in the real model")
-    ablate_texts: int = Field(6, description="texts per feature used for the ablation (the ones where it fires most)")
+    ablate_texts: int = Field(6, description="texts per feature used for the ablation (the ones where it fires most). On an image "
+                                             "model each is one more picture per feature, the slowest part: 1 unless set",
+                              json_schema_extra={"picture_default": 1})
     routing: bool = Field(True, description="MoE models: expert routing on the tokens where each feature fires", json_schema_extra=LM)
     use_stack: bool = Field(False, description="run the model with the current stack edits during ablation")
-    harmful: str = Field("train_harm", description="used when features='separating'", json_schema_extra={"choices": "datasets"})
-    harmless: str = Field("train_safe", description="used when features='separating'", json_schema_extra={"choices": "datasets"})
-    n_prompts: int = Field(100, description="prompts per class when features='separating'")
+    harmful: str = Field("train_harm", description="used when features='separating'", json_schema_extra={"choices": "datasets", **LM})
+    harmless: str = Field("train_safe", description="used when features='separating'", json_schema_extra={"choices": "datasets", **LM})
+    n_prompts: int = Field(100, description="prompts per class when features='separating'", json_schema_extra=LM)
+    size: int = Field(0, ge=0, description="side of the pictures in pixels (0 = 256 or smaller; a UNet without a prompt ignores it). "
+                                           "Larger is much slower", json_schema_extra=PICTURE)
 
 
 class TFIn(FeatureIn):
@@ -197,8 +202,9 @@ def _picture_report(aid: int, coder, inp: FeatureIn, ctx):
         prompts = [t for t in D.texts(inp.dataset, n) if t and t.strip()]
         if not prompts:
             raise ValueError(f"dataset {inp.dataset!r} has no text")
-    gen = {"steps": inp.steps or None, "size": inp.size or None, "guidance": None if inp.guidance < 0 else inp.guidance,
-           "seed": inp.seed}
+    from .vae_tools import n_steps, picture_kw
+    gen = picture_kw(inp)
+    gen["steps"] = n_steps(gen)                     # the same for the reading pass and for the ablation pictures
     ctx.log(f"making {len(prompts)} pictures and reading {', '.join(f'layer {l} {s_}' for l, s_ in keys)}")
     cols, refs, info = PA.collect(prompts, keys, record=parse_steps(inp.record), use_stack=False, ctx=ctx, apart=True, **gen)
     N = len(cols[0])
@@ -219,6 +225,7 @@ def _picture_report(aid: int, coder, inp: FeatureIn, ctx):
         notes.append(f"features {dead} never fire on this data: their rows are empty.")
     pic, step = refs[:, 0].long(), refs[:, 1].long()
     per, lines, plots, rows = {}, [], [], []
+    plain = {} if inp.use_stack else dict(enumerate(info["pictures"]))       # unedited pictures, each made once for all features
     with tempfile.TemporaryDirectory() as tmp:
         from PIL import Image
         for i, img in enumerate(info["pictures"]):
@@ -239,8 +246,13 @@ def _picture_report(aid: int, coder, inp: FeatureIn, ctx):
                 iv = coder.clamp(f, 0.0, keep_sink=False, label=f"ablate F{f}")
                 if SESSION.kind == "dit":
                     iv.positions = "image"
-                change = [PI.change(*(PI.render(prompts[i], use_stack=inp.use_stack, extra=extra,
-                                                **{**gen, "seed": inp.seed + i}).picture for extra in (None, [iv]))) for i in best]
+                change = []
+                for i in best:
+                    shot = lambda extra: PI.render(prompts[i], use_stack=inp.use_stack, extra=extra,
+                                                   **{**gen, "seed": inp.seed + i}).picture
+                    if i not in plain:
+                        plain[i] = shot(None)
+                    change.append(PI.change(plain[i], shot([iv])))
                 entry["abl_change"] = sum(change) / len(change) if change else None
                 entry["abl_texts"] = len(best)
             per[f] = entry

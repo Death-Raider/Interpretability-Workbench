@@ -1,7 +1,7 @@
 // Floating inspectors: one window per selected object (UI_SPEC "Inspector"). Talks to the rest of the UI only via store.js.
 import {addToQueue} from './queue.js';
 import {api, post, del, runTool, toggleEdit, removeEdit} from './api.js';
-import {store, parseId, editClass, stackWhere, stackSite, loadArtifacts, poll, PLE, layerItems, kindOk, stepsText, hasUnits, isDit, modelSide, pointActions, unitOf} from './store.js';
+import {store, parseId, editClass, stackWhere, stackSite, loadArtifacts, poll, PLE, layerItems, kindOk, stepsText, hasUnits, isDit, modelSide, pointActions, trainedOn, unitOf} from './store.js';
 import {esc, toast, confirmDialog} from './ui.js';
 import {md, renderResult, toolForm, collectForm, darkLayout} from './render.js';
 import {mountMatrix, mountSphere} from './rotview.js';
@@ -23,7 +23,7 @@ let clickedIn = null;                                  // the window the current
 
 const st = () => store.state;
 const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html !== undefined) e.innerHTML = html; return e; };
-const val = v => v !== null && typeof v === 'object' ? `<code>${esc(JSON.stringify(v))}</code>`
+const val = v => Array.isArray(v) && v.length > 12 ? `<details><summary>${v.length} items</summary><code>${esc(JSON.stringify(v))}</code></details>` : v !== null && typeof v === 'object' ? `<code>${esc(JSON.stringify(v))}</code>`
   : typeof v === 'number' && !Number.isInteger(v) ? esc(+v.toPrecision(6)) : esc(v);
 const kv = rows => `<table class="insp-kv">${rows.filter(r => r[1] !== undefined && r[1] !== null).map(([k, v]) => `<tr><th>${esc(k)}</th><td>${v}</td></tr>`).join('')}</table>`;
 const shapeOf = s => `[${s.join(' × ')}]`;
@@ -663,19 +663,19 @@ const graphAction = a => { const d = laterDict(a); return d ? {tool: 'feature_gr
   : {tool: 'feature_graph', inputs: {src_sae: a.id}, note: 'No SAE or transcoder exists at a later layer yet: train one after this layer to use as the target.'}; };
 
 const ART_ACTIONS = a => {
-  const id = a.id, m = a.meta || {}, ref = String(id);
+  const id = a.id, m = a.meta || {}, ref = String(id), data = trainedOn(a);
   switch (a.type) {
     case 'model': return [{tool: 'load_model', label: 'Load this model', inputs: {source: a.path}}];
     case 'moe_patch': return [{tool: 'stack_moe_patch', label: 'Apply (add to Stack)', inputs: {artifact: id}}, {tool: 'moe_bake', label: 'Save as model', inputs: {artifact: id}}];
     case 'sae': return [{tool: 'feature_browser', inputs: {sae: id, acts: m.acts_artifact}}, {tool: 'feature_search', inputs: {sae: id}},
-                        {tool: 'sae_overview', inputs: {sae: id, acts: m.acts_artifact}}, {tool: 'sae_feature_report', inputs: {sae: id}}, graphAction(a)];
-    case 'transcoder': return [{tool: 'transcoder_features', inputs: {transcoder: id}}, graphAction(a)];
+                        {tool: 'sae_overview', inputs: {sae: id, acts: m.acts_artifact}}, {tool: 'sae_feature_report', inputs: {sae: id, ...data}}, graphAction(a)];
+    case 'transcoder': return [{tool: 'transcoder_features', inputs: {transcoder: id, ...data}}, graphAction(a)];
     case 'vae': return [{tool: 'vae_trajectory', inputs: {vae: id}}, {tool: 'stack_vae', inputs: {vae: id}},
       ...(modelSide() === 'picture' && m.out_layer === m.layer && m.out_site === m.in_site ? [{tool: 'vae_steer', inputs: {vae: id}}, {tool: 'latent_map', inputs: {vae: id}}] : []),
                         {tool: 'vae_size_sweep', inputs: {layer: m.layer, in_site: m.in_site, out_layer: m.out_layer != null && m.out_layer != m.layer ? m.out_layer : -1,
                           out_site: m.out_site === m.in_site && !(m.out_layer >= 0 && m.out_layer != m.layer) ? 'same' : m.out_site, dataset: m.dataset}}];
     case 'clt': { const ls = a.meta?.layers || [];
-      return [{tool: 'clt_features', inputs: {clt: id}}, {tool: 'clt_feature_report', inputs: {clt: id}}, {tool: 'clt_graph', inputs: {clt: id, ...(ls.length > 1 ? {src_layer: ls[0], dst_layer: ls.at(-1)} : {})}}]; }
+      return [{tool: 'clt_features', inputs: {clt: id}}, {tool: 'clt_feature_report', inputs: {clt: id, ...data}}, {tool: 'clt_graph', inputs: {clt: id, ...(ls.length > 1 ? {src_layer: ls[0], dst_layer: ls.at(-1)} : {})}}]; }
     case 'crosscoder': return [{tool: 'crosscoder_features', inputs: {crosscoder: id}}];
     case 'lora': return [{tool: 'lora_apply', label: 'Apply LoRA', inputs: {action: 'apply', lora: id}},
                          ...(store.state.activeLoras.includes(id) ? [{tool: 'lora_apply', label: 'Switch on', inputs: {action: 'enable', lora: id}},

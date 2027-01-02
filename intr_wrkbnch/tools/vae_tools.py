@@ -74,7 +74,7 @@ class _Train(_PictureTrain):
                       json_schema_extra=PICTURE)
     dataset: str = Field("corpus_mix", description="a text dataset (image models: its texts are the prompts), an image dataset for "
                                                    "vision sites, ignored for an image UNet that takes no prompt",
-                         json_schema_extra={"choices": "datasets"})
+                         json_schema_extra={"choices": "datasets", "picture_default": "picture_prompts"})
     n_texts: int = Field(1500, ge=1, description=f"texts (vision sites: pictures; image models: pictures to make, at most {UNET_PICTURES})",
                          json_schema_extra={"picture_default": 64})
     max_tokens: int = Field(60000, ge=2, description="tokens (image patches, UNet pixels) to train on")

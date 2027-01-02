@@ -191,7 +191,22 @@ def builtin_corpus_mix(samples_per_source: int = 300, max_chars: int = 400, seed
     return [{"text": t} for t in texts]
 
 
+def _picture_prompts(n: int = 200) -> list[dict]:
+    """Prompts for image models. The three list lengths share no factor, so no prompt repeats and neighbours differ in all parts."""
+    subjects = ["a red fox", "an old fishing boat", "a bowl of fruit", "a wooden cabin", "a sleeping cat", "a vintage bicycle",
+                "a lighthouse", "a hot air balloon", "a sunflower", "a steam train", "a teapot and two cups", "a white horse",
+                "a stone bridge", "a child's kite", "a market stall", "a golden retriever", "a sailing ship", "a windmill",
+                "a stack of books", "a hummingbird"]
+    places = ["by a lake", "in a forest", "on a city street", "in a desert", "on a snowy mountain", "by the sea",
+              "in a flower garden", "on a kitchen table", "in a green valley", "beside a river", "in a quiet village"]
+    looks = ["at sunrise", "at golden hour", "on a foggy morning", "under a starry sky", "in soft rain", "in winter",
+             "in autumn", "on a bright summer day", "as a watercolour painting", "as an oil painting", "as a pencil sketch",
+             "in studio light", "as a flat vector illustration"]
+    return [{"text": " ".join(part[i % len(part)] for part in (subjects, places, looks))} for i in range(n)]
+
+
 BUILTINS = {
+    "picture_prompts": ("corpus", "200 short picture prompts for image models (made here, no download)"),
     "corpus_mix": ("corpus", "wikitext + gsm8k + commonsense_qa + alpaca + arithmetic (SmolLM3 CorpusBuilder)"),
     "probe_words": ("probe", "knowledge / refusal / neutral / reasoning next-word probes"),
     "contrast_sentiment": ("contrast", "positive vs negative sentences"),
@@ -320,6 +335,8 @@ def add_builtin(key: str, name: str | None = None, samples_per_source: int = 300
         r = builtin_corpus_mix(samples_per_source, cb=cb)
     elif key == "probe_words":
         r = [{"input": i, "target": t, "category": c} for c, pairs in PROBE_WORDS.items() for i, t in pairs]
+    elif key == "picture_prompts":
+        r = _picture_prompts()
     elif key == "contrast_sentiment":
         r = [{"a": a, "b": b} for a, b in CONTRAST_SENTIMENT]
     elif key == "country_capitals":

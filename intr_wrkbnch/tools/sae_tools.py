@@ -75,7 +75,7 @@ def _new_artifact_dir(type_: str, name: str, meta: dict, model: str | None):
 # =====================================================================================
 class CollectIn(_PictureIn):
     dataset: str = Field("", description="corpus dataset (text sites) or image dataset (vision sites vis_* / proj_out); on an image "
-                                         "model each text is a prompt", json_schema_extra={"choices": "datasets:corpus,images"})
+                                         "model each text is a prompt", json_schema_extra={"choices": "datasets:corpus,images", "picture_default": "picture_prompts"})
     prompt: str = Field("", description="one prompt instead of a dataset", json_schema_extra=PICTURE)
     layer: int = Field(14, description="decoder layer, or the vision-encoder block for vis_* sites (ignored for proj_out); on an "
                                        "image model the unit or transformer block")

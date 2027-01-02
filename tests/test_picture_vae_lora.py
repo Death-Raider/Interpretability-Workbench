@@ -196,7 +196,7 @@ def test_lora_import_apply_compare(model, tmp_path):
     assert len(cmp_["plots"]) == 2 and cmp_["data"]["loras"][aid]["picture_change"] > 0 and not LR.ACTIVE
 
 
-def test_distil(model):
+def test_distil(model, monkeypatch):
     m = model
     if m["name"] == "plain":
         with pytest.raises(ValueError):
@@ -210,8 +210,14 @@ def test_distil(model):
     STACK.add(Intervention("scale", unit, "attn_out", "all", {"factor": 3.0}))
     kw = dict(train_dataset="pvl_texts", anchor_dataset="pvl_texts", n_train=3, anchor_weight=0.1, rank=4, alpha=8.0,
               steps=150, lr=1e-2, batch=2, denoise_steps=2, guidance=1.0)
+    from intr_wrkbnch.tools import train as T
+    real, used = T._items, {}
+    monkeypatch.setattr(T, "_items", lambda *a: used.setdefault(a[-1], a[1]) and real(*a))
     assert tool("distil_stack", **kw)["data"]["trainable_params"] > 0
-    res = tool("distil_stack", confirm=True, **kw)
+    assert not set(used["anchor pictures"]) & set(used["edited pictures"])          # one dataset for both: other rows
+    if "pvl_anchor" not in {d["name"] for d in Ds.list_all()}:
+        Ds.add_inline("pvl_anchor", "corpus", "\n".join(["a house", "a tree", "a green house", "a tall tree"]))
+    res = tool("distil_stack", confirm=True, **{**kw, "anchor_dataset": "pvl_anchor"})
     ev, aid = res["data"]["eval"], res["artifacts"][0]
     assert ev["edit_vs_lora"] < ev["edit_vs_base"]
     STACK.clear()

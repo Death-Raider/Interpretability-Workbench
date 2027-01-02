@@ -234,7 +234,7 @@ class GraphIn(_PictureGraph):
     dst_sae: int = Field(..., description="target dictionary: SAE or transcoder (later layer, or same layer + later site)",
                          json_schema_extra={"choices": CHOICES})
     dataset: str = Field("probe_words", description="texts; for vision SAEs (vis_* sites) an IMAGE dataset instead",
-                         json_schema_extra={"choices": "datasets"})
+                         json_schema_extra={"choices": "datasets", "picture_default": "picture_prompts"})
     max_texts: int = Field(16, json_schema_extra={"picture_default": 3})
     prompts: str = Field("", description="one text per line; overrides the dataset when non-empty (not used for vision SAEs)",
                          json_schema_extra={"multiline": True, "picture_default": "a photo of a cat\na photo of a dog"})

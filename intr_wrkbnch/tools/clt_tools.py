@@ -50,7 +50,7 @@ def _layer_range(spec: str) -> list[int]:
 class CLTIn(_PictureTrain):
     layers: str = Field("4-8", description="consecutive layer range, e.g. '4-8': features of layer l read its MLP input and "
                                            "write to the MLP output of every layer l..last")
-    dataset: str = Field("corpus_mix", json_schema_extra={"choices": "datasets"})
+    dataset: str = Field("corpus_mix", json_schema_extra={"choices": "datasets", "picture_default": "picture_prompts"})
     n_texts: int = Field(1500, json_schema_extra={"picture_default": 64})
     max_tokens: int = 60000
     max_length: int = Field(64, json_schema_extra=LM)
@@ -336,7 +336,7 @@ class CLTGIn(G._PictureGraph):
     clt: int = Field(..., description="CLT artifact", json_schema_extra={"choices": "artifacts:clt"})
     src_layer: int = Field(5, description="source layer a (a feature's writes to ALL layers >= a are removed when it is ablated)")
     dst_layer: int = Field(7, description="target layer b > a: the change of its features (read at the MLP input) is measured")
-    dataset: str = Field("probe_words", json_schema_extra={"choices": "datasets"})
+    dataset: str = Field("probe_words", json_schema_extra={"choices": "datasets", "picture_default": "picture_prompts"})
     max_texts: int = Field(16, json_schema_extra={"picture_default": 3})
     prompts: str = Field("", description="one text per line; overrides the dataset when non-empty",
                          json_schema_extra={"multiline": True, "picture_default": "a photo of a cat\na photo of a dog"})

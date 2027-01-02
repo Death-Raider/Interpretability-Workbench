@@ -63,6 +63,19 @@ class ToolSpec:
                 **({"text": True} if self.text else {}),
                 "schema": schema}
 
+    def inputs(self, raw: dict | None) -> BaseModel:
+        """The validated inputs. On an image model a field the caller left out takes its `picture_default`, as the form shows it,
+        and does not count as set. Not when that would switch off a field the caller did set (show_if)."""
+        inp = self.Inputs(**(raw or {}))
+        if SESSION.kind not in ("unet", "dit"):
+            return inp
+        extra = {k: f.json_schema_extra or {} for k, f in self.Inputs.model_fields.items()}
+        needs = {k: v for given in inp.model_fields_set for k, v in extra[given].get("show_if", {}).items()}
+        for k, e in extra.items():
+            if k not in inp.model_fields_set and "picture_default" in e and e["picture_default"] in needs.get(k, [e["picture_default"]]):
+                inp.__dict__[k] = e["picture_default"]          # setattr would add it to model_fields_set
+        return inp
+
     def check_kind(self):
         """Refuse a model of the wrong kind. Nothing loaded passes: the tool's own require() says so."""
         kind = SESSION.kind
@@ -246,7 +259,7 @@ def run_tool(name: str, raw_inputs: dict) -> dict:
     if name not in TOOLS:
         raise KeyError(f"unknown tool {name!r}")
     spec = TOOLS[name]
-    inputs = spec.Inputs(**(raw_inputs or {}))
+    inputs = spec.inputs(raw_inputs)
     run_id = db.insert(
         "INSERT INTO runs(tool,inputs,stack,model,status,started) VALUES(?,?,?,?,?,?)",
         (name, inputs.model_dump_json(), json.dumps(STACK.describe()), SESSION.source, "running", time.time()))

@@ -191,7 +191,7 @@ class TCIn(_PictureTrain):
     skip: bool = Field(False, description="add a dense linear skip term (y_hat = decoder(z) + x_in @ W_skip, 'skip transcoder'); "
                                           "reports how much variance the skip term alone explains vs the sparse part")
     dataset: str = Field("corpus_mix", description="a text dataset, or an image dataset when the sites are vision sites (vis_*)",
-                         json_schema_extra={"choices": "datasets"})
+                         json_schema_extra={"choices": "datasets", "picture_default": "picture_prompts"})
     n_texts: int = Field(1500, description="texts (or images, for vision sites)", json_schema_extra={"picture_default": 64})
     max_tokens: int = Field(60000, description="tokens (or image patches, for vision sites) to train on")
     max_length: int = Field(64, json_schema_extra=LM)
@@ -768,7 +768,7 @@ class CCIn(_PictureTrain):
     sources: str = Field("14 resid_post base\n20 resid_post base",
                          description="one per line: '<layer> <site> <condition>'; two sources = model diffing (A, B)",
                          json_schema_extra={"multiline": True})
-    dataset: str = Field("corpus_mix", json_schema_extra={"choices": "datasets"})
+    dataset: str = Field("corpus_mix", json_schema_extra={"choices": "datasets", "picture_default": "picture_prompts"})
     n_texts: int = Field(1500, json_schema_extra={"picture_default": 64})
     max_tokens: int = 60000
     max_length: int = Field(64, json_schema_extra=LM)

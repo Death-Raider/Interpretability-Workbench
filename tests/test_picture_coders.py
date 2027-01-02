@@ -151,3 +151,24 @@ def test_estimates_and_wrong_conditions(model):
         assert res["data"]["estimate"] and not res.get("artifacts")
     with pytest.raises(ValueError, match="base, current or stack"):
         tool("train_transcoder", layer=L, condition="lora:1", confirm=True, **kw)
+
+
+def test_report_makes_each_plain_picture_once(model, monkeypatch):
+    from intr_wrkbnch.core import pictures as PI
+    aid = transcoder(model)["artifacts"][0]
+    seen, render = [], PI.render
+
+    def spy(prompt, **kw):
+        shot = render(prompt, **kw)
+        seen.append((kw.get("extra"), kw["seed"], shot.picture))
+        return shot
+
+    monkeypatch.setattr(PI, "render", spy)
+    kw = dict(transcoder=aid, n=3, max_texts=2, ablate_texts=2, **data(model), **model["kw"])
+    rep = tool("transcoder_features", **kw)
+    assert seen and all(extra for extra, _, _ in seen)              # the plain ones are those of the reading pass
+    change = [f["abl_change"] for f in rep["data"]["features"].values() if "abl_change" in f]
+    seen.clear()
+    again = tool("transcoder_features", use_stack=True, **kw)        # empty Stack: rendered, once per prompt
+    assert sum(not extra for extra, _, _ in seen) == len({seed for _, seed, _ in seen})
+    assert [f["abl_change"] for f in again["data"]["features"].values() if "abl_change" in f] == pytest.approx(change, abs=2e-2)

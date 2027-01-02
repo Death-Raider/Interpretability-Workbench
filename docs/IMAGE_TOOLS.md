@@ -8,7 +8,7 @@ The tools you know from text models also work on UNets and on image transformers
 | a token | a **place** in the picture (row, column) at one denoising step |
 | how likely the next word is | how much the **picture changes** |
 
-Forms show only the fields that fit the loaded model. In the 3D view, open a unit or a block to find these tools with the layer filled in.
+Forms show only the fields that fit the loaded model. In the 3D view, open a unit or a block to find these tools with the layer filled in. A dataset you do not set is the built-in `picture_prompts`, 200 short prompts that need no download.
 
 ## Find features with an SAE
 
@@ -75,7 +75,11 @@ Each tool first says how long it takes. Tick `confirm` to train. Layers can be j
 
 The feature browsers show the pictures where a feature is strongest, with its map. To put a transcoder into the model, use `stack_add` with `kind="tc_replace"`. In the example this changed the pictures 63% as much as removing that part did, so it is a rough copy, not a replacement.
 
-**Latent pad**: every cell is the picture at that spot of the VAE's latent. 5 × 5 cells took about 2 minutes. In one small test, steering through the latent did no better than the plain vector.
+**Latent pad**: every cell is the picture at that spot of the VAE's latent. 5 × 5 cells took 1.5 minutes. Hover to look, click to pin a spot and add it to the Stack. The plain vector of the same size is shown beside each spot. In one small test, steering through the latent did no better than that vector.
+
+![The Latent pad: 25 pictures of a house by a lake, green on the left and wintery on the right](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v2.1.0/docs/img/ui-picture-pad.jpg)
+
+*"A house by a lake" on `segmind/tiny-sd`: to the left like "green grass, summer", to the right like "deep snow, winter". The far cells lose detail.*
 
 ## LoRAs
 

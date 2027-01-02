@@ -72,7 +72,7 @@ def iwb():
     return m
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="module")               # per file: another file may have loaded another model since
 def vlm(tiny_llava_dir, test_image, iwb):
     """The tiny LLaVA loaded into the workbench session (float32, cpu) with the test image set."""
     info = iwb.run("load_model", source=str(tiny_llava_dir), device="cpu", dtype="float32").data

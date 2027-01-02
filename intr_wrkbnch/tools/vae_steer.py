@@ -358,7 +358,7 @@ class CompareCodersIn(BaseModel):
     transcoder: int = Field(0, description="transcoder artifact id (0 = none)",
                             json_schema_extra={"optional": True, "choices": "artifacts:transcoder"})
     dataset: str = Field("corpus_mix", description="text dataset: PCA is fitted on it, the next 30 texts are held out",
-                         json_schema_extra={"choices": "datasets"})
+                         json_schema_extra={"choices": "datasets", "picture_default": "picture_prompts"})
     n_texts: int = Field(1500, ge=1, description="texts to fit PCA on", json_schema_extra=LM)
     max_tokens: int = Field(60000, ge=2, description="tokens to fit PCA on")
     max_length: int = Field(64, json_schema_extra=LM)

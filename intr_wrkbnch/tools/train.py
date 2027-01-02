@@ -202,9 +202,9 @@ class DistilIn(BaseModel):
                                               "dpo = prefer the edited model's generation over the base model's",
                                               json_schema_extra=LM)
     train_dataset: str = Field("corpus_mix", description="prompts where the edit should hold",
-                               json_schema_extra={"choices": "datasets"})
+                               json_schema_extra={"choices": "datasets", "picture_default": "picture_prompts"})
     anchor_dataset: str = Field("alpaca_small", description="unrelated prompts kept close to the base model",
-                                json_schema_extra={"choices": "datasets"})
+                                json_schema_extra={"choices": "datasets", "picture_default": "picture_prompts"})
     anchor_weight: float = 1.0
     chat: bool = Field(False, description="wrap training and anchor prompts in the chat template, as the model is used in "
                                           "chat (raise max_length to about 160 so the template is not cut off)",
@@ -624,7 +624,14 @@ def _distil_pictures(inp: DistilIn, ctx, ivs: list) -> dict:
         kw["guidance"] = inp.guidance
     n = inp.n_train if "n_train" in inp.model_fields_set else DISTIL_PROMPTS
     train, held = picture_prompts(inp.train_dataset, n if inp.confirm else 1)
-    anchors = picture_prompts(inp.anchor_dataset, max(1, len(train) // 4))
+    n_anchor = max(1, len(train) // 4)
+    if inp.anchor_dataset == inp.train_dataset and (SESSION.kind != "unet" or SESSION.is_text):
+        used = len(train) + len(held)               # one dataset for both: the anchors are rows after the training and test ones
+        anchors = [t for t in D.texts(inp.anchor_dataset, used + n_anchor)[used:] if t.strip()]
+        if not anchors and inp.anchor_weight > 0:
+            raise ValueError(f"dataset {inp.anchor_dataset!r} has no rows left for the anchors: pick another anchor_dataset")
+    else:
+        anchors = picture_prompts(inp.anchor_dataset, n_anchor)[0]
     rng = random.Random(inp.seed)
     torch.manual_seed(inp.seed)
     for p in SESSION.model.parameters():
@@ -635,7 +642,7 @@ def _distil_pictures(inp: DistilIn, ctx, ivs: list) -> dict:
     factors = [t for e in parsed.entries for t in (e.down, e.up)]
     n_params = sum(t.numel() for t in factors)
     items = _items(inp, train, ivs, kw, ctx, "edited pictures")
-    calm = _items(inp, anchors[0], [], kw, ctx, "anchor pictures") if inp.anchor_weight > 0 else []
+    calm = _items(inp, anchors, [], kw, ctx, "anchor pictures") if inp.anchor_weight > 0 else []
     handle = IL.attach(parsed)
     cuda = SESSION.device.startswith("cuda")
 
@@ -823,7 +830,7 @@ class CompareIn(BaseModel):
     loras: str = Field("", description="comma-separated LoRA artifact ids, e.g. 31,33,65. Without a stack, blank = all "
                                        "attached LoRAs")
     prompts: str = Field(PROMPTS, description="one prompt per line; for prompts of several lines, separate them with a "
-                                              "line holding only ---", json_schema_extra={"multiline": True, **NO_STACK})
+                                              "line holding only ---", json_schema_extra={"multiline": True, "picture_default": "a photo of a cat\na house by a lake\na bowl of fruit on a table", **NO_STACK})
     chat: bool = Field(True, description="put each prompt in the chat template", json_schema_extra={**NO_STACK, **LM})
     n_texts: int = Field(16, description="texts from anchor_dataset used to measure how much the predictions change "
                                          "(0 = skip)", json_schema_extra={**NO_STACK, **LM})
