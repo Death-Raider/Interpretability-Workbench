@@ -283,7 +283,8 @@ class ModelSession:
         return self.info()
 
     def _load_dit(self, path: Path, device: str, dtype: str):
-        """A text-to-image model file (Qwen-Image 2.1, MOSS-Image); its text encoder and VAE are found beside it (core/dit.py)."""
+        """A text-to-image or text-to-video model file (Qwen-Image 2.1, MOSS-Image, LTX 2.5); its text encoder and VAE are found
+        beside it (core/dit.py)."""
         name = "a text-to-image model"
         try:
             from . import dit
@@ -301,7 +302,8 @@ class ModelSession:
         self.unload()
         self.model, self.dtype, self.device, self.source = model.to(device), dt, device, str(path)
         self._paths = (family.blocks, family.norm, family.embed)
-        self._dit = {"family": family, "parts": parts, "blocks_on_gpu": 0, "grid": (16, 16)}
+        grid = family.grid(256, family.frames) if family.video else (16, 16)
+        self._dit = {"family": family, "parts": parts, "blocks_on_gpu": 0, "grid": grid}
         self.image_version += 1
         self._track_activity()
         dit._place()
@@ -375,6 +377,11 @@ class ModelSession:
         if self._units is not None:
             return "image_vae" if self._units[0].meta["stage"] == "enc" else "unet"
         return "vlm" if self.is_vlm else "lm"
+
+    @property
+    def dit_name(self) -> str:
+        """What a loaded kind "dit" model is, for messages."""
+        return f"text-to-{'video' if self._dit and self._dit['family'].video else 'image'} transformer"
 
     @property
     def has_units(self) -> bool:
@@ -514,7 +521,7 @@ class ModelSession:
     def _need_text(self, what: str):
         """A clear error where a language model's tokenizer or output layer is needed."""
         if self._dit is not None:
-            raise ValueError(f"{what} belongs to language models: the loaded model is a text-to-image transformer")
+            raise ValueError(f"{what} belongs to language models: the loaded model is a {self.dit_name}")
 
     @property
     def final_norm(self):
@@ -568,7 +575,9 @@ class ModelSession:
         if self._dit is not None:
             from .stream import numel
             parts = self._dit["parts"]
-            return {"loaded": True, "source": self.source, "class": type(self.model).__name__, "device": self.device,
+            f = self._dit["family"]
+            video = {"video": True, "frames": f.frames, "fps": f.fps} if f.video else {}
+            return {**video, "loaded": True, "source": self.source, "class": type(self.model).__name__, "device": self.device,
                     "dtype": str(self.dtype).replace("torch.", ""), "n_layers": self.n_layers, "d_model": self.d_model,
                     "n_heads": self.n_heads, "n_kv_heads": None, "vocab": None, "params_M": round(numel(self.model) / 1e6, 1),
                     "kind": "dit", "text_encoder": Path(parts["text_encoder"]).name, "vae": Path(parts["vae"]).name,

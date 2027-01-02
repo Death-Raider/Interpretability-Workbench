@@ -131,7 +131,7 @@ def _text_only(fn):
     @wraps(fn)
     def wrapper(*args, **kwargs):
         if SESSION.kind == "dit":
-            raise HTTPException(400, "this is for language models: the loaded model is a text-to-image transformer "
+            raise HTTPException(400, f"this is for language models: the loaded model is a {SESSION.dit_name} "
                                      "(see /api/dit/...)")
         return fn(*args, **kwargs)
     return wrapper
@@ -1282,14 +1282,24 @@ def _site_channels(a, k: int) -> dict:
                           "data": _b64(a[c].contiguous(), "float32")} for c in top]}
 
 
-# ---------- text-to-image transformers (core/dit.py) ----------
+# ---------- text-to-image and text-to-video transformers (core/dit.py) ----------
 def _need_dit(run: bool = True):
     from intr_wrkbnch.core import dit
     if SESSION.kind != "dit":
-        raise HTTPException(404, "the loaded model is not a text-to-image transformer")
+        raise HTTPException(404, "the loaded model is not a text-to-image or text-to-video transformer")
     if run and dit.LAST is None:
-        raise HTTPException(404, "no picture yet: run Text to image first")
+        video = SESSION._dit["family"].video
+        raise HTTPException(404, f"no {'video yet: run Text to video' if video else 'picture yet: run Text to image'} first")
     return dit
+
+
+def _latent_frame(values, f: int):
+    """A video map (F, h, w) at latent frame f; a picture map (h, w) as it is."""
+    if values.dim() == 2:
+        return values
+    if not 0 <= f < len(values):
+        raise HTTPException(400, f"f must be 0..{len(values) - 1}, got {f}")
+    return values[f]
 
 
 @app.get("/api/dit/state")
@@ -1301,28 +1311,44 @@ def dit_state():
 @app.get("/api/dit/frame")
 @_locked
 @_needs_run
-def dit_frame(step: int = -1, which: str = "x"):
+def dit_frame(step: int = -1, which: str = "x", t: int = 0):
     from fastapi.responses import Response
-    png = _need_dit().frame(step, which)
+    png = _need_dit().frame(step, which, t)
     if png is None:
         raise HTTPException(404, "no picture without the Stack was made for this run")
     return Response(png, media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
+@app.get("/api/dit/clip")
+@_locked
+@_needs_run
+def dit_clip(which: str = "x"):
+    """The finished video as an animated WebP."""
+    from fastapi.responses import Response
+    _need_dit(run=False)
+    if not SESSION._dit["family"].video:
+        raise HTTPException(404, "the loaded model makes pictures, not videos")
+    data = _need_dit().clip(which)
+    if data is None:
+        raise HTTPException(404, "no video without the Stack was made for this run")
+    return Response(data, media_type="image/webp", headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/dit/maps")
 @_locked
 @_needs_run
-def dit_maps(step: int = 0):
-    """RMS of what each block adds to the stream: per picture token as 8-bit, per prompt token as numbers."""
+def dit_maps(step: int = 0, f: int = 0):
+    """RMS of what each block adds to the stream: per picture token as 8-bit, per prompt token as numbers.
+    Video: the tokens of latent frame f (no prompt tokens: "text" holds empty lists)."""
     added, text = _need_dit().maps(step)
-    blocks = _unit_maps({(l, ""): a[None] for l, a in enumerate(added)}, [(l, "") for l in range(len(added))])
+    blocks = _unit_maps({(l, ""): _latent_frame(a, f)[None] for l, a in enumerate(added)}, [(l, "") for l in range(len(added))])
     return {"step": step, "blocks": blocks, "text": text.tolist()}
 
 
 @app.get("/api/dit/words")
 @_locked
 @_needs_run
-def dit_words(step: int = 0, layers: str = ""):
+def dit_words(step: int = 0, layers: str = "", f: int = 0):
     """How much each picture token looks at each prompt token, mean over heads and the blocks `layers` ("a-b", "" = all)."""
     dit = _need_dit()
     m = re.fullmatch(r"\s*(\d+)(?:\s*-\s*(\d+))?\s*", layers) if layers.strip() else None
@@ -1333,7 +1359,7 @@ def dit_words(step: int = 0, layers: str = ""):
     maps = []
     for t, a in enumerate(got["maps"]):
         lo, hi = float(a.min()), float(a.flatten().quantile(.98))      # a single hot patch would hide the rest
-        maps.append({"token": t, "lo": lo, "hi": hi, "data": _u8(a, lo, hi)})
+        maps.append({"token": t, "lo": lo, "hi": hi, "data": _u8(_latent_frame(a, f), lo, hi)})
     return {"tokens": got["tokens"], "h": got["h"], "w": got["w"], "maps": maps}
 
 

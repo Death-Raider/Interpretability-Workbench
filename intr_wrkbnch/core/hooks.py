@@ -4,6 +4,9 @@ entry and detach on exit, so no reload is ever needed.
 
 Sites: resid_pre | resid_post | attn_out | mlp_out (per decoder layer).
 
+Video transformers (docs/PLAN_1.5.md) hold picture tokens only ("image" = "all", "text" is refused) and have the site
+cross_out, what cross-attention adds.
+
 Positions (absolute token indices, so they stay correct with a KV cache):
   "all"    every token, prompt and generated
   "last"   the last token of every forward call (= every generated token)
@@ -87,7 +90,11 @@ UNET_KINDS = ("add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "pat
 DIT_KINDS = ("add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "set_vec", "ablate_heads", "weight_edit",
              "weight_mask", "bypass")
 # where each site sits inside a layer (mlp_in = between attn_out and mlp_out)
-SITE_ORDER = {"resid_pre": 0, "attn_out": 2, "mlp_in": 3, "mlp_out": 4, "resid_post": 5}
+SITE_ORDER = {"resid_pre": 0, "attn_out": 2, "cross_out": 2.5, "mlp_in": 3, "mlp_out": 4, "resid_post": 5}
+
+
+NO_TEXT_POSITIONS = ("positions 'text' does not exist on a video transformer: the prompt is not in the stream, it enters "
+                     "every block through cross-attention (site cross_out)")
 
 
 def site_order(layer: int, site: str) -> tuple[int, int]:
@@ -228,9 +235,11 @@ class HookManager:
 
     def _dit_positions(self, spec, T: int, device) -> torch.Tensor:
         text = self._text
+        if spec == "text" and self.s._dit["family"].video:
+            raise ValueError(NO_TEXT_POSITIONS)
         if isinstance(spec, str):
             if spec not in ("all", "text", "image"):
-                raise ValueError(f"positions {spec!r} is for language models: on a text-to-image transformer use all, "
+                raise ValueError(f"positions {spec!r} is for language models: on a {self.s.dit_name} use all, "
                                  "text, image or token numbers")
             at = torch.arange(T, device=device)
             return torch.ones(T, dtype=torch.bool, device=device) if spec == "all" else (at < text if spec == "text" else at >= text)
@@ -830,7 +839,7 @@ class HookManager:
         if self.s.kind == "dit":
             other = sorted({i.kind for i in ivs if i.kind not in DIT_KINDS})
             if other:
-                raise ValueError(f"{', '.join(other)} does not work on a text-to-image transformer")
+                raise ValueError(f"{', '.join(other)} does not work on a {self.s.dit_name}")
         self._cond_len = cond_len
         handles = [self.s.model.register_forward_pre_hook(self._offset_hook(), with_kwargs=True)]
         self._prompt_len = prompt_len if prompt_len is not None else 10 ** 9

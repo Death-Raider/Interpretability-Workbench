@@ -1,23 +1,28 @@
-"""Text-to-image transformers (Qwen-Image 2.1, MOSS-Image) from single model files: the transformer with compressed
+"""Text-to-image and text-to-video transformers (Qwen-Image 2.1, MOSS-Image, LTX 2.5) from single model files: the transformer with compressed
 weights (core/stream.py), its text encoder and VAE, and a seeded sampling loop that runs under the Stack. What differs
-between the models is in core/dit_models.py. See docs/PLAN_1.4.md. diffusers is imported only when used."""
+between the models is in core/dit_models.py and core/ltx.py. See docs/PLAN_1.4.md and docs/PLAN_1.5.md. A video is a picture
+with one more axis: grid = (latent frames, h, w). diffusers is imported only when used."""
 from __future__ import annotations
 
 import hashlib
+import io
+import math
 import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import torch
 
-from . import db, dit_models, stream
+from . import db, dit_models, ltx, stream
 from .diffusion import png_bytes, to_uint8
-from .dit_models import FAMILIES, QWEN
+from .dit_models import MOSS, QWEN
 from .hooks import STACK, Intervention
 from .modelfile import EXTS, ModelFile
 from .session import SESSION
 
+FAMILIES = (QWEN, MOSS, ltx.LTX25)
 TOKENIZER, SYSTEM, TEMPLATE = QWEN.tokenizer, QWEN.system, QWEN.template
 PATCH = 16                                              # pixels per picture token, one side
 SIZES = range(256, 513, 32)
@@ -108,7 +113,8 @@ def find_parts(path) -> dict:
 def build(path, device: str, dtype: torch.dtype) -> torch.nn.Module:
     """The model on `device`: Linear weights stay compressed in RAM, the few other parameters are unpacked."""
     mf = ModelFile(str(path))
-    names, family = _names(mf), family_of(mf)
+    family = family_of(mf)
+    names = family.names(mf, _names(mf))
 
     def shape(n):
         if n not in names:
@@ -124,22 +130,7 @@ def build(path, device: str, dtype: torch.dtype) -> torch.nn.Module:
         raise ValueError(f"the tensors do not fit {family.name}: " + "; ".join(
             f"{len(x)} {what}, e.g. {', '.join(x[:3])}" for what, x in
             (("missing", missing), ("unexpected", extra), ("of the wrong shape", wrong)) if x))
-    pin = str(device).startswith("cuda")
-    linear = {n + ".weight" for n, m in model.named_modules() if isinstance(m, torch.nn.Linear)}
-    for name in want:
-        parent, _, leaf = name.rpartition(".")
-        if name in linear:
-            above, _, child = parent.rpartition(".")
-            setattr(model.get_submodule(above), child,
-                    stream.read_linear(mf, names[name], tuple(want[name].shape), device, dtype, pin=pin))
-        else:
-            module = model.get_submodule(parent)
-            raw, fmt = stream.read_raw(mf, names[name])
-            if leaf in module._buffers:
-                module._buffers[leaf] = stream.unpack(raw, fmt, tuple(want[name].shape), torch.float32)
-            else:
-                value = stream.unpack(raw, fmt, tuple(want[name].shape), dtype)
-                module._parameters[leaf] = torch.nn.Parameter(value, requires_grad=False)
+    stream.fill(model, mf, names, device, dtype)
     family.finish(model)
     return model.eval()
 
@@ -164,7 +155,7 @@ def _place():
     blocks = SESSION.layers
     held = sum(m.gpu.numel() for m in stream.linears(blocks) if m.gpu is not None)
     free = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
-    SESSION._dit["blocks_on_gpu"] = stream.place(blocks, free + held - RESERVE)
+    SESSION._dit["blocks_on_gpu"] = stream.place(blocks, free + held - getattr(family(), "reserve", RESERVE))
 
 
 def _offload():
@@ -180,7 +171,11 @@ _TEXT: dict[str, tuple] = {}
 
 def _text_key(path: str, prompt: str) -> str:
     st = os.stat(path)
-    what = repr((os.path.abspath(path), st.st_size, st.st_mtime_ns, family().template, prompt, str(SESSION.dtype)))
+    what = (os.path.abspath(path), st.st_size, st.st_mtime_ns, family().template, prompt, str(SESSION.dtype))
+    if getattr(family(), "text_uses_model", False):
+        m = os.stat(SESSION.source)
+        what += (os.path.abspath(SESSION.source), m.st_size, m.st_mtime_ns)
+    what = repr(what)
     return hashlib.sha1(what.encode()).hexdigest()
 
 
@@ -217,20 +212,27 @@ _VAE: tuple | None = None               # (path, model on the CPU)
 
 @torch.no_grad()
 def decode(latent: torch.Tensor) -> torch.Tensor:
-    """(channels, h, w) of picture tokens -> picture (3, 16h, 16w) in [-1, 1] on the CPU."""
+    """(channels, h, w) of picture tokens -> picture (3, 16h, 16w) in [-1, 1] on the CPU.
+    Video: (channels, F, h, w) -> (frames, 3, 32h, 32w)."""
     global _VAE
     with SESSION.lock:
         _require()
         path = SESSION._dit["parts"]["vae"]
         if _VAE is None or _VAE[0] != path:
-            from . import image_vae
-            _VAE = path, image_vae.load_file(Path(path), "bfloat16" if SESSION.dtype == torch.bfloat16 else "float32")
+            if family().video:
+                _VAE = path, family().load_vae(path, SESSION.dtype)
+            else:
+                from . import image_vae
+                _VAE = path, image_vae.load_file(Path(path), "bfloat16" if SESSION.dtype == torch.bfloat16 else "float32")
         vae = _VAE[1]
-        z = family().vae_input(vae, latent, SESSION.dtype)
+        z = None if family().video else family().vae_input(vae, latent, SESSION.dtype)
         _offload()
         try:
             vae.to(SESSION.device)
-            y = family().vae_output(vae.decode(z.to(SESSION.device)).sample).float().cpu()
+            if family().video:
+                y = family().run_vae(vae, latent, SESSION.device, SESSION.dtype)
+            else:
+                y = family().vae_output(vae.decode(z.to(SESSION.device)).sample).float().cpu()
         except RuntimeError as e:
             if "out of memory" not in str(e).lower():
                 raise
@@ -253,21 +255,25 @@ class Run:                      # tensors on the CPU
     seed: int
     use_stack: bool
     timesteps: list[float]
-    xs: torch.Tensor            # (steps+1, channels, h, w) float32: xs[0] = the noise
+    xs: torch.Tensor            # (steps+1, channels, h, w) float32: xs[0] = the noise; video: (steps+1, channels, F, h, w)
     x0s: torch.Tensor           # (steps, channels, h, w): the clean latent predicted at every step
     tokens: list[str]           # the prompt tokens the transformer sees
-    grid: tuple[int, int]
+    grid: tuple                 # (h, w); video: (latent frames, h, w)
     emb: torch.Tensor           # (T, width)
     neg: torch.Tensor | None    # the negative prompt's, when guidance > 1
     edits: list                 # the Stack items it was made with
     seconds: float = 0.0
     step_seconds: float = 0.0   # per denoising step, without reading the text encoder
     plain: torch.Tensor | None = None       # the finished latent without the Stack, when asked for
+    frames: int | None = None               # video: pictures in the finished video, and how fast they play
+    fps: float | None = None
+    aux: torch.Tensor | None = None         # video: (steps+1, tokens, channels), the audio stream that runs along
 
 
 LAST: Run | None = None
 VERSION = 0                     # bumped whenever LAST changes (clients key their image caches on it)
 _PNG: dict = {}
+_VIDEO: dict = {}               # (version, step, which) -> (frames, H, W, 3) uint8: decoding a video takes seconds
 
 
 def reset():
@@ -275,6 +281,7 @@ def reset():
     global LAST, VERSION, _VAE
     LAST, _VAE = None, None
     _PNG.clear()
+    _VIDEO.clear()
     _TEXT.clear()
     VERSION += 1
 
@@ -282,16 +289,17 @@ def reset():
 def _require():
     SESSION.require()
     if SESSION.kind != "dit":
-        raise ValueError(f"this needs a text-to-image transformer ({NAMES})")
+        raise ValueError(f"this needs a text-to-image or text-to-video transformer ({NAMES})")
 
 
 def _call(x: torch.Tensor, t: torch.Tensor, emb: torch.Tensor, grid: tuple, uncond: bool = False) -> torch.Tensor:
-    """One call of the transformer. x: (1, picture tokens, channels)."""
+    """One call of the transformer. x: (1, picture tokens, channels); video: the audio tokens follow."""
     return family().call(SESSION.model, x, t, emb, grid, uncond, SESSION.device, SESSION.dtype)
 
 
 def _loop(noise, emb, neg, grid, steps, guidance, use_stack, extra, todo):
-    sched = family().scheduler(steps, grid[0] * grid[1])
+    n = math.prod(grid)                                     # picture tokens; what follows them is the audio stream
+    sched = family().scheduler(steps, n)
     x = noise.to(SESSION.device)
     xs, x0s = [noise.float()], []
     act = SESSION.ACT
@@ -312,25 +320,38 @@ def _loop(noise, emb, neg, grid, steps, guidance, use_stack, extra, todo):
         act.pop("step", None)
         act.pop("n_steps", None)
 
-    def maps(items):                                    # (1, tokens, channels) each -> (n, channels, h, w)
-        y = torch.cat(items)
+    def maps(items):                                    # (1, tokens, channels) each -> (len, channels, *grid)
+        y = torch.cat(items)[:, :n]
         return y.transpose(1, 2).reshape(len(items), -1, *grid)
 
-    return maps(xs), maps(x0s), [float(t) for t in sched.timesteps]
+    aux = torch.cat(xs)[:, n:].clone() if family().video else None
+    return maps(xs), maps(x0s), [float(t) for t in sched.timesteps], aux
 
 
 @torch.no_grad()
 def sample(prompt: str, negative: str = "", size: int = 256, steps: int | None = None, guidance: float | None = None, seed: int = 0,
            use_stack: bool = True, extra: list[Intervention] | None = None, progress=None, keep: bool = False,
-           plain: bool = False) -> Run:
+           plain: bool = False, frames: int | None = None) -> Run:
     """A seeded run. With an empty Stack it equals the model's official pipeline at the same seed and settings (Qwen-Image:
     diffusers' QwenImage21Pipeline). steps, guidance: None = the model's own defaults.
-    progress(iterable, total=, desc=) as in core/diffusion.py. plain: also run without the Stack, into Run.plain."""
+    progress(iterable, total=, desc=) as in core/diffusion.py. plain: also run without the Stack, into Run.plain.
+    frames: video models only, one of the family's frame_counts."""
     global LAST, VERSION
     with SESSION.lock:
         _require()
         if size not in SIZES:
             raise ValueError(f"size must be {SIZES.start}..{SIZES[-1]} and a multiple of {SIZES.step}, got {size}")
+        video = family().video
+        if video:
+            frames = family().frames if frames is None else frames
+            counts = family().frame_counts
+            if frames not in counts:
+                raise ValueError(f"frames must be {family().frame_rule}, from {counts[0]} to {counts[-1]}, got {frames}")
+            if guidance is not None and guidance > 1:
+                raise ValueError(f"{family().name} is distilled: it runs without guidance (guidance 1)")
+            negative = ""
+        elif frames is not None:
+            raise ValueError("frames is for video models: the loaded model makes pictures")
         steps = family().steps if steps is None else steps
         guidance = family().guidance if guidance is None else guidance
         if not 1 <= steps <= 100:
@@ -340,7 +361,7 @@ def sample(prompt: str, negative: str = "", size: int = 256, steps: int | None =
         texts = encode([prompt] + ([negative] if cfg else []))
         emb, tokens = texts[0]
         neg = texts[1][0] if cfg else None
-        grid = (size // PATCH, size // PATCH)
+        grid = family().grid(size, frames) if video else (size // PATCH, size // PATCH)
         _place()
         noise = family().noise(SESSION.model, grid, int(seed), SESSION.dtype)
         edits = [i.describe() for i in STACK.stack if i.enabled] if use_stack else []
@@ -350,9 +371,9 @@ def sample(prompt: str, negative: str = "", size: int = 256, steps: int | None =
             return (lambda r: r) if progress is None else (lambda r: progress(r, total=len(r), desc=desc))
 
         begin = time.time()
-        xs, x0s, timesteps = _loop(noise, emb, neg, grid, steps, guidance, use_stack, extra, todo("denoising"))
+        xs, x0s, timesteps, aux = _loop(noise, emb, neg, grid, steps, guidance, use_stack, extra, todo("denoising"))
         run = Run(prompt, negative, size, steps, float(guidance), int(seed), bool(use_stack), timesteps, xs, x0s, tokens,
-                  grid, emb, neg, edits)
+                  grid, emb, neg, edits, frames=frames, fps=family().fps if video else None, aux=aux)
         run.step_seconds = round((time.time() - begin) / steps, 2)
         if plain and edits:
             run.plain = _loop(noise, emb, neg, grid, steps, guidance, False, None, todo("without the Stack"))[0][-1]
@@ -361,6 +382,7 @@ def sample(prompt: str, negative: str = "", size: int = 256, steps: int | None =
             LAST = run
             VERSION += 1
             _PNG.clear()
+            _VIDEO.clear()
             if SESSION._dit["grid"] != grid:
                 from . import structure
                 SESSION._dit["grid"] = grid
@@ -371,7 +393,7 @@ def sample(prompt: str, negative: str = "", size: int = 256, steps: int | None =
 def current() -> Run:
     _require()
     if LAST is None:
-        raise ValueError("no picture yet: run Text to image first")
+        raise ValueError(f"no {'video yet: run Text to video' if family().video else 'picture yet: run Text to image'} first")
     return LAST
 
 
@@ -385,7 +407,10 @@ def _replay(step: int, which: str, use_stack: bool | None, capture=None, watch=N
     if which == "uncond" and run.neg is None:
         raise ValueError("this run had no uncond call (guidance 1 or less)")
     _place()
-    x = run.xs[step].flatten(1).T[None].to(SESSION.device, family().latent_dtype(SESSION.dtype))
+    x = run.xs[step].flatten(1).T[None]
+    if run.aux is not None:
+        x = torch.cat([x, run.aux[step][None]], 1)
+    x = x.to(SESSION.device, family().latent_dtype(SESSION.dtype))
     t = torch.tensor(run.timesteps[step], dtype=torch.float32)
     handles = []
     try:
@@ -401,7 +426,8 @@ def _replay(step: int, which: str, use_stack: bool | None, capture=None, watch=N
 
 @torch.no_grad()
 def features(step: int, pairs: list[tuple[int, str]], which: str = "cond", use_stack: bool | None = None) -> dict:
-    """Captured after the edits: {(block, site): (tokens, width)}; the prompt tokens come first, then the picture's."""
+    """Captured after the edits: {(block, site): (tokens, width)}; the prompt tokens come first, then the picture's
+    (video: picture tokens only, latent frame by latent frame)."""
     with SESSION.lock:
         _require()
         pairs = [(int(l), s) for l, s in pairs]
@@ -416,10 +442,11 @@ def features(step: int, pairs: list[tuple[int, str]], which: str = "cond", use_s
 
 @torch.no_grad()
 def maps(step: int) -> tuple[torch.Tensor, torch.Tensor]:
-    """RMS of what each block adds to the stream: (blocks, h, w) for the picture tokens, (blocks, prompt tokens)."""
+    """RMS of what each block adds to the stream: (blocks, *grid) for the picture tokens, (blocks, prompt tokens);
+    a video model's stream holds no prompt tokens."""
     with SESSION.lock:
         run = current()
-        n, T = SESSION.n_layers, len(run.emb)
+        n, T = SESSION.n_layers, 0 if family().video else len(run.emb)
         before, out = [None] * n, [None] * n
 
         def pre(h, l):
@@ -437,11 +464,11 @@ def maps(step: int) -> tuple[torch.Tensor, torch.Tensor]:
 
 @torch.no_grad()
 def attention(step: int, layers: list[int], tokens: list[int] | None = None, per_block: bool = False) -> dict:
-    """How much each picture token looks at each prompt token, mean over heads and blocks: maps (len(tokens), h, w);
-    per_block: one set per block of `layers`, (len(layers), len(tokens), h, w). One model call either way."""
+    """How much each picture token looks at each prompt token, mean over heads and blocks: maps (len(tokens), *grid);
+    per_block: one set per block of `layers`, (len(layers), len(tokens), *grid). One model call either way."""
     with SESSION.lock:
         run = current()
-        T = len(run.emb)
+        T = len(run.tokens)
         tokens = list(range(T)) if tokens is None else [int(t) for t in tokens]
         if any(not 0 <= t < T for t in tokens):
             raise ValueError(f"prompt tokens are 0..{T - 1}")
@@ -456,15 +483,132 @@ def attention(step: int, layers: list[int], tokens: list[int] | None = None, per
 
         _replay(step, "cond", None, watch=watch)
         maps = torch.stack([seen[l].T for l in layers]).reshape(len(layers), len(tokens), *run.grid)
-        return {"tokens": run.tokens, "h": run.grid[0], "w": run.grid[1], "maps": maps if per_block else maps.mean(0)}
+        return {"tokens": run.tokens, "h": run.grid[-2], "w": run.grid[-1], "maps": maps if per_block else maps.mean(0)}
+
+
+@torch.no_grad()
+def frame_attention(step: int, layers: list[int]) -> torch.Tensor:
+    """Video: how much each latent frame looks at each latent frame (attn1, mean over heads and the frame's tokens):
+    (len(layers), F, F), rows sum to 1. One model call."""
+    with SESSION.lock:
+        run = current()
+        if not family().video:
+            raise ValueError("pictures have no frames: this is for video models")
+        if not layers or any(not 0 <= l < SESSION.n_layers for l in layers):
+            raise ValueError(f"blocks are 0..{SESSION.n_layers - 1}")
+        seen: dict = {}
+        blocks = SESSION.layers
+
+        def watch():
+            return [h for l in layers for h in
+                    family().watch_frames(blocks[l], run.grid, lambda p, l=l: seen.__setitem__(l, p))]
+
+        _replay(step, "cond", None, watch=watch)
+        return torch.stack([seen[l] for l in layers])
+
+
+# ---------------------------------------------------------------- video results
+def _uint8(video: torch.Tensor) -> np.ndarray:
+    return ((video.clamp(-1, 1) + 1) * 127.5).round().byte().permute(0, 2, 3, 1).numpy()
+
+
+def video(step: int = -1, which: str = "x") -> np.ndarray | None:
+    """(frames, H, W, 3) uint8, decoded and cached: x = the finished video (a noisy step has only a preview), x0 = the
+    one predicted at `step`, plain = without the Stack (None if not made)."""
+    with SESSION.lock:
+        run = current()
+        if which == "plain":
+            latent, step = run.plain, -1
+        elif which == "x":
+            latent, step = run.xs[-1], -1
+        else:
+            latent, step = run.x0s[step], step % run.steps
+        if latent is None:
+            return None
+        key = (VERSION, step, which)
+        if key not in _VIDEO:
+            if len(_VIDEO) >= 32:
+                _VIDEO.clear()
+            _VIDEO[key] = _uint8(decode(latent))
+        return _VIDEO[key]
+
+
+def _preview(run: Run, step: int) -> np.ndarray:
+    """A noisy latent as a rough video: a linear map latent -> colour, fitted by least squares on the finished video (each
+    latent cell against the mean colour of its pixels)."""
+    final = torch.from_numpy(video()).float() / 255                       # (frames, H, W, 3)
+    F_, h, w = run.grid
+    of = [family().latent_of(t) for t in range(run.frames)]               # the latent frame of every frame
+    cells = torch.stack([final[[t for t, f in enumerate(of) if f == k]].mean(0) for k in range(F_)])
+    cells = cells.reshape(F_, h, cells.shape[1] // h, w, -1, 3).mean((2, 4)).reshape(-1, 3)
+
+    def design(latent):
+        x = latent.flatten(1).T.double()
+        return torch.cat([x, torch.ones(len(x), 1, dtype=torch.float64)], 1)
+
+    A = design(run.xs[-1])
+    # a little ridge: there can be fewer cells than channels
+    W = torch.linalg.solve(A.T @ A + .1 * torch.eye(A.shape[1], dtype=torch.float64), A.T @ cells.double())
+    small = (design(run.xs[step]) @ W).float().clamp(0, 1).reshape(F_, h, w, 3)
+    big = torch.nn.functional.interpolate(small.permute(0, 3, 1, 2), size=final.shape[1:3], mode="bilinear")
+    return (big.permute(0, 2, 3, 1)[of] * 255).round().byte().numpy()
+
+
+def clip(which: str = "x") -> bytes | None:
+    """The finished video as an animated WebP (which: x, or plain = without the Stack; None if not made)."""
+    from PIL import Image
+    if which not in ("x", "plain"):
+        raise ValueError("which must be x or plain")
+    with SESSION.lock:
+        frames = video(-1, which)
+        if frames is None:
+            return None
+        fps = current().fps
+    pictures = [Image.fromarray(f) for f in frames]
+    ends = [round((i + 1) * 1000 / fps) for i in range(len(pictures))]
+    out = io.BytesIO()
+    pictures[0].save(out, "WEBP", save_all=True, append_images=pictures[1:], loop=0, quality=90,
+                     duration=[b - a for a, b in zip([0] + ends, ends)])
+    return out.getvalue()
 
 
 # ---------------------------------------------------------------- results
-def frame(step: int = -1, which: str = "x") -> bytes | None:
+def _video_frame(step: int, which: str, t: int) -> bytes | None:
+    from PIL import Image
+    run = current()
+    if which not in ("x", "x0", "plain"):
+        raise ValueError("which must be x, x0 or plain")
+    n = len(run.xs) if which == "x" else len(run.x0s)
+    if which != "plain" and not -1 <= step < n:
+        raise ValueError(f"step must be -1..{n - 1}")
+    if not 0 <= t < run.frames:
+        raise ValueError(f"t must be 0..{run.frames - 1}")
+    noisy = which == "x" and 0 <= step < run.steps
+    key = (VERSION, step, which, t)
+    if key not in _PNG:
+        if noisy:
+            if (VERSION, step, "preview") not in _VIDEO:
+                _VIDEO[(VERSION, step, "preview")] = _preview(run, step)
+            frames = _VIDEO[(VERSION, step, "preview")]
+        else:
+            frames = video(step, which)
+        if frames is None:
+            return None
+        if len(_PNG) > 256:
+            _PNG.clear()
+        out = io.BytesIO()
+        Image.fromarray(frames[t]).save(out, "PNG")
+        _PNG[key] = out.getvalue()
+    return _PNG[key]
+
+
+def frame(step: int = -1, which: str = "x", t: int = 0) -> bytes | None:
     """PNG of the noisy latent (x), the predicted picture (x0) or the run without the Stack (plain; None if not made).
-    step -1 = the finished picture."""
+    step -1 = the finished picture. Video: frame `t` of it, a noisy latent as a quick preview."""
     with SESSION.lock:
         run = current()
+        if family().video:
+            return _video_frame(step, which, t)
         if which == "plain":
             latent, step = run.plain, -1
         elif which in ("x", "x0"):
@@ -487,6 +631,12 @@ def frame(step: int = -1, which: str = "x") -> bytes | None:
 def state() -> dict:
     r = LAST
     if r is None:
-        return {"run": None, "version": VERSION}
+        f = SESSION._dit["family"] if SESSION._dit else None
+        video = {"video": True, "frames": f.frames, "fps": f.fps} if f is not None and f.video else {}
+        return {"run": None, "version": VERSION, **video}
     keep = ("prompt", "negative", "size", "steps", "guidance", "seed", "tokens", "timesteps", "edits", "seconds", "step_seconds")
-    return {"run": {**{k: getattr(r, k) for k in keep}, "grid": list(r.grid)}, "version": VERSION}
+    run = {**{k: getattr(r, k) for k in keep}, "grid": list(r.grid)}
+    if r.frames is None:
+        return {"run": run, "version": VERSION}
+    run.update(video=True, frames=r.frames, fps=r.fps, latent_frames=r.grid[0])
+    return {"run": run, "version": VERSION, "video": True}

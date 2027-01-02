@@ -265,7 +265,7 @@ def _trace_image_vae() -> dict:
                           "class": type(m).__name__}}
 
 
-# ---------------------------------------------------------------- text-to-image transformers (docs/PLAN_1.4.md)
+# ---------------------------------------------------------------- image and video transformers (docs/PLAN_1.4.md, 1.5)
 def _trace_dit() -> dict:
     """The same shape as a text model. The order is measured with one small call of block 0 alone: the whole model with
     its compressed weights takes seconds."""
@@ -273,7 +273,7 @@ def _trace_dit() -> dict:
     d, order = SESSION.d_model, []
     family = SESSION._dit["family"]
     if family.groups:
-        per_layer = [_grouped_block(i, block, family.groups) for i, block in enumerate(layers)]
+        per_layer = [_grouped_block(i, block, family.groups, getattr(family, "adds", None)) for i, block in enumerate(layers)]
         return _dit_structure(m, family, per_layer)
     hooks = [mod.register_forward_pre_hook(lambda mod, _a: order.append(mod)) for mod in layers[0].modules()]
     try:
@@ -293,7 +293,7 @@ def _trace_dit() -> dict:
     return _dit_structure(m, family, per_layer)
 
 
-def _grouped_block(i: int, block: torch.nn.Module, groups) -> dict:
+def _grouped_block(i: int, block: torch.nn.Module, groups, adds=None) -> dict:
     """A block shown as the family's groups of its real modules: (name, module paths), None = the module `name` itself."""
     modules = []
     for name, paths in groups:
@@ -301,9 +301,10 @@ def _grouped_block(i: int, block: torch.nn.Module, groups) -> dict:
             modules.append(dict(_node(name, block.get_submodule(name)), ran=True))
             continue
         kids = [dict(_node(p, block.get_submodule(p)), ran=True) for p in paths]
-        modules.append({"name": name, "type": "Attention" if name == "attn" else "MLP", "kind": name, "params": {},
+        kind = "attn" if name.startswith("attn") else "mlp"
+        modules.append({"name": name, "type": "Attention" if kind == "attn" else "MLP", "kind": kind, "params": {},
                         "children": kids, "ran": True})
-    return {"index": i, "same_as_0": True, "modules": modules, "adds_after": _adds_after(modules)}
+    return {"index": i, "same_as_0": True, "modules": modules, "adds_after": adds or _adds_after(modules)}
 
 
 def _dit_structure(m: torch.nn.Module, family, per_layer: list) -> dict:
@@ -316,10 +317,12 @@ def _dit_structure(m: torch.nn.Module, family, per_layer: list) -> dict:
     return {"model": SESSION.info(), **ends, "tied_embeddings": False,
             "residual_stream": {"d_model": d, "note": note},
             "sites": {"resid_pre": "the stream entering the block", "resid_post": "the stream after the block",
-                      "attn_out": "what attention returns, before its time gate", "mlp_out": "what the MLP returns, before its time gate",
+                      "attn_out": "what attention returns, before its time gate",
+                      **({"cross_out": "what cross-attention on the prompt adds, before its gate"} if family.video else {}), "mlp_out": "what the MLP returns, before its time gate",
                       "attn_heads": "input of the attention output projection", "mlp_neurons": "MLP gated neurons"},
             "head_dim": SESSION.head_dim, "layers": per_layer,
-            "dit": {"grid": list(SESSION._dit["grid"]), "patch": 16, "heads": SESSION.n_heads}}
+            "dit": {"grid": list(SESSION._dit["grid"]), "patch": family.patch, "heads": SESSION.n_heads,
+                    **({"video": True} if family.video else {})}}
 
 
 # ---------------------------------------------------------------- model files, view only (docs/PLAN_1.2.1.md)
