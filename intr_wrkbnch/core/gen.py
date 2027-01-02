@@ -32,7 +32,12 @@ def format_prompt(prompt: str, chat: bool = False) -> str:
     """chat=True wraps the prompt in the model's chat template (thinking off for Qwen3)."""
     if not chat or not getattr(SESSION.tok, "chat_template", None):
         return prompt
-    return chat_text(SESSION.tok, [{"role": "user", "content": prompt}], add_generation_prompt=True)
+    text = chat_text(SESSION.tok, [{"role": "user", "content": prompt}], add_generation_prompt=True)
+    # as with Llama 3: the template writes the start token and the tokenizer adds one of its own; the model's format has one
+    bos = getattr(SESSION.tok, "bos_token", None)
+    if bos and text.startswith(bos) and SESSION.tok("a")["input_ids"][0] == SESSION.tok.bos_token_id:
+        text = text[len(bos):]
+    return text
 
 
 @torch.no_grad()

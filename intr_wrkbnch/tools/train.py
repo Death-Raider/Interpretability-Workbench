@@ -62,24 +62,11 @@ def adapters_off():
 
 
 def _load_stack_ivs(aid: int) -> list[Intervention]:
-    from ..core.sae import load_artifact
+    """The switched-on items of a saved stack, as stack_load would put them back."""
+    from ..core.persist import unpack_item
     items = torch.load(db.get_artifact(aid, "stack")["path"], weights_only=False)
-    ivs, bufs = [], {}
-    for it in items:
-        p = dict(it["params"])
-        if "sae_artifact" in p:
-            p["sae"] = load_artifact(int(p.pop("sae_artifact")))
-        if "tc_artifact" in p:
-            p["tc"] = load_artifact(int(p.pop("tc_artifact")), types=("transcoder", "vae"))
-        if "clt_artifact" in p:
-            from ..core.clt import load_clt
-            p["clt"] = load_clt(int(p.pop("clt_artifact")))
-        if "buf_group" in p:
-            p["buf"] = bufs.setdefault(p.pop("buf_group"), {})
-        if it.get("enabled", True):
-            ivs.append(Intervention(it["kind"], it["layer"], it["site"], it["positions"], p, it["label"],
-                                    part=it.get("part", "")))
-    return ivs
+    bufs: dict = {}
+    return [unpack_item(it, bufs) for it in items if it.get("enabled", True)]
 
 
 # =====================================================================================
@@ -302,6 +289,26 @@ def _dpo_loss(lora, inp, pairs):
     return loss
 
 
+def _teacher(enc, ivs):
+    """Logits of the edited model on a right-padded batch. Edits placed relative to a text's end would land on the
+    padding, so those run one text at a time."""
+    m = SESSION.model
+    if padding_safe(False, ivs):
+        with STACK.run(use_stack=False, extra=ivs):
+            return m(**enc).logits
+    if any(i.positions == "gen" for i in ivs):
+        raise ValueError("the edit is on generated tokens only and a training text has none: give it positions all or "
+                         "last, or use mode sft")
+    out = None
+    for b, n in enumerate(enc["attention_mask"].sum(1).tolist()):
+        with STACK.run(use_stack=False, extra=ivs, prompt_len=n):
+            lg = m(input_ids=enc["input_ids"][b:b + 1, :n]).logits
+        if out is None:
+            out = lg.new_zeros(*enc["input_ids"].shape, lg.shape[-1])
+        out[b, :n] = lg[0]
+    return out
+
+
 def _step(lora, ivs, inp, tr_batch, an_batch, sft=None):
     m = SESSION.model
     enc = _enc(tr_batch, inp.max_length)
@@ -310,8 +317,8 @@ def _step(lora, ivs, inp, tr_batch, an_batch, sft=None):
         loss_t = _dpo_loss(lora, inp, [sft[t] for t in tr_batch])
     elif sft is None:
         lora.enabled = False
-        with torch.no_grad(), STACK.run(use_stack=False, extra=ivs):
-            t_logits = m(**enc).logits
+        with torch.no_grad():
+            t_logits = _teacher(enc, ivs)
         lora.enabled = True
         loss_t = _kl(t_logits, m(**enc).logits, mask)
         del t_logits
@@ -335,6 +342,11 @@ def _step(lora, ivs, inp, tr_batch, an_batch, sft=None):
     return loss_t, loss_a
 
 
+def _text_teacher(enc, ivs):
+    """_teacher for the KL on held-out texts: an edit on generated tokens only (sft / dpo) does not touch a text."""
+    return _teacher(enc, [i for i in ivs if i.positions != "gen"])
+
+
 @torch.no_grad()
 def _eval_kls(lora, ivs, texts, max_length):
     """KL(edited || base) and KL(edited || lora) on held-out train texts; KL(base || lora/edited) on anchors."""
@@ -344,8 +356,7 @@ def _eval_kls(lora, ivs, texts, max_length):
         enc = _enc(texts[i:i + 4], max_length)
         mask = enc["attention_mask"].float()
         lora.enabled = False
-        with STACK.run(use_stack=False, extra=ivs):
-            te = m(**enc).logits
+        te = _text_teacher(enc, ivs)
         ba = m(**enc).logits
         lora.enabled = True
         lo = m(**enc).logits
@@ -363,8 +374,7 @@ def _anchor_kls(lora, ivs, texts, max_length):
         mask = enc["attention_mask"].float()
         lora.enabled = False
         base = m(**enc).logits
-        with STACK.run(use_stack=False, extra=ivs):
-            ed = m(**enc).logits
+        ed = _text_teacher(enc, ivs)
         lora.enabled = True
         lo = m(**enc).logits
         a.append(float(_kl(base, ed, mask)))
@@ -396,6 +406,9 @@ def distil_stack(inp: DistilIn, ctx):
     mods = LR.target_modules(layers, kinds)
     if not mods:
         raise ValueError(f"no Linear modules matched {kinds} in layers {layers}")
+    if inp.mode == "kl_distil" and any(i.positions == "gen" for i in ivs):
+        raise ValueError("the edit is on generated tokens only and a training text has none: give it positions all or "
+                         "last, or use mode sft")
     rng = random.Random(inp.seed)
     torch.manual_seed(inp.seed)
     texts = [t for t in D.texts(inp.train_dataset, inp.n_train) if t.strip()]
@@ -549,9 +562,11 @@ def distil_stack(inp: DistilIn, ctx):
         if dev_cuda:
             torch.cuda.empty_cache()
     recovered = 1 - ev["edit_vs_lora"] / max(ev["edit_vs_base"], 1e-9)
+    reproduced = (f"({recovered:.0%} of the edit reproduced)" if ev["edit_vs_base"] > 1e-9 else
+                  "(the edit changes nothing on these texts, so no share of it can be given)")
     text = (f"LoRA #{aid} ('{name}', {inp.mode}); its weight change is the weight direction lora:{aid}.\n"
             f"Held-out train prompts: KL(edited||base) {ev['edit_vs_base']:.4f} -> KL(edited||LoRA) {ev['edit_vs_lora']:.4f} "
-            f"({recovered:.0%} of the edit reproduced).\n" +
+            f"{reproduced}.\n" +
             (f"HELD-OUT anchor prompts (side effects, lower = closer to base): live edit {an['live_edit']:.4f}, LoRA {an['lora']:.4f}.\n"
              if an else "") + saf["summary"] +
             "\nUse lora_apply to switch it on; compare weight changes with weight_compare / perturb_landscape (lora:<id>).")

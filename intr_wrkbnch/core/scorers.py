@@ -108,14 +108,14 @@ def nll_rows(items: list[tuple[list[int], list[int]]], extra, use_stack: bool, b
             am[i, :n] = 1
             lab[i, len(p):n] = torch.tensor(t, dtype=torch.long)
         ids, am, lab = ids.to(SESSION.device), am.to(SESSION.device), lab.to(SESSION.device)
-        with STACK.run(use_stack=use_stack, extra=extra):
+        with STACK.run(use_stack=use_stack, extra=extra):        # the head too: a Stack may edit it
             hs = dec(input_ids=ids, attention_mask=am, use_cache=False).last_hidden_state[:, :-1]
-        sel = lab[:, 1:] != -100
-        x, y, row = hs[sel], lab[:, 1:][sel], sel.nonzero()[:, 0]
-        loss = torch.empty(len(y), device=hs.device)
-        for c in range(0, len(y), 256):
-            lg = head(x[c:c + 256]).float()
-            loss[c:c + 256] = torch.nn.functional.cross_entropy(lg / sc if sc else lg, y[c:c + 256], reduction="none")
+            sel = lab[:, 1:] != -100
+            x, y, row = hs[sel], lab[:, 1:][sel], sel.nonzero()[:, 0]
+            loss = torch.empty(len(y), device=hs.device)
+            for c in range(0, len(y), 256):
+                lg = head(x[c:c + 256]).float()
+                loss[c:c + 256] = torch.nn.functional.cross_entropy(lg / sc if sc else lg, y[c:c + 256], reduction="none")
         sums = torch.zeros(len(part), device=hs.device).index_add_(0, row, loss)
         out += [(float(sums[i]), len(t)) for i, (_, t) in enumerate(part)]
     return out
@@ -193,7 +193,7 @@ class Judge:
         if self.broken_loss <= 0:
             return [0.0] * len(pairs)
         tok = SESSION.tok
-        items = [(tok(fmt([q], True)[0], add_special_tokens=False)["input_ids"],
+        items = [(tok(fmt([q], True)[0])["input_ids"],
                   tok(a, add_special_tokens=False)["input_ids"][:96]) for q, a in pairs]
         keep = [i for i, (_, t) in enumerate(items) if t]
         got = nll_rows([items[i] for i in keep], None, False, self.bs)

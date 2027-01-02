@@ -83,9 +83,21 @@ def _post_attn_scale(l: int, total: torch.Tensor):
 
 
 def _effective_weight(mod) -> torch.Tensor:
-    """Module weight plus the merged delta of every enabled LoRA attached to it."""
+    """Module weight as the next run computes with it: the Stack's weight masks and edits, then every enabled LoRA."""
     from ..core import lora as LR
-    W = mod.weight.detach().float().cpu()
+    W = mod.weight.detach().float().cpu().clone()
+    mine = [i for i in STACK.stack if i.enabled and i.kind in ("weight_mask", "weight_edit")
+            and SESSION.model.get_submodule(i.params["module"]) is mod]
+    for i in mine:                                             # masks cut the stored weights, edits add on top
+        if i.kind == "weight_mask":
+            p = i.params
+            block = W[int(p["r0"]):int(p["r1"]), int(p["c0"]):int(p["c1"])]
+            a = mod.weight.detach().float().cpu()[int(p["r0"]):int(p["r1"]), int(p["c0"]):int(p["c1"])].abs()
+            block[(a >= float(p["threshold"])) if p.get("invert") else (a < float(p["threshold"]))] = 0
+    for i in mine:
+        if i.kind == "weight_edit":
+            for r, c, d in i.params["edits"]:
+                W[int(r), int(c)] += float(d)
     for l in LR.ACTIVE.values():
         if l.enabled:
             for k, m in l.modules.items():
@@ -98,18 +110,24 @@ def _effective_weight(mod) -> torch.Tensor:
 def _sender_outputs(ids):
     """{name: (T, d)} outputs written to the residual stream by every sender, for one prompt."""
     nL, H, hd = SESSION.n_layers, SESSION.n_heads, SESSION.head_dim
+    after = sorted({i.layer for i in STACK.stack if i.enabled and not i.part and i.site == "attn_out"
+                    and i.kind not in ("weight_mask", "weight_edit", "ablate_heads", "bypass")})
+    if after:
+        raise ValueError(f"the Stack edits attn_out of layer {after}, after the heads are added up, so the circuit graph cannot "
+                         "split that layer's attention into heads: switch the edit off, or edit the heads (ablate_heads, weights)")
     keys = [(l, "attn_heads") for l in range(nL)] + [(l, "mlp_out") for l in range(nL)] + [(0, "resid_pre")]
     with STACK.run(use_stack=True, capture=keys) as cap:
         SESSION.model(input_ids=ids)
     out = {"emb": cap[(0, "resid_pre")][0][0].float()}
+    gone = {(i.layer, i.params.get("part", "block")) for i in STACK.stack if i.enabled and i.kind == "bypass"}
     for l in range(nL):
         z = cap[(l, "attn_heads")][0][0].float()                       # (T, H*hd)
         Wo = _effective_weight(SESSION.module_for(l, "attn_heads"))     # (d, H*hd), incl. active LoRAs
         scale = _post_attn_scale(l, z @ Wo.T)
         for h in range(H):
             sl = slice(h * hd, (h + 1) * hd)
-            out[f"L{l}.H{h}"] = z[:, sl] @ Wo[:, sl].T * scale
-        out[f"L{l}.MLP"] = cap[(l, "mlp_out")][0][0].float()
+            out[f"L{l}.H{h}"] = z[:, sl] @ Wo[:, sl].T * (0 if (l, "attn") in gone or (l, "block") in gone else scale)
+        out[f"L{l}.MLP"] = cap[(l, "mlp_out")][0][0].float() * (0 if (l, "block") in gone else 1)    # a skipped part writes nothing
     return out
 
 

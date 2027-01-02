@@ -167,7 +167,9 @@ def train(targets: dict, rows: list[dict], steps: int, lr: float, batch: int, ma
           seed: int, progress=None, use_stack: bool = True) -> tuple[dict, dict]:
     """Returns (patch items, metrics). `progress(range)` wraps the step loop."""
     from torch.func import functional_call
+    from .gen import padding_safe
     from .hooks import STACK
+    import dataclasses
     import random
     model = SESSION.model
     data = encode_rows(rows, max_len)
@@ -175,6 +177,11 @@ def train(targets: dict, rows: list[dict], steps: int, lr: float, batch: int, ma
         raise ValueError("the dataset gave fewer than 2 usable rows")
     rng = random.Random(seed)
     rng.shuffle(data)
+    safe = padding_safe(use_stack)
+    ivs = [i for i in STACK.stack if i.enabled and not i.part] if use_stack else []
+    if any(i.positions in ("last", "gen") for i in ivs) and any(lab[0] != -100 for _, lab in data):
+        raise ValueError("the Stack edits only the last or the generated tokens, which no loss on plain training text reads: "
+                         "give the edit positions all, use input / target rows, or switch the Stack off")
     n_eval = max(1, min(8, len(data) // 5))
     ev, tr = data[:n_eval], data[n_eval:]
     params = dict(model.named_parameters())
@@ -199,11 +206,28 @@ def train(targets: dict, rows: list[dict], steps: int, lr: float, batch: int, ma
             out[n] = base.index_add(0, i, deltas[n].to(base.dtype))
         return out
 
+    def call(ids, mask):
+        return functional_call(model, overrides(), args=(), kwargs=dict(input_ids=ids, attention_mask=mask, use_cache=False)).logits
+
     def lm_loss(items):
-        ids, mask, lab = _batch(items)
-        logits = functional_call(model, overrides(), args=(), kwargs=dict(input_ids=ids, attention_mask=mask, use_cache=False)).logits
-        sel = lab[:, 1:] != -100
-        return F.cross_entropy(logits[:, :-1][sel].float(), lab[:, 1:][sel])
+        if safe:
+            ids, mask, lab = _batch(items)
+            sel = lab[:, 1:] != -100
+            return F.cross_entropy(call(ids, mask)[:, :-1][sel].float(), lab[:, 1:][sel])
+        # edits placed relative to a text's end or to the prompt: one row at a time, "last" following generation
+        got, want = [], []
+        for item in items:
+            ids, mask, lab = _batch([item])
+            n = ids.shape[1]
+            p = max(1, sum(x == -100 for x in item[1]))                     # prompt length (a plain text is all prompt)
+            p = p if item[1][0] == -100 else n
+            here = [dataclasses.replace(i, positions=list(range(p - 1, n))) if i.positions == "last" else i for i in ivs]
+            with STACK.run(use_stack=False, extra=here, prompt_len=p):
+                logits = call(ids, mask)
+            sel = lab[:, 1:] != -100
+            got.append(logits[:, :-1][sel].float())
+            want.append(lab[:, 1:][sel])
+        return F.cross_entropy(torch.cat(got), torch.cat(want))
 
     @torch.no_grad()
     def evaluate():
@@ -214,7 +238,7 @@ def train(targets: dict, rows: list[dict], steps: int, lr: float, batch: int, ma
         for p in params.values():
             p.requires_grad_(False)
         opt = torch.optim.AdamW(list(deltas.values()), lr=lr, weight_decay=0.0)
-        with STACK.run(use_stack=use_stack):
+        with STACK.run(use_stack=use_stack and safe):
             before = evaluate()
             order = []
             for _ in (progress(range(steps)) if progress else range(steps)):
@@ -227,11 +251,13 @@ def train(targets: dict, rows: list[dict], steps: int, lr: float, batch: int, ma
                 total = loss
                 if balance and logits_seen:
                     aux = 0.0
-                    for lg, k in logits_seen:
+                    seen = [(torch.cat([lg for lg, _ in logits_seen[i::len(hooks)]]), logits_seen[i][1])
+                            for i in range(len(hooks))]                      # one entry per router, whatever the rows per call
+                    for lg, k in seen:
                         prob = lg.softmax(-1)
                         chosen = F.one_hot(lg.topk(k, -1).indices, lg.shape[-1]).sum(1).float()
                         aux = aux + lg.shape[-1] * (chosen.mean(0) * prob.mean(0)).sum() / k - 1
-                    total = loss + balance * aux / len(logits_seen)
+                    total = loss + balance * aux / len(seen)
                 opt.zero_grad()
                 total.backward()
                 opt.step()

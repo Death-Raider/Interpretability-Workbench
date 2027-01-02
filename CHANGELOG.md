@@ -17,6 +17,16 @@ All notable changes to this project are written here. The format follows [Keep a
 - A transcoder on a vision block with `image` or `text` positions edited the wrong patches or stopped with an error.
 - A cross-layer transcoder edit that failed to attach left its first hooks on the model, which kept editing every later run.
 - Vision-language models: after changing the picture, the activation views could show the numbers of the old one.
+- `distil_stack` (`kl_distil` and all its KL numbers): training and held-out texts run in padded batches, so an edit at `last` or a negative position edited padding. Those edits now run one text at a time; `kl_distil` with a `gen` edit, which changed nothing, is refused.
+- `train_moe` with such Stack edits: the training and eval losses were those of edits on padding or on the wrong tokens. Rows now run one at a time and `last` follows generation on input / target rows. On plain text a `last` or `gen` edit, which no loss reads, is refused.
+- The logit lens (`logit_lens`, snapshot next-token numbers, trajectory lens words, `image_lens`, `occlusion_scan`) and the `edit_scan` maths loss ignored Stack weight edits on `lm_head`.
+- `float32`: a weight edit or mask added after an activation zero on the same module was not zeroed (a mask even left minus the kept output).
+- A LoRA on the very Linear a site reads (OPT's `mlp_out`): captures showed the output without the LoRA, and a zero did not remove the LoRA's part.
+- A saved Stack used by `distil_stack`, `lora_compare` or a `stack:<id>` condition lost its `steps` limits: the edits ran at every denoising step.
+- `circuit_graph`: head edges were computed without the Stack's weight edits and masks on `o_proj` and without skipped attention, MLP or block parts. Other activation edits on `attn_out` cannot be split into heads and are now refused.
+- `feature_graph` with `virtual` weights left out the target dictionary's input scale, so every edge (and a `cut_edge` made from it) was off by that factor.
+- Chat format on models whose template and tokenizer both add a start token (the Llama 3 pattern): prompts had it twice.
+- `judge_calibration` with directions: on models with a start token the last prompt token was averaged into the answer.
 
 ## [2.1.0] - 2027-01-02
 

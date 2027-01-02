@@ -273,7 +273,8 @@ def feature_graph(inp: GraphIn, ctx):
     df = md.topk(min(inp.n_dst, int((md > 0).sum()) or 1)).indices.tolist()
     base = md[df]
     if inp.method == "virtual":
-        W = torch.stack([src.decoder_dir(f).float().cpu() for f in sf]) @ dst.W_enc[:, df].detach().float().cpu()
+        # the target reads x * its input scale, so that belongs to the product
+        W = torch.stack([src.decoder_dir(f).float().cpu() for f in sf]) @ dst.W_enc[:, df].detach().float().cpu() * dst.scale
         note = VIRTUAL_NOTE
     else:
         rows = []

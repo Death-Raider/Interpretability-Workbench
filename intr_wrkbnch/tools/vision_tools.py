@@ -48,6 +48,8 @@ def _logits_fp32(h: torch.Tensor) -> torch.Tensor:
     import copy
     S = SESSION
     norm = S.final_norm
+    if norm._forward_hooks or S.unembed._forward_hooks:       # a Stack edit (or LoRA) there: go through the modules
+        return S.logits_from_resid(h.to(S.unembed.weight.device, S.dtype)[None])[0].float().cpu()
     if _NORM32[0] is not norm:
         _NORM32[0], _NORM32[1] = norm, copy.deepcopy(norm).float()
     W = S.unembed.weight
@@ -177,7 +179,7 @@ def image_lens(inp: LensIn, ctx):
     h = cap[key].float()
     h = h if inp.site == "proj_out" else h[pos]           # projector output = the image tokens only
     h = h[:len(pos)]
-    with torch.no_grad():
+    with torch.no_grad(), STACK.run(use_stack=inp.use_stack):
         lp = torch.log_softmax(SESSION.logits_from_resid(h.to(SESSION.device, SESSION.dtype)).float(), -1).cpu()
     where = "projector output" if inp.site == "proj_out" else f"after decoder layer {layer}"
     notes = []
@@ -460,7 +462,7 @@ def occlusion_scan(inp: OcclusionIn, ctx):
         with torch.no_grad(), STACK.run(use_stack=inp.use_stack, extra=extra, capture=[last] + list(capture or []),
                                         prompt_len=T) as cap:
             SESSION.model(**enc)
-        lg = _logits_fp32(cap[last][0][0, -1])
+            lg = _logits_fp32(cap[last][0][0, -1])
         return (lg if inp.metric == "logit" else torch.log_softmax(lg, -1)).cpu(), cap
 
     clean, cap = lastlp(capture=[key])

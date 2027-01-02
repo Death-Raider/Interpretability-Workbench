@@ -643,7 +643,8 @@ class HookManager:
                 add = (x.index_select(-1, cols).float() * dl).sum(-1)
                 out[..., r] = (out[..., r].float() + add).to(out.dtype)
             return out
-        return self._output_hook(mod, hook)
+        # a changed weight is part of the module: ahead of every activation edit, also one added earlier
+        return self.adapter_hook(mod, hook)
 
     def _recompute(self, mod, changes_by_module: dict, mask=None, edits=()):
         """Collect the masks and weight edits of one low-precision Linear; the first of them registers the hook."""
@@ -733,7 +734,7 @@ class HookManager:
             out = output.clone()
             out[..., r0:r1] = (out[..., r0:r1].float() - d).to(out.dtype)
             return out
-        return self._output_hook(mod, hook)
+        return self.adapter_hook(mod, hook)
 
     BYPASS_SITE = {"block": "resid_post", "attn": "attn_out", "mlp": "mlp_out"}
 
