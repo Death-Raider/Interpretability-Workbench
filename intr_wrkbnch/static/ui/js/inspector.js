@@ -408,13 +408,13 @@ function weightsOrOutput(w, m, full, L, outSite) {
   const vis = outSite?.[0].startsWith('vis_') || outSite?.[0] === 'proj_out';
   const tog = outSite ? section(w, 'View', 'ov-toggle') : null;
   const tensorSecs = Object.entries(m.params || {}).map(([k, shape]) => { const sec = section(w, `Tensor · ${k}`); sec.append(weightView(`${full}.${k}`, shape, w)); return sec; });
-  if (!tensorSecs.length && outSite && m.kind !== 'group') {                 // an attention / MLP block holds no numbers itself: its weight matrices, the first one open
+  if (!tensorSecs.length && (outSite ? m.kind !== 'group' : isDit(st().structure) && (m.kind === 'attn' || m.kind === 'mlp'))) {                 // an attention / MLP block holds no numbers itself: its weight matrices, the first one open
     const parts = (m.children || []).filter(c => c.params?.weight?.length === 2);
     if (parts.length) {
       const sec = section(w, 'Weight matrices');
       sec.innerHTML += `<div class="ov-seg wm-pick" role="group" aria-label="Which weight matrix">${parts.map((c, i) => `<button type="button" data-i="${i}">${esc(c.name.split('.').pop())}</button>`).join('')}</div><p class="faint">pick the matrix to look at</p><div></div>`;
       const btns = [...sec.querySelectorAll('.wm-pick button')], box = sec.lastElementChild;
-      const pick = i => { btns.forEach((b, k) => { b.classList.toggle('on', k === i); b.setAttribute('aria-pressed', String(k === i)); }); box.replaceChildren(weightView(`${parts[i].name.startsWith(`${m.name}.`) && full.endsWith(m.name) ? full.slice(0, -m.name.length) + parts[i].name : `${full}.${parts[i].name}`}.weight`, parts[i].params.weight, w)); };
+      const pick = i => { btns.forEach((b, k) => { b.classList.toggle('on', k === i); b.setAttribute('aria-pressed', String(k === i)); }); box.replaceChildren(weightView(`${isDit(st().structure) ? `model.layers.${L}.${parts[i].name}` : parts[i].name.startsWith(`${m.name}.`) && full.endsWith(m.name) ? full.slice(0, -m.name.length) + parts[i].name : `${full}.${parts[i].name}`}.weight`, parts[i].params.weight, w)); };
       btns.forEach((b, i) => { b.onclick = () => pick(i); }); pick(0); tensorSecs.push(sec);
     }
   }

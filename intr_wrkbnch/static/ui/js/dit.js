@@ -287,6 +287,10 @@ function createView(el) {
   }
   function paintPictures() {
     draw(now, nowImg, wordMap()); draw(ahead, aheadImg);
+    if (residWanted && run && residPick?.word == null) {              // the square "Residuals" follows: a thin frame
+      const [h, w] = run.grid.slice(-2), r = Math.min(h - 1, residPick?.row ?? h >> 1), c = Math.min(w - 1, residPick?.col ?? w >> 1), g = now.getContext('2d');
+      for (const [width, colour] of [[8, '#111'], [4, '#fff']]) { g.lineWidth = width; g.strokeStyle = colour; g.strokeRect(c * PX / w, r * PX / h, PX / w, PX / h); }
+    }
     for (const [sel, src] of [['.dt-now', now], ['.dt-ahead', ahead]]) root.querySelector(sel).getContext('2d').drawImage(src, 0, 0);
     scene3d?.paintPictures();
   }
@@ -380,7 +384,7 @@ function createView(el) {
   // ---------- the words
   list = wordList(wordBox, () => {
     paintPictures(); parts.paintFaces(); scene3d?.requestRender();
-    if (list.kept !== keptWord) { keptWord = list.kept; residPick = keptWord == null ? null : {word: keptWord}; fetchResid(); }
+    if (list.kept !== keptWord) { keptWord = list.kept; residPick = keptWord == null ? null : {word: keptWord}; fetchResid(); paintPictures(); }
   });
   const buildWords = () => {
     const tokens = run?.tokens || [];
@@ -417,7 +421,7 @@ function createView(el) {
   function pickToken(u, v) {                                          // u, v in 0..1 from the top left of the picture
     if (!run?.grid) return;
     const [h, w] = run.grid.slice(-2), r = Math.max(0, Math.min(h - 1, Math.floor(v * h))), c = Math.max(0, Math.min(w - 1, Math.floor(u * w)));
-    residPick = {row: r, col: c}; fetchResid();
+    residPick = {row: r, col: c}; fetchResid(); paintPictures();
     const pos = (own.cross ? 0 : run.tokens.length) + (video ? latentOf(t) * h * w : 0) + r * w + c, at = video ? ` of latent frame ${latentOf(t) + 1}` : '';     // with cross-attention the stream holds no prompt tokens
     if (positions?.isConnected && !positions.disabled) {
       const have = positions.value.split(',').map(s => s.trim()).filter(s => /^-?\d+$/.test(s));
@@ -556,7 +560,7 @@ function createView(el) {
       for (const [i, lay] of Object.entries(layout)) {
         const x = (lay.x0 + lay.x1) / 2;
         modelOnly.push(face(+i, 13.4, 13.4, new THREE.Vector3(x - SLAB.w / 2 - .06, STREAM.y, 0), -Math.PI / 2));        // on the plate, seen from the front end
-        const up = face(+i, 7, 7, new THREE.Vector3(x, STREAM.y + 14, 0), 0);                                            // Layer view: a tile above the block
+        const up = face(+i, 7, 7, new THREE.Vector3(x, STREAM.y + 17, 0), 0);                                            // Layer view: a tile above the block
         delete up.raycast; pick.push(up); detail.push(up);                                                               // its squares can be picked, as on the front picture
         Object.assign(up.userData, {up: true, click: uv => pickToken(uv.x, 1 - uv.y), aria: 'What this block adds to each square · click a square to follow it'});
       }
@@ -586,13 +590,15 @@ function createView(el) {
         ...(own.cross ? [['#43303a', 'Pink plate attn2', 'what the prompt adds (site cross_out); attn1 is the video looking at itself']] : []),
         ...(video ? [['#8b867c', 'Latent frame', 'the model works on a few frames together: one map serves them all']] : []),
         ['#8b867c', 'Front picture', video ? 'the shown frame at this step, with the prompt\'s words beside it: hover a word to see where the video looks at it, click to keep it' : 'the picture at this step, with the prompt\'s words beside it: hover a word to see where the picture looks at it, click to keep it'],
-        ['linear-gradient(90deg,#5aa9e6,#222,#f28c38)', 'Residual tile', video ? 'language and image models only for now' : 'with “Residuals: on”: the stream after that block at one square (click one on the front picture or on a map above a block) or at one picked prompt word; orange and blue are the two signs'],
+        ['linear-gradient(90deg,#5aa9e6,#222,#f28c38)', 'Residual tile', video ? 'language and image models only for now' : 'with “Residuals: on”, the row above: the stream after each block at one square (click one on the front picture or on a map) or at one picked prompt word; orange and blue are the two signs'],
         ['#8b867c', 'Back picture', video ? 'the same frame of what the model is heading for: its guess at the finished video' : 'what the model is heading for: its guess at the finished picture']]});
       parts.build(); placeWords();
       if (parts.ready) wireBoxes(small ? null : back - S / 2);
       legend.push(...parts.legend());
+      const mapNote = new THREE.Vector3(-1, STREAM.y + 16, 0);       // scene.js keeps it at the left end of the maps
+      label(mapNote, 'what each block\nchanges', {cls: 'wire dt-cap', end: true, prio: 2, ks: [0], when: l => l !== 'model' && !!mapData});
       paintMaps(); requestAnimationFrame(() => { if (!dead) paintPictures(); });
-      return {top: STREAM.y + 16, boxes: [...scene3d.boxes, ...(small ? plates.map(m => new THREE.Box3().setFromObject(m)) : [])]};
+      return {top: STREAM.y + 16, mapNote, boxes: [...scene3d.boxes, ...(small ? plates.map(m => new THREE.Box3().setFromObject(m)) : [])]};
     },
     /** After the level of detail was applied: a face with no map stays hidden. */
     level(model, opened) {
@@ -606,7 +612,7 @@ function createView(el) {
     },
     /** scene.js, at each build: whether "Residuals" is on -> what to draw ({layers, note}), fetching it if needed. */
     resid(on) {
-      residWanted = on;
+      if (on !== residWanted) { residWanted = on; requestAnimationFrame(() => { if (!dead) paintPictures(); }); }
       if (!on || video) return null;
       if (!run) return {note: 'Residuals need a picture: generate one first'};
       fetchResid();

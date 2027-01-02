@@ -359,7 +359,7 @@ export function initScene(el) {
       for (const p of posts) {
         const src = projs.find(q => pre(q) === pre(p)) ?? (p.kind === 'act' ? projs.find(q => /gate|w1|fc1|c_fc|h_to_4h/.test(leaf(q))) ?? projs[0] : null);
         const ok = !!src && lastOf[src.name] === src.name, at = ok ? by[src.name] : null, y = at ? at.y : -(BAY.lift + 2.4 * ++free);
-        add({key: p.name, c: p, role: 'post', u, y, z: at ? at.z : 0, w: .4, h: BAY.nw, d: BAY.nw, col: 1, under: y < 0});
+        add({key: p.name, c: p, role: 'post', u, y: !ok && dit() ? -(BAY.lift + 2.4) : y, z: at ? at.z : dit() ? (free % 2 ? -1.3 : 1.3) : 0, w: .4, h: BAY.nw, d: BAY.nw, col: 1, under: y < 0});
         if (ok) { edges.push({a: src.name, b: p.name, stage: 1, str: .6}); lastOf[src.name] = p.name; }
       }
     }
@@ -386,6 +386,7 @@ export function initScene(el) {
     const rows = {};                                                   // parts side by side (q / k / v ...): every other name sits a step further out, so the labels never collide
     for (const n of nodes) if (n.c) (rows[`${n.u}|${n.y}`] ||= []).push(n);
     for (const g of Object.values(rows)) if (g.length > 1) g.sort((a, b) => a.z - b.z).forEach((n, i) => { n.lo = (i % 2) * 1.1; });
+    if (dit()) for (const n of nodes) if (n.role === 'post' && n.under) n.lo = (n.lo || 0) + 1.2;      // q_norm / k_norm: names clear of their small plates
     return {nodes, edges, heads, W: u + BAY.th / 2 + BAY.padR + (outs.length ? 0 : 1.6), cols: 3, stages: heads ? 4 : 3, ...extent(nodes)};
   }
   function planMoE(mm) {
@@ -506,12 +507,12 @@ export function initScene(el) {
    *  prio: takes part in the screen-space dodge (0 = always placed, then 1, 2 ...; a label that finds no free spot hides, its box keeps the tooltip)
    *  over: world segments [a, b] (the top edges of a row) the whole width of the label stays above
    *  clamp: the label is kept inside the stage (a wide title near the edge slides in instead of being cut off) */
-  function label(p, text, {oid, cls = '', aria, when = () => true, dy = 0, x, under = false, prio, clamp = false, ks, over} = {}) {
+  function label(p, text, {oid, cls = '', aria, when = () => true, dy = 0, x, under = false, prio, clamp = false, ks, over, end} = {}) {
     const node = document.createElement(oid ? 'button' : 'span');
     node.className = `sl ${cls}`; node.textContent = text; node.hidden = true;
     if (oid) { node.dataset.oid = oid; node.tabIndex = -1; node.setAttribute('aria-label', aria || text); node.title = aria || text; }
     labelsEl.appendChild(node);
-    labels.push({node, p, when, dy, x: x ?? p.x, under, prio, clamp, ks, over});
+    labels.push({node, p, when, dy, x: x ?? p.x, under, prio, clamp, ks, over, end});
     return node;
   }
   function ring(x, zc, ghost) {
@@ -561,8 +562,9 @@ export function initScene(el) {
     const every = Math.ceil(n / 10), wide = file ? Math.max(3, ...layers().map(l => blockTag(l.index).length)) / 3 : 1;
     for (const l of layers()) {
       const L = l.index, lay = layout[L];
-      label(new THREE.Vector3((lay.x0 + lay.x1) / 2, 0, STREAM.z + 1.4), Ln(L), {prio: dit() ? 2 : undefined, ks: dit() ? [0] : undefined, oid: `resid:${L}`, aria: `${Ln(L)}${file ? '' : ' residual stream'} (${l.modules.map(m => m.name).join(', ')})${edits[L] ? (edits[L].cls === 'mixed' ? ', mixed edits' : ', edited') : ''}`, cls: `lay${edits[L] ? ` cl-${edits[L].cls}${edits[L].off ? ' off' : ''}` : ''}`,
-        when: lvl => !(dit() && lvl === 'component' && bay?.L === L) && (lvl !== 'model' || L % labStep(every, pxLM / wide) === 0 || edits[L])});      // an opened block's title names it
+      const own = dit() && st.view.level === 'component' && bay?.L === L;       // the opened block of an image transformer: under its title
+      label(new THREE.Vector3((lay.x0 + lay.x1) / 2, own ? STREAM.y - bay.lo - 6.5 : 0, STREAM.z + 1.4), Ln(L), {prio: dit() && !own ? 2 : undefined, ks: dit() ? [0] : undefined, oid: `resid:${L}`, aria: `${Ln(L)}${file ? '' : ' residual stream'} (${l.modules.map(m => m.name).join(', ')})${edits[L] ? (edits[L].cls === 'mixed' ? ', mixed edits' : ', edited') : ''}`, cls: `lay${edits[L] ? ` cl-${edits[L].cls}${edits[L].off ? ' off' : ''}` : ''}`,
+        when: lvl => lvl !== 'model' || L % labStep(every, pxLM / wide) === 0 || edits[L]});
       const moe = l.modules.some(m => m.moe), ed = edits[L];
       const base = ed && !ed.off ? C[ed.cls] : moe ? '#f2a6c8' : '#9fd27a';
       const slab = box((lay.x0 + lay.x1) / 2, 0, 0, SLAB.w, SLAB.h, SLAB.d, new THREE.Color(base).multiplyScalar(.22), {glass: true, tint: new THREE.Color(base).lerp(new THREE.Color('#ffffff'), .15),
@@ -2396,7 +2398,7 @@ export function initScene(el) {
     for (let {l, sx, sy} of queue) {
       l.node.hidden = false;
       if (!l.bw) { l.bw = l.node.offsetWidth; l.bh = l.node.offsetHeight; }   // measured once (the text never changes)
-      const bw = l.bw + 4, bh = l.bh + 2; let x0 = sx - bw / 2, top = null;
+      const bw = l.bw + 4, bh = l.bh + 2; let x0 = l.end ? sx - bw : sx - bw / 2, top = null;
       if (l.clamp) x0 = Math.max(2, Math.min(w - bw - 2, x0));
       if (l.over) sy = Math.max(bh + 2, Math.min(sy, ...l.over.map(e => topOf(e, x0, x0 + bw) - 5)));
       for (const k of l.ks ?? [0, 1, -1, 2, -2]) {                  // k > 0: further away from the part
@@ -3001,21 +3003,42 @@ export function initScene(el) {
     const t2 = new THREE.Mesh(new THREE.PlaneGeometry(12, 3), tm); t2.rotation.y = Math.PI / 2; t2.position.set(lay.x0 + P / 2 + SLAB.w / 2 + .06, STREAM.y, 0); t2.renderOrder = 5; world.add(t2); modelOnly.push(t2); t2.visible = st.view.level === 'model';   // model view: on the back of the plate, centred on the stream
     label(new THREE.Vector3(lay.x1 - .25, STREAM.y + 2.6, 0), `L${L} resid · |x| ${norm.toFixed(0)}`, {cls: 'wire', prio: 2, when: lv => lv !== 'model'});
   }
-  // the words "residual stream at ..." stand: above the model, and under the block looked at in the closer views
+  // an image transformer's residual tiles: a row standing above the model (model view) or above the golden maps (closer views)
+  const ROW = {model: {y: SLAB.h + 7, w: 10}, near: {y: STREAM.y + 27, w: 7}};
+  const openedTile = () => ({x: bay.s + bay.W / 2, y: STREAM.y + bay.hi + 8.5, w: 4.5});       // an opened block's own tile stays close above its parts
+  const rowTop = r => r.y + r.w * .375;                          // tiles are 4 : 3 whatever the stream's width
+  /** The words at the left end of the row (and of the maps' row) follow the first block in view. */
   function placeResidNote() {
-    if (!residNote) return;
-    const model = st.view.level === 'model', lay = layout[bay?.L ?? st.view.first] ?? layout[0];
-    residNote.set(model || !lay ? -4 : lay.x1, model ? SLAB.h + 15 : -6, model ? 0 : STREAM.z);
+    const model = st.view.level === 'model', lay = layout[model ? 0 : st.view.first] ?? layout[0];
+    if (!lay) return;
+    if (st.view.level === 'component' && bay) { const t = openedTile(); residNote?.set(t.x - t.w / 2 - .7, t.y - 1, 0); return; }
+    const x = (lay.x0 + lay.x1) / 2;
+    residNote?.set(x + (model ? ROW.model.w : ROW.near.w) / 2, rowTop(model ? ROW.model : ROW.near) + (model ? innerWidth < 700 ? 20 : 4 : 2.5), 0);      // a phone has no room beside the row: well above it
+    extra?.mapNote?.set(x - 4.5, STREAM.y + 16, 0);
   }
-  /** An image transformer's tiles: dit.js asks for the numbers (and builds again when they come). */
+  function ditTile(L, e, note) {
+    const vals = unb64(e.b64, e.n), lay = layout[L], x = (lay.x0 + lay.x1) / 2, h = Math.ceil(e.n / 64);
+    const tm = new THREE.MeshBasicMaterial({map: imgTexture(vals, 64, h, e.p99), side: THREE.DoubleSide, toneMapped: false});
+    const full = `${Ln(L)} · the stream after this block · |x| ${e.norm.toFixed(0)}\n${note}`;
+    for (const [view, list] of [['model', modelOnly], ['near', detail]]) {
+      const model = view === 'model', own = !model && st.view.level === 'component' && bay?.L === L, r = own ? openedTile() : ROW[view];
+      const tile = new THREE.Mesh(new THREE.PlaneGeometry(r.w, r.w * .75), tm), tx = own ? r.x : x;
+      tile.position.set(tx, r.y, 0); tile.userData.tip = () => full; world.add(tile); list.push(tile); pick.push(tile); tile.visible = (st.view.level === 'model') === model;
+      // every label while there is room; far off, every k-th (model view) or the nearer one (closer views)
+      label(new THREE.Vector3(tx, rowTop(r) + .3, 0), `|x| ${e.norm.toFixed(0)}`, {oid: `resid:${L}`, aria: full, cls: 'wire', prio: own ? undefined : 2, ks: own ? undefined : [0],
+        when: lv => (lv === 'model') === model && (!model || L % Math.max(1, Math.ceil(52 / Math.max(pxLM, 1))) === 0)});
+    }
+  }
+  /** dit.js asks for the numbers (and builds again when they come). */
   function ditResid() {
     const d = store.sceneExtra?.resid?.(residOn && !residBtn?.disabled);
     if (!d) return;
-    for (const l of layers()) { const e = d.layers?.[l.index]; if (e) residTile(l.index, unb64(e.b64, e.n), e.n, e.p99, e.norm); }
+    for (const l of layers()) { const e = d.layers?.[l.index]; if (e) ditTile(l.index, e, d.note); }
     residNote = new THREE.Vector3(); placeResidNote();
-    label(residNote, d.note, {cls: 'wire', clamp: true, prio: 1, ks: [0, 2, 4, 6, 8]});
+    label(residNote, d.note.replace(' at ', ' at\n'), {cls: 'wire dt-cap', end: true, clamp: true, prio: 1, ks: [0, 1, 2]});
+    overTop = Math.max(overTop, rowTop(ROW.near) + 7);
+    if (d.layers && bay && childFrame?.box) childFrame.box.max.y = Math.max(childFrame.box.max.y, openedTile().y + 3);      // in view with the parts
     requestRender();
-    if (bay) { applyLevel(); collectShift(); openApply(); }
   }
   store.on('runs', () => { if (residOn && !dit() && `${doneId()}` !== residKey.split('|')[0]) build(); });
   residBtn?.addEventListener('click', () => { residOn = !residOn; localStorage.setItem('wb.ui.resid', residOn ? '1' : '0'); build(); });

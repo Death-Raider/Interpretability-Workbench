@@ -44,7 +44,7 @@ So 12 steps of Qwen-Image or 20 of MOSS-Image at 256 px take about a minute. Loa
 
 - **Front**: the words of the prompt and the picture at this step. **Back**: what the model is heading for, its guess at the finished picture.
 - **Each block** shows a map of what it adds to the picture at this step. Bright = a large change.
-- **Residuals** (top bar): after every block, the residual stream at one square of the picture (the middle one until you click another) or at a picked word, at the slider's step. Not for video models yet.
+- **Residuals** (top bar): after every block, the residual stream at one square of the picture (the middle one until you click another) or at a picked word, at the slider's step, as a row of tiles above the blocks and their golden maps (hover one for its numbers). Not for video models yet.
 - **Bar at the bottom**: prompt, size, steps, guidance, seed, and a slider through the steps.
 - **Hover a word** to see where the picture looks at it. Click it to keep it.
 - **Click a square of the picture** for its position number. It goes into the positions field you used last, or is copied.
