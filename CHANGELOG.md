@@ -4,6 +4,18 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [2.0.0] - 2027-01-02
+
+The whole text-to-image path in one scene, with one Stack. Other models behave as before. See `docs/ONE_SCENE.md`.
+
+### Added
+
+- The text encoder and the VAE decoder of an image model are drawn beside it and unfold into their layers, with what each layer adds, its weights and its edits.
+- `stack_add` and `stack_bypass` have a `part`: the model, its text encoder or its VAE decoder.
+- Text-guided UNets (Stable Diffusion 1.x and its small versions): `text_to_image`, `word_maps`, `step_lens`, `feature_maps` and `block_scan`, with guidance and a negative prompt.
+- `lora_import` and `lora_apply` work with image LoRAs for UNets (`diffusers` and kohya formats).
+- `docs/VERIFICATION_DIFFUSION.md`: what the image and video models were compared with.
+
 ## [1.5.1] - 2027-01-02
 
 MiniMax H3 runs next to LTX 2.5, with the same view, tools and Stack edits.
@@ -260,7 +272,8 @@ First release, on PyPI as `interpretability-workbench`.
 - Verification against TransformerLens on Qwen3-0.6B: 48 of 48 comparisons within tolerance ([docs/VERIFICATION.md](docs/VERIFICATION.md)).
 - The in-app Learning tab with lessons, and guides for every tool.
 
-[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.5.1...HEAD
+[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.5.1...v2.0.0
 [1.5.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.4.0...v1.4.1
