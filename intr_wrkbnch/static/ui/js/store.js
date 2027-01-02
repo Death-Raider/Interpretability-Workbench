@@ -92,6 +92,20 @@ export function parseId(id) {
 
 /** Where a stack edit sits, as a short label: "L5" (language-model layer), "V5" (vision block), "proj" (the projector). Text-only models always get "L<n>". */
 export const modelKind = () => store.state.model?.kind || (store.state.model?.vlm ? 'vlm' : 'lm');
+/** Which side's form fields apply (a schema field's "on"): 'lm', 'picture' (image UNet, image transformer) or neither. */
+export const modelSide = () => ({lm: 'lm', vlm: 'lm', unet: 'picture', dit: 'picture'})[modelKind()];
+export const otherSide = p => !!p?.on && p.on !== modelSide();
+/** The tools that work at one point (layer, site) of a picture model, as inspector actions. The SAE ones once an SAE was trained at that layer. */
+export function pointActions(L, site) {
+  if (modelSide() !== 'picture' || store.state.model?.video) return [];
+  const dirSite = {block_in: 'resid_pre', block_out: 'resid_post', res_out: 'mlp_out', resid_post: 'resid_post', attn_out: 'attn_out', mlp_out: 'mlp_out'}[site];
+  const saes = (store.state.artifacts?.sae || []).filter(a => a.model === store.state.model.source && +a.meta?.layer === L).sort((a, b) => b.id - a.id);
+  const sae = saes.find(a => a.meta.site === site) || saes[0];
+  return [{tool: 'collect_activations', inputs: {layer: L, site}},
+    ...(dirSite ? [{tool: 'make_direction', inputs: {layer: L, site: dirSite}}, {tool: 'steer_sweep', inputs: {layers: String(L)}}, {tool: 'steer_curve', inputs: {layers: String(L)}}] : []),
+    ...(sae ? [{tool: 'feature_browser', inputs: {sae: sae.id, acts: sae.meta.acts_artifact}}, {tool: 'feature_search', inputs: {sae: sae.id}},
+      {tool: 'stack_add', label: `Stack: clamp a feature of SAE #${sae.id}`, inputs: {kind: 'sae_clamp', sae: sae.id, layers: String(L), site: sae.meta.site, steps: ''}}] : [])];
+}
 /** Does this tool work on the loaded kind of model? ('lm' covers text and vision-language models) */
 export const kindOk = t => (!t?.kinds || t.kinds.includes(['unet', 'file', 'image_vae', 'dit'].includes(modelKind()) ? modelKind() : 'lm'))
   && !(t?.text && modelKind() === 'unet' && !store.state.model?.text)      // the prompt tools: text-guided UNets only

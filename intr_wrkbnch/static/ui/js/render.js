@@ -1,7 +1,7 @@
 // Rendering helpers for the inspector: markdown, tool-result rendering (text/tables/Plotly), schema-driven tool forms.
 // Ported from the classic UI (md, field, collect, render, datalist choices) and restyled to tokens.css.
 import {api, runTool} from './api.js';
-import {store, poll, modelKind} from './store.js';
+import {store, poll, modelKind, modelSide, otherSide} from './store.js';
 import {esc, toast, confirmDialog} from './ui.js';
 import {labelPanel} from './label.js';
 import {patchSpec, showPatch} from './patchview.js';
@@ -109,6 +109,30 @@ function plotTools(div, idx, r) {
   };
 }
 
+/** A picture model's figures in a narrow window: rows of pictures get a least width (the window scrolls), long titles wrap,
+ *  and a grid of pictures is as tall as its pictures. -> {layout, width} */
+function fitFigure(plot, width) {
+  const lay = {...plot.layout}, axes = Object.keys(lay).filter(k => /^yaxis\d*$/.test(k)), panels = !!lay.images?.length;
+  const strip = plot.data?.[0]?.type === 'image' ? lay.annotations?.length || 0 : 0;
+  const need = strip ? strip * 125 : panels ? 88 * Math.min(5, axes.length) : 0, w = Math.max(need, width);
+  const full = lay.title?.text ?? lay.title;
+  if (panels) {
+    const rows = new Set(axes.map(k => lay[k].domain?.[1])).size;
+    lay.height = 120 + rows * (Math.min(200, w / Math.max(3, Math.min(5, axes.length))) + 60);
+    lay.margin = {...lay.margin, b: 40};                                  // the last row's two-line captions
+  }
+  if (typeof full === 'string') {
+    const [head, ...rest] = full.split('<br>'), lines = [''], room = Math.max(24, Math.floor(width / 8.5));
+    for (const word of head.split(' ')) { const i = lines.length - 1; if (lines[i] && lines[i].length + word.length >= room) lines.push(word); else lines[i] += (lines[i] ? ' ' : '') + word; }
+    if (lines.length > 1) {
+      lay.title = {...(lay.title?.text ? lay.title : {}), text: [...lines, ...rest].join('<br>'), font: {size: 13}};
+      lay.margin = {...lay.margin, t: (lay.margin?.t ?? 40) + 17 * (lines.length - 1)};
+      if (lay.height) lay.height += 17 * (lines.length - 1);
+    }
+  }
+  return {layout: lay, width: need};
+}
+
 /** Render a tool result ({text, table, table2, tables[], plots[], data, artifacts[], run_id, error, trace}) into el. */
 export function renderResult(r, el, labelAt) {
   if (r.data?.kind === 'latent_map' && !r.error) return padResult(r, el);
@@ -131,11 +155,14 @@ export function renderResult(r, el, labelAt) {
   el.querySelectorAll('[data-showimg]').forEach(b => { b.onclick = () => { try { window.dispatchEvent(new CustomEvent('wb:toolresult', {detail: {tool: r.tool || 'result', res: r}})); } catch { /* never block a result */ } }; });
   if (typeof Plotly !== 'undefined') {
     el.querySelectorAll('.rx-plot').forEach((div, i) => {
+      const fit = modelSide() === 'picture' ? fitFigure(plots[i], div.clientWidth || 320) : {layout: plots[i].layout};
       // a plot that asks for a fixed height gets a box that tall, otherwise it spills over the plot below it
-      const h = plots[i].layout?.height; if (h) { div.style.height = `${h}px`; if (h < 340) div.style.minHeight = '0'; }
-      const lay = darkLayout(plots[i].layout); if (!lay.colorway) lay.colorway = COLORWAY;
+      const h = fit.layout?.height; if (h) { div.style.height = `${h}px`; if (h < 340) div.style.minHeight = '0'; }
+      const lay = darkLayout(fit.layout); if (!lay.colorway) lay.colorway = COLORWAY;
+      if (fit.width > div.clientWidth) div.style.minWidth = `${fit.width}px`;
       Plotly.newPlot(div, plots[i].data, lay, {responsive: true, displaylogo: false});
       plotTools(div, i, r);
+      if (div.style.minWidth) { const box = document.createElement('div'); box.className = 'rx-wide'; div.before(box); box.append(div); }
     });
   }
 }
@@ -146,12 +173,13 @@ let formSeq = 0;
 function field(name, p, dlId) {
   if (p.hidden || (p.only_kind && p.only_kind !== modelKind())) return '';                                     // filled by code, not by a person
   const help = p.description ? `<span class="tf-help">${esc(p.description)}</span>` : '';
+  const row = `tf-row${otherSide(p) ? ' tf-noside' : ''}`;                  // "on": a field of text or of picture models only
   const def = p.default ?? '';
   const enumVals = p.enum || p.anyOf?.find(a => a.enum)?.enum;
   const list = p.choices ? ` data-pick autocomplete="off"` : '';
   let input;
   if (p.type === 'boolean') {
-    return `<div class="tf-row tf-bool" data-tour="field:${esc(name)}"><label><input type="checkbox" name="${esc(name)}" ${def ? 'checked' : ''}> <span class="tf-name">${esc(name)}</span></label>${help}</div>`;
+    return `<div class="${row} tf-bool" data-tour="field:${esc(name)}"><label><input type="checkbox" name="${esc(name)}" ${def ? 'checked' : ''}> <span class="tf-name">${esc(name)}</span></label>${help}</div>`;
   }
   if (enumVals) input = `<select name="${esc(name)}">${enumVals.filter(v => store.state.model?.vlm || typeof v !== 'string' || !(v.startsWith('vis_') || v === 'proj_out')).map(v => `<option ${v === def ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
   else if (p.multiline) input = `<textarea name="${esc(name)}" rows="3">${esc(def)}</textarea>`;
@@ -161,7 +189,7 @@ function field(name, p, dlId) {
   if (p.upload) input += `<span class="tf-upload-row"><button type="button" class="tf-upload" data-for="${esc(name)}"${p.multi_upload ? ' data-multi="1"' : ''}>${p.multi_upload ? 'Upload files…' : 'Upload file…'}</button><input type="file" class="tf-file" hidden${p.multi_upload ? ' multiple' : ''}><span class="tf-upmsg faint"></span></span>`;
   if (p.curve_editor) input += `<div class="tf-curve" data-for="${esc(name)}"></div>`;
   const oh = p.option_help ? `<span class="tf-opthelp" data-for="${esc(name)}"></span>` : '';
-  return `<div class="tf-row" data-tour="field:${esc(name)}"><label><span class="tf-name">${esc(name)}</span>${help}${input}</label>${oh}</div>`;
+  return `<div class="${row}" data-tour="field:${esc(name)}"><label><span class="tf-name">${esc(name)}</span>${help}${input}</label>${oh}</div>`;
 }
 
 function setValue(el, v) {
@@ -184,11 +212,29 @@ function carried(name, value, cls) {
 
 /** `part` (model / text / vae) is offered only where the model has them. */
 function forKind(tool) {
-  const props = forModel(tool), s = store.state.structure;
+  const props = fitPicture(tool, forModel(tool)), s = store.state.structure;
   if (!['stack_add', 'stack_bypass'].includes(tool.name) || !props.part) return props;
   if ((modelKind() === 'dit' && !s?.model?.video) || (modelKind() === 'unet' && store.state.model?.text)) return props;
   const {part, ...rest} = props;
   return rest;
+}
+
+/** On a UNet or an image transformer: a UNet's own sites, and layer defaults (14, "10-17": a deep text model's) that exist here.
+ *  A UNet's units differ in width, so its default is one unit, the middle one. */
+function fitPicture(tool, props) {
+  const s = store.state.structure, kind = modelKind(), n = s?.layers?.length;
+  if (modelSide() !== 'picture' || !n || tool.name === 'stack_add') return props;
+  const out = Object.fromEntries(Object.entries(props).map(([k, p]) => [k, p.picture_default == null ? p : {...p, default: p.picture_default}])), unet = kind === 'unet', m = unet ? s.layers.findIndex(l => l.unit?.stage === 'mid') : -1, mid = m < 0 ? n >> 1 : m;
+  for (const k of ['layer', 'layers']) {
+    const nums = String(out[k]?.default ?? '').match(/^\d[\d\s,-]*$/)?.[0].match(/\d+/g)?.map(Number);
+    if (nums && (unet ? nums.some(v => v > 0) : Math.max(...nums) >= n)) out[k] = {...out[k], default: k === 'layer' ? mid : String(mid)};
+  }
+  const p = out.site;
+  if (unet && p?.unet_enum && !['train_vae', 'vae_size_sweep'].includes(tool.name)) {
+    const list = p.unet_enum.filter(v => !['cross_out', 'ff_out'].includes(v) || v in (s.sites || {}));
+    out.site = {...p, enum: list, default: list.includes(p.default) ? p.default : 'block_out'};
+  }
+  return out;
 }
 
 const PART_SITES = {text: ['resid_post', 'attn_out', 'mlp_out'], vae: ['block_out']};
@@ -242,7 +288,7 @@ function forModel(tool) {
     return out;
   }
   if (tool.name !== 'stack_add') return props;
-  const kinds = ['add', 'set_proj', 'ablate_dir', 'scale', 'zero', 'set_dims', 'ablate_heads'], out = {...props};
+  const kinds = ['add', 'set_proj', 'ablate_dir', 'scale', 'zero', 'set_dims', 'ablate_heads', ...(s.kind === 'unet' ? ['sae_clamp'] : [])], out = {...props};
   const has = v => !['cross_out', 'ff_out'].includes(v) || v in (s.sites || {});       // a text-guided UNet's own
   if (out.site) out.site = {...out.site, enum: (out.site.unet_enum || Object.keys(s.sites || {})).filter(has), default: 'block_out', description: 'where in the unit'};
   if (out.kind?.enum) out.kind = {...out.kind, enum: out.kind.enum.filter(k => kinds.includes(k))};
@@ -268,7 +314,8 @@ export function toolForm(tool, prefill = {}) {
   wireVisLayerHelp(f, props);
   wireUpload(f, tool);
   wireCurve(f);
-  wireImageBar(f, tool, props);
+  wireImageBar(f, tool, Object.fromEntries(Object.entries(props).filter(([, p]) => !otherSide(p))));
+  wireSide(f, tool);
   if (tool.name === 'stack_add') wireCoefScale(f, prefill || {});
   f.ready = Promise.all([...f.querySelectorAll('datalist')].map(async dl => {
     const k = dl.dataset.for, inp = f.elements.namedItem(k), kind = dl.dataset.kind;
@@ -281,6 +328,24 @@ export function toolForm(tool, prefill = {}) {
     if (first && (!inp.value || (kind.startsWith('artifacts:') && !ids.has(inp.value)))) inp.value = first.value;
   })).then(() => wireLinked(tool, f, prefill || {}));
   return f;
+}
+
+// Another kind of model (or another picture model) while the form is open: show that side's fields and take its layer and site defaults.
+function wireSide(f, tool) {
+  const key = () => modelSide() === 'picture' ? store.state.model.source : modelSide();
+  let was = key(), seen = false;
+  const off = store.on('structure', () => {
+    if (f.isConnected) seen = true; else if (seen) return off();
+    if (was === (was = key())) return;
+    setTimeout(() => f.showIfUpdate?.());
+    for (const [k, p] of Object.entries(forKind(tool))) {
+      const el = f.elements.namedItem(k); if (!el) continue;
+      el.closest('.tf-row')?.classList.toggle('tf-noside', otherSide(p));
+      if (!['layer', 'layers', 'site'].includes(k)) continue;
+      if (el.tagName === 'SELECT' && p.enum) el.innerHTML = p.enum.filter(v => store.state.model?.vlm || !(v.startsWith('vis_') || v === 'proj_out')).map(v => `<option>${esc(v)}</option>`).join('');
+      el.value = p.default ?? ''; el.dispatchEvent(new Event('input', {bubbles: true}));
+    }
+  });
 }
 
 async function loadOptions(dl) {
@@ -642,8 +707,9 @@ function wireShowIf(f, props) {
       const now = on_.map(r => r.dataset.tour).join('|');
       if (now !== sig) { sig = now; on_.forEach(r => f.insertBefore(r, foot)); f.append(foot, ...off); }
       const why = Object.keys(cond[0][1].show_if).map(k => `${k} = ${val(k)}`).join(', ');
-      foot.hidden = !off.length;
-      foot.textContent = open ? `▾ hide the ${off.length} field(s) not used for ${why}` : `▸ ${off.length} field(s) not used for ${why} (hidden)`;
+      const count = off.filter(r => !r.classList.contains('tf-noside')).length;
+      foot.hidden = !count;
+      foot.textContent = open ? `▾ hide the ${count} field(s) not used for ${why}` : `▸ ${count} field(s) not used for ${why} (hidden)`;
     }
     for (const [k, p] of helps) { const h = f.querySelector(`.tf-opthelp[data-for="${CSS.escape(k)}"]`); if (h) h.textContent = p.option_help[val(k)] || ''; }
   }
@@ -664,7 +730,7 @@ async function typicalNorm(layer, site) {
 function wireCoefScale(f, prefill) {
   const el = k => f.elements.namedItem(k);
   const coef = el('coef'), layers = el('layers'), site = el('site'), dir = el('direction'), kind = el('kind');
-  if (!coef || !layers || !dir) return;
+  if (!coef || !layers || !dir || ['unet', 'image_vae'].includes(modelKind())) return;                // no typical size for a UNet's units
   let coefTyped = 'coef' in prefill, layersTyped = 'layers' in prefill, lastDir = null, seq = 0;
   const note = document.createElement('span'); note.className = 'tf-opthelp tf-coefnote';
   coef.closest('label').after(note);
@@ -699,7 +765,7 @@ function wireCoefScale(f, prefill) {
 export function collectForm(f, tool) {
   const out = {};
   for (const [k, p] of Object.entries(tool.schema?.properties || {})) {
-    const el = f.elements.namedItem(k); if (!el) continue;
+    const el = f.elements.namedItem(k); if (!el || el.closest('.tf-noside')) continue;     // the other side's: not sent
     if (p.type === 'boolean') out[k] = el.checked;
     else if (p.type === 'integer') { const v = parseInt(el.value); if (el.value !== '' && !Number.isNaN(v)) out[k] = v; }
     else if (p.type === 'number') { const v = parseFloat(el.value); if (el.value !== '' && !Number.isNaN(v)) out[k] = v; }
