@@ -262,7 +262,7 @@ class CurveIn(BaseModel):
     compensate: bool = Field(True, description="add mode: subtract what earlier layers' adds already carried forward",
                              json_schema_extra={"show_if": {"mode": ["add"]}, **_LM})
     positions: str = Field("last", description="all | last | prompt | gen | 3,4,-1. Pictures: last or blank = the whole picture")
-    prompt: str = Field("I think the weather today is", json_schema_extra={"multiline": True})
+    prompt: str = Field("I think the weather today is", json_schema_extra={"multiline": True, "picture_default": "a red apple on a wooden table"})
     chat: bool = Field(False, json_schema_extra=_LM)
     max_new_tokens: int = Field(40, json_schema_extra=_LM)
     push_to_stack: bool = True
@@ -384,7 +384,7 @@ class SweepIn(BaseModel):
     coefs: str = Field("-0.5,-0.25,0,0.25,0.5", description="coefficients to sweep")
     units: Literal["abs", "norm"] = Field("norm", description="norm: coef x mean base residual norm at that layer")
     positions: str = "last"
-    prompt: str = Field("I think the weather today is", json_schema_extra={"multiline": True})
+    prompt: str = Field("I think the weather today is", json_schema_extra={"multiline": True, "picture_default": "a red apple on a wooden table"})
     chat: bool = Field(False, json_schema_extra=_LM)
     max_new_tokens: int = Field(30, json_schema_extra=_LM)
     target: str = Field("", description="optional target string: plot its first-token probability per coefficient",
@@ -435,7 +435,7 @@ def steer_sweep(inp: SweepIn, ctx):
 # 4. edit_effect
 # =====================================================================
 class EffectIn(BaseModel):
-    prompt: str = Field("The capital of France is", json_schema_extra={"multiline": True})
+    prompt: str = Field("The capital of France is", json_schema_extra={"multiline": True, "picture_default": "a red apple on a wooden table"})
     chat: bool = Field(False, json_schema_extra=_LM)
     top_k: int = Field(10, json_schema_extra=_LM)
     seed: int = _SEED

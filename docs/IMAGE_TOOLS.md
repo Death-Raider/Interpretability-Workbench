@@ -31,6 +31,8 @@ An SAE works only at the layer and site it was trained at.
 
 *Example.* 50 pictures of ten things in five places, `segmind/tiny-sd`, layer 8: collecting and training took 4.5 minutes on a laptop RTX 2050 (4 GB). With "a photo of a dog in the snow", switching off one feature found at the dog's face removed its nose and left the rest nearly the same. 45% of the features never fired: 50 pictures are few. Use more for real work. On MOSS-Image, 12 pictures at 256 px took 9 minutes to collect and 35 seconds to train; switching off a feature changed the dog's mouth and added a collar.
 
+![The same dog in the snow twice: plain, and with one feature switched off, without its nose](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v2.0.1/docs/img/sae-clamp.jpg)
+
 ## Steer with a direction
 
 - **Make direction**: two lists of prompts, A minus B, with the same seeds. The table says how well each layer separates them, and the text says how far apart the lists are: the strength to start with.
@@ -49,6 +51,10 @@ Strengths are a share of the layer's usual size (`units` = norm). The right one 
 | Suggested strength | 0.63 on layer 5 | 0.06 on layer 20 |
 | At that strength | bare trees, snow on the ground | the cottage stands in deep snow |
 | Too strong | 0.6 on three layers: the picture breaks | 0.1: the picture fades to one colour |
+
+![A cottage by a lake: very green at -0.02, plain at 0, in deep snow at +0.02](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v2.0.1/docs/img/steer-moss.jpg)
+
+*MOSS-Image with the direction at three layers: -0.02, 0 and +0.02.*
 
 The opposite sign makes both greener. A random direction of the same size does neither (tested on `segmind/tiny-sd`). Always compare with one.
 

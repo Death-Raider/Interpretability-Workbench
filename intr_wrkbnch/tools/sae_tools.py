@@ -971,7 +971,7 @@ def feature_browser(inp: BrowseIn, ctx):
 # =====================================================================================
 class SearchIn(_PictureIn):
     sae: int = Field(..., json_schema_extra={"choices": "artifacts:sae"})
-    prompt: str = Field("Tom had 12 apples and gave away 5.", json_schema_extra={"multiline": True})
+    prompt: str = Field("Tom had 12 apples and gave away 5.", json_schema_extra={"multiline": True, "picture_default": "a red apple on a wooden table"})
     use_stack: bool = False
     top_per_token: int = Field(5, json_schema_extra=LM)
     top_total: int = Field(20, description="features shown in the heatmap / summed table")
