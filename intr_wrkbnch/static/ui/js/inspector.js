@@ -473,7 +473,7 @@ function buildModel(w, p) {
   facts.insertAdjacentHTML('beforeend', kv([['module', `<code>${esc(full)}</code>`], ['type', esc(m.type)], ['kind', esc(m.kind)],
     ['ran in forward pass', m.ran === undefined ? undefined : m.ran ? 'yes' : 'no'], ...heads,
     ...Object.entries(m.params || {}).map(([k, v]) => [k, shapeOf(v)])]));
-  if (p.kind === 'mod' && !isDit(s) && !p.path.includes('.') && ['attn', 'mlp'].includes(m.kind) && st().tools.stack_bypass) offSwitch(w, facts, L, m.kind);
+  if (p.kind === 'mod' && !p.path.includes('.') && ['attn', 'mlp'].includes(m.kind) && st().tools.stack_bypass) offSwitch(w, facts, L, m.kind);
   if (m.children?.length) {
     const ch = el('div', 'insp-children');
     for (const c of m.children) {

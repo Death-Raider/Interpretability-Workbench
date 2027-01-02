@@ -564,7 +564,7 @@ export function initScene(el) {
     for (const l of layers()) {
       const L = l.index, lay = layout[L];
       const own = dit() && st.view.level === 'component' && bay?.L === L;       // the opened block of an image transformer: under its title
-      label(new THREE.Vector3((lay.x0 + lay.x1) / 2, own ? STREAM.y - bay.lo - 6.5 : 0, STREAM.z + 1.4), Ln(L), {prio: dit() && !own ? 2 : undefined, ks: dit() ? [0] : undefined, oid: `resid:${L}`, aria: `${Ln(L)}${file ? '' : ' residual stream'} (${l.modules.map(m => m.name).join(', ')})${edits[L] ? (edits[L].cls === 'mixed' ? ', mixed edits' : ', edited') : ''}`, cls: `lay${edits[L] ? ` cl-${edits[L].cls}${edits[L].off ? ' off' : ''}` : ''}`,
+      label(new THREE.Vector3((lay.x0 + lay.x1) / 2, own ? STREAM.y - bay.lo - (innerWidth < 700 ? 10 : 6.5) : 0, STREAM.z + 1.4), Ln(L), {prio: dit() && !own ? 2 : undefined, ks: dit() ? [0] : undefined, oid: `resid:${L}`, aria: `${Ln(L)}${file ? '' : ' residual stream'} (${l.modules.map(m => m.name).join(', ')})${edits[L] ? (edits[L].cls === 'mixed' ? ', mixed edits' : ', edited') : ''}`, cls: `lay${edits[L] ? ` cl-${edits[L].cls}${edits[L].off ? ' off' : ''}` : ''}`,
         when: lvl => lvl !== 'model' || L % labStep(every, pxLM / wide) === 0 || edits[L]});
       const moe = l.modules.some(m => m.moe), ed = edits[L];
       const base = ed && !ed.off ? C[ed.cls] : moe ? '#f2a6c8' : '#9fd27a';
@@ -2197,10 +2197,11 @@ export function initScene(el) {
       const p = n.ly != null ? V(s + n.u, SY + n.ly, n.lz) : V(s + n.u, SY + n.y + (n.under ? -(n.h / 2 + .3 + (n.lo || 0)) : n.h / 2 + .3 + (n.lo || 0)), n.z);
       return label(p, text, {cls: n.under ? 'child' : 'mod child', when: openAt, under: n.under, prio: n.role === 'head' || n.role === 'expert' ? 2 : 1, ...o});
     };
-    const title = (text, o = {}) => label(V(s + bay.W / 2, isFile() ? SY + bay.hi - .5 : SY - bay.lo - .3, 0), text, {cls: 'wire', when: openAt, under: !isFile(), prio: 0, ...o});
+    const low = dit() ? Math.max(bay.lo, m.dim.h + 1) : bay.lo;      // an image transformer: under the neighbour plates too, on two short lines
+    const title = (text, o = {}) => label(V(s + bay.W / 2, isFile() ? SY + bay.hi - .5 : SY - low - .3, 0), dit() ? text.replace(/ · click/, '\nclick') : text, {cls: dit() ? 'wire dt-title' : 'wire', when: openAt, under: !isFile(), prio: 0, ...o});
     const res = bay.moe ? buildMoE(f, m, at, lab, title) : buildParts(f, m, at, lab, title);
     flowMesh(res.flow, res.width);
-    return {box: new THREE.Box3(V(s - .4, SY - bay.lo - 1.4, -bay.halfD), V(ringP.x + 1.2, SY + bay.hi + .3, bay.halfD))};
+    return {box: new THREE.Box3(V(s - .4, SY - low - (dit() ? 2.6 : 1.4), -bay.halfD), V(ringP.x + 1.2, SY + bay.hi + .3, bay.halfD))};
   }
   function buildParts(f, m, at, lab, title) {                       // attention / dense MLP / any module with children
     const flow = [], tint = new THREE.Color(C[m.kind] || C.attn).multiplyScalar(1.6), mine = (edits[f.layer]?.heads || []).map(String);
@@ -2219,7 +2220,7 @@ export function initScene(el) {
       const c = n.c, oid = `mod:${f.layer}:${c.name}`, file = isFile(), aria = file ? `${Object.keys(c.params || {}).map(k => `${c.tensors?.[k] ?? c.name} ${shape(c.params[k])} ${c.fmt?.[k] ?? ''}`).join('\n')}` : `L${f.layer} ${c.name} ${c.type} ${shape(c.params?.[weightKey(c)])}`;
       const b = openBox(f, m, p.x, p.y, p.z, n.w, n.h, n.d, file || c.kind === 'proj' || n.role === 'out' ? (C[m.kind] || C.attn) : C.norm, {oid, aria}, n.col);
       markBox(b, pickCls(edits[f.layer]?.hl[c.name]));
-      lab(n, noRun() ? inGroup(c.name, f.mod) : leaf(c), {oid, aria});      // 'to_out.0', not '0'
+      lab(n, dit() ? c.name.split('.').pop() : noRun() ? inGroup(c.name, f.mod) : leaf(c), {oid, aria});      // 'to_out.0', not '0'
     }
     for (const e of bay.edges) {
       const a = at[e.a], b = at[e.b]; if (!a || !b) continue;
@@ -2324,9 +2325,11 @@ export function initScene(el) {
     const u = d.clone().cross(r).normalize();
     const cards = [...document.querySelectorAll('.insp')].map(n => n.getBoundingClientRect())
       .filter(q => q.width > 0 && q.height > 80 && q.right > sr.left + w * .5 && q.left < sr.right && q.top < sr.bottom && q.bottom > sr.top);
-    let bot = Math.min(h * .15, 46); const right = cards.length ? Math.max(w * .5, Math.min(...cards.map(q => q.left)) - sr.left - 12) : w, top = Math.min(h * .2, 52), docked = [visPan?.root, playEl, el.querySelector('.dt-card.float')].filter(n => n && !n.hidden).map(n => n.getBoundingClientRect()).filter(q => q.height);
+    let bot = Math.min(h * .15, 46); const right = cards.length ? Math.max(w * .5, Math.min(...cards.map(q => q.left)) - sr.left - 12) : w, top = Math.min(h * .2, 52), side = dit() && st.view.level === 'component' && w > 700 ? el.querySelector('.dt-card.float') : null;      // an opened block keeps beside the card, not above it
+    const left = side && !side.hidden ? Math.max(0, Math.min(w * .35, side.getBoundingClientRect().right - sr.left + 8)) : 0;
+    const docked = [visPan?.root, playEl, side ? null : el.querySelector('.dt-card.float')].filter(n => n && !n.hidden).map(n => n.getBoundingClientRect()).filter(q => q.height);
     if (docked.length) bot = Math.min(h * .42, Math.max(bot, sr.bottom - Math.min(...docked.map(q => q.top)) + 24));        // the vision residual maps / the layer card cover the bottom: stay above them (24 = the picture's name)
-    const cx = right / w - 1, cy = (bot - top) / h, hx = right / w * .9, hy = (1 - (top + bot) / h) * .88;     // the free region in NDC: centre and half size
+    const cx = (left + right) / w - 1, cy = (bot - top) / h, hx = (right - left) / w * .9, hy = (1 - (top + bot) / h) * .88;     // the free region in NDC: centre and half size
     const boxes = [].concat(b), pts = boxes.flatMap(bx => [bx.min.x, bx.max.x].flatMap(X => [bx.min.y, bx.max.y].flatMap(Y => [bx.min.z, bx.max.z].map(Z => new THREE.Vector3(X, Y, Z)))));
     const c = boxes.reduce((a, bx) => a.union(bx), new THREE.Box3()).getCenter(new THREE.Vector3()), q = new THREE.Vector3(); let dist = 6;
     for (const p of pts) { q.copy(p).sub(c); const z = q.dot(d); dist = Math.max(dist, z + Math.abs(q.dot(r)) / (t * aspect * hx), z + Math.abs(q.dot(u)) / (t * hy)); }
@@ -3043,7 +3046,6 @@ export function initScene(el) {
     residNote = new THREE.Vector3(); placeResidNote();
     label(residNote, d.note.replace(' at ', ' at\n'), {cls: 'wire dt-cap', end: true, clamp: true, prio: 1, ks: [0, 1, 2]});
     overTop = Math.max(overTop, rowTop(ROW.near) + 7);
-    if (d.layers && bay && childFrame?.box) childFrame.box.max.y = Math.max(childFrame.box.max.y, openedTile().y + 3);      // in view with the parts
     requestRender();
   }
   store.on('runs', () => { if (residOn && !dit() && `${doneId()}` !== residKey.split('|')[0]) build(); });
