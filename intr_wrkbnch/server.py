@@ -116,6 +116,20 @@ def _locked(fn):
     return wrapper
 
 
+def _gives_back(fn):
+    """Weight views: a streamed transformer unpacks a whole matrix on the GPU; its memory must not stay reserved, or the checks
+    for what fits would see too little."""
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            if SESSION.kind == "dit" and str(SESSION.device).startswith("cuda"):
+                import torch
+                torch.cuda.empty_cache()
+    return wrapper
+
+
 def _needs_run(fn):
     """Endpoints that run the model: an open model file gets the view-only message."""
     @wraps(fn)
@@ -264,6 +278,7 @@ def _stream_weight(name: str):
 
 @app.get("/api/model/tensor")
 @_locked
+@_gives_back
 def model_tensor(name: str, r0: int = 0, c0: int = 0, rows: int = 16, cols: int = 16):
     """A real slice of one parameter (rows x cols from (r0, c0)) plus whole-tensor stats. Read-only."""
     import torch
@@ -422,6 +437,7 @@ _TOP_CACHE: dict = {}
 
 @app.get("/api/model/tensor_top")
 @_locked
+@_gives_back
 def model_tensor_top(name: str, expert: int = -1, k: int = 8):
     """Where to look in one weight matrix (the same 2-D view as tensor_img): the k largest |w| as [row, col, value], the k rows and columns with the
     largest L2 norm, the median row / column norm and the mean |w|. Computed on the tensor's device in row chunks. Read-only."""
@@ -469,6 +485,7 @@ def model_tensor_top(name: str, expert: int = -1, k: int = 8):
 
 @app.get("/api/model/tensor_img")
 @_locked
+@_gives_back
 def model_tensor_img(name: str, r0: int = 0, c0: int = 0, rows: int = 0, cols: int = 0, maxpx: int = 512, expert: int = -1, mode: str = "max", thr: float = 0.0):
     """A region of one 2-D parameter as at most maxpx x maxpx values (float16, base64); f == 1 means every pixel is one exact weight.
     mode="max" (scene thumbnails): each block f x f is reduced to its largest-|value| entry. mode="mean" (the weight inspector): each block is

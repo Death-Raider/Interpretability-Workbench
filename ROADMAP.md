@@ -32,7 +32,7 @@ A family is done only when each check has passed. "Opens" and "looks clean" are 
 | Qwen-Image 2.1 | 1.4.0 | yes | yes | yes, equal to the `diffusers` pipeline on a tiny model; GGUF weights equal the `gguf` package | 256 and 512 px | 4.2 / 7.2 s per step, 2.8 / 3.0 GB of GPU memory |
 | MOSS-Image | 1.4.1 | yes | yes | yes, one call equals the official code (two blocks with real weights); int8 weights within 1% of the bf16 file | 256 and 512 px | int8: 2.8 / 5.8 s per step, 2.6 / 2.8 GB of GPU memory |
 | LTX 2.5 | 1.5.0 | yes | yes | GGUF weights equal the `gguf` package; the loop equals a plain loop on a tiny model; not compared with the official pipeline | 256 px with 17 frames, 384 px with 9 | about 11 s per step, 2.4 GB of GPU memory, about 15 GB of RAM |
-| MiniMax H3 | 1.5.1 | yes | yes | the loop equals a plain loop on a tiny model; not compared with the official pipeline | 256 px with 22 frames | about 8 s per step, 2.4 GB of GPU memory, about 19 GB of RAM |
+| MiniMax H3 | 1.5.1 | yes | yes | the loop equals a plain loop on a tiny model; not compared with the official pipeline | 256 px with 22 and 39 frames | 8 / 11 s per step, 2.5 GB of GPU memory, about 19 GB of RAM |
 | Wan 2.1 14B (view only for now) | 1.2.1 | yes | yes | GGUF weights equal the `gguf` package | not yet | not yet |
 
 ## Open 1.x items

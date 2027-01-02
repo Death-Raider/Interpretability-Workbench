@@ -32,9 +32,9 @@ On a laptop RTX 2050 (4 GB), 8 steps:
 |---|---|---|---|
 | A new prompt | 28 s | 28 s | about 50 s |
 | The video | 80–100 s | about 95 s | about 75 s |
-| Peak GPU memory | 2.4 GB | 2.4 GB | 2.4 GB |
+| Peak GPU memory | 2.4 GB | 2.4 GB | 2.5 GB |
 
-The first video after loading takes about 3 minutes, because the model file is read from disk. Loading takes about 10 s. LTX 2.5 uses about 15 GB of RAM, most of it the model file itself. MiniMax H3 takes what is free and leaves about 4 GB; blocks that do not fit are read from the file at every step, which is slower. Close other programs first. With edits in the Stack the video is made twice, so it takes twice as long.
+The first video after loading takes about 3 minutes, because the model file is read from disk. Loading takes about 10 s. LTX 2.5 uses about 15 GB of RAM, most of it the model file itself. MiniMax H3 takes what is free and leaves about 4 GB; blocks that do not fit are read from the file at every step, which is slower. 39 frames take about 86 s. Close other programs first. With edits in the Stack the video is made twice, so it takes twice as long.
 
 ## Frames
 
