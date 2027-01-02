@@ -95,3 +95,19 @@ Views
   On a UNet, layers of different width or grid cannot share one space: say so and use the layers that can.
 
 Done when: on `segmind/tiny-sd`, patching "a cat" into "a dog" moves the picture towards the cat at some layers and not at others, each scan takes under 3 minutes, and the scan's top layer really changes the picture most of the four shown.
+
+## 2.0.4 in detail (weights and comparison)
+
+The measure is the change of the prediction (`Measure` in `core/pictures.py`). Nothing changes on a language model. On compressed transformers weights are unpacked one tensor at a time and never written back.
+
+Weights
+- `weight_diff`: relative change per tensor and layer against another checkpoint of the same model: a `diffusers` model for UNets, a model file for transformers. Works on compressed weights: the two are unpacked tensor by tensor. Example: the int8 and the bf16 file of MOSS-Image must be almost equal.
+- `weight_direction`: from another checkpoint, random, or a gradient. The gradient is that of the prediction's strength `<new, old> / |old|²` over a few prompts, on UNets. `weight_compare`: cosines between directions per layer, as on text.
+- `perturb_landscape`: weights of one or more UNet units moved along two directions; height = change of the prediction at the recorded steps, next to the picture at the corners and the centre (at most 5 pictures). On compressed transformers: one sentence that says why not.
+
+Comparison
+- `snapshot`: per prompt the mean over places at each recorded step, for every layer, plus the prediction; layers keep their own width. `compare_snapshots`: linear CKA between all layer pairs (widths may differ), for two models, with and without the Stack, or two steps of one run.
+- `direction_transfer`: a ridge map between two snapshots, as on text; the saved vector carries its layer and site, so it can be used at once.
+- `fit_rotation`, `rotation_spheres`: between two conditions (base, Stack, a LoRA, another checkpoint) at the same layer, or between two layers of equal width and grid; rows = places. Patch test: the change of the prediction when A's rotated activations replace B's.
+
+Done when, on `segmind/tiny-sd`: a model against itself gives a difference of 0, a CKA of 1 on the diagonal and a rotation of 0 degrees; a small random step changes the prediction less than a large one; each tool takes under 3 minutes.
