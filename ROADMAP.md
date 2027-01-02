@@ -11,8 +11,9 @@ Version 1.0.0 (PyPI) released text causal language models (decoder-only, Hugging
 | 1.3.0 | A VAE trained on any layer, next to SAEs and transcoders, always compared with PCA ([docs/VAE.md](docs/VAE.md)) | released |
 | 1.3.1 | Image VAEs: encode, view and edit the latent, decode ([docs/IMAGE_VAE.md](docs/IMAGE_VAE.md)) | done |
 | 1.3.2 | Steering through the latent of a trained VAE; VAE, PCA, SAE and transcoder compared at one point ([docs/VAE.md](docs/VAE.md)) | done |
-| 1.4.0 | Text to image: Qwen-Image 2.1 with its text encoder and VAE, on 4 GB of GPU memory ([docs/TEXT_TO_IMAGE.md](docs/TEXT_TO_IMAGE.md)) | this release |
-| 1.4.x | MOSS-Image, then text-guided UNets | planned |
+| 1.4.0 | Text to image: Qwen-Image 2.1 with its text encoder and VAE, on 4 GB of GPU memory ([docs/TEXT_TO_IMAGE.md](docs/TEXT_TO_IMAGE.md)) | done |
+| 1.4.1 | MOSS-Image, next to Qwen-Image 2.1 | this release |
+| 1.4.2 | Text-guided UNets, guidance strength, image LoRAs | planned |
 | 1.5.x | Video models and their VAEs: LTX 2.5, and MiniMax H3 if it fits | planned |
 | 2.0.0 | Full text-to-image in one scene: prompt, text encoder, DiT or UNet over steps, VAE, picture | planned |
 | 2.1 | Text diffusion ([docs/DIFFUSION_PLAN.md](docs/DIFFUSION_PLAN.md)) | planned |
@@ -26,9 +27,9 @@ A family is done only when each check has passed. "Opens" and "looks clean" are 
 | Small DDPM UNet (`google/ddpm-cifar10-32`) | 1.2.0 | yes | yes | yes, equal to the `diffusers` DDIM and DDPM pipelines | 32×32 | 20 steps in about 1 s on a laptop RTX 2050 |
 | Flux2 VAE | 1.3.1 | yes | yes | yes, equal to `diffusers` with the same weights | 256 and 512 px | 0.6 / 1.4 GB of GPU memory |
 | Qwen-Image 2.1 VAE | 1.3.1 | yes | yes | yes, equal to `diffusers` with the same weights | 256 and 512 px | 1.1 / 2.5 GB of GPU memory |
-| Text encoders (Qwen3-VL, Qwen3.5, Gemma 4) | 1.4.x | yes | yes | nvfp4 weights equal a reference decoder | Qwen3-VL 8B, with its image model | 14–19 s per new prompt |
+| Text encoders (Qwen3-VL, Qwen3.5, Gemma 4) | 1.4.x | yes | yes | nvfp4 weights equal a reference decoder | Qwen3-VL 8B and Qwen3.5 9B, with their image models | 14–19 s per new prompt |
 | Qwen-Image 2.1 | 1.4.0 | yes | yes | yes, equal to the `diffusers` pipeline on a tiny model; GGUF weights equal the `gguf` package | 256 and 512 px | 4.2 / 7.2 s per step, 2.8 / 3.0 GB of GPU memory |
-| MOSS-Image | 1.4.x | yes | yes | int8 weights within 1% of the bf16 file | not yet | not yet |
+| MOSS-Image | 1.4.1 | yes | yes | yes, one call equals the official code (two blocks with real weights); int8 weights within 1% of the bf16 file | 256 and 512 px | int8: 2.8 / 5.8 s per step, 2.6 / 2.8 GB of GPU memory |
 | LTX 2.5 | 1.5.x | yes | yes | GGUF weights equal the `gguf` package | not yet | not yet |
 | MiniMax H3 | 1.5.x, if it fits | yes | yes | not yet | not yet | not yet |
 | Wan 2.1 14B (view only for now) | 1.2.1 | yes | yes | GGUF weights equal the `gguf` package | not yet | not yet |

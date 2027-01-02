@@ -4,6 +4,16 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.4.1] - 2027-01-02
+
+MOSS-Image runs next to Qwen-Image 2.1, with the same view, tools and Stack edits.
+
+### Added
+
+- `load_model` with `run` loads a MOSS-Image file and finds its text encoder (Qwen3.5 9B) and VAE (Flux2).
+- Image model files in int8 and rotated int8 run without being unpacked first.
+- Steps and guidance start at the loaded model's own defaults.
+
 ## [1.4.0] - 2027-01-02
 
 Run a text-to-image transformer, Qwen-Image 2.1, from single model files, and look inside it while it paints. Other models behave as before. See `docs/TEXT_TO_IMAGE.md`.
@@ -222,7 +232,8 @@ First release, on PyPI as `interpretability-workbench`.
 - Verification against TransformerLens on Qwen3-0.6B: 48 of 48 comparisons within tolerance ([docs/VERIFICATION.md](docs/VERIFICATION.md)).
 - The in-app Learning tab with lessons, and guides for every tool.
 
-[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.3.2...v1.4.0
 [1.3.2]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.3.0...v1.3.1
