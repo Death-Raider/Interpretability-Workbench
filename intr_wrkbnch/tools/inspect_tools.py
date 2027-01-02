@@ -70,6 +70,8 @@ def logit_lens(inp: LensIn, ctx):
         last_top = []                      # per layer: [[token, prob] x 5+] at the last position (drawn above the model in 3D)
         last_lens = None
         k = max(1, inp.top_k)
+    # under the Stack again: edits on the output layer or final norm are part of the lens, as of the model's own output
+    with torch.no_grad(), STACK.run(use_stack=inp.use_stack, prompt_len=T):
         for l in ctx.progress(range(n_layers), desc="logit lens"):
             h = cap[(l, "resid_post")][0][0].to(SESSION.device, SESSION.dtype)       # (T, d)
             logits = SESSION.logits_from_resid(h).float().cpu()                       # (T, V)

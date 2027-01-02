@@ -103,7 +103,7 @@ def build(inp, ctx, src, dst, prompts: list[str], method: str, head: dict, name:
         dec = torch.stack([src.decoder_dir(f).float().cpu() for f in sf])
         if dec.shape[1] != dst.W_enc.shape[0]:
             raise ValueError("virtual weights need a source and a target of one width: use ablation")
-        W = dec @ dst.W_enc[:, df].detach().float().cpu()
+        W = dec @ dst.W_enc[:, df].detach().float().cpu() * dst.scale
         note = G.VIRTUAL_NOTE
     else:
         W = torch.stack(rows)

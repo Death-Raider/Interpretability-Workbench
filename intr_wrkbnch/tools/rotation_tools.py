@@ -230,7 +230,8 @@ def _patch_test(prompts, encs, subj_pos, held_prompts, XA, subj_row, layers, col
     p_before, own_before = 0.0, 0
     with condition(cond_b):
         for (i, k) in pairs:                                # unpatched B on the slot prompt
-            lg = SESSION.model(**encs[i]).logits[0, -1].float()
+            with STACK.run(use_stack=True, prompt_len=encs[i]["input_ids"].shape[1]):
+                lg = SESSION.model(**encs[i]).logits[0, -1].float()
             pr = torch.softmax(lg, -1)
             p_before += float(pr[_first_id(prompts[k]["answer"])])
             own_before += int(lg.argmax()) == _first_id(prompts[i]["answer"])
@@ -243,7 +244,7 @@ def _patch_test(prompts, encs, subj_pos, held_prompts, XA, subj_row, layers, col
                 ans = _first_id(prompts[k]["answer"])
                 for name, vec in (("mapped", RT.apply_map(R, s, mx, my, x)[0]), ("identity", x[0])):
                     iv = Intervention("set_vec", l, site, [subj_pos[i]], {"vector": vec})
-                    with STACK.run(use_stack=False, extra=[iv], prompt_len=T):
+                    with STACK.run(use_stack=True, extra=[iv], prompt_len=T):
                         lg = SESSION.model(**encs[i]).logits[0, -1].float()
                     res[l][name] += int(lg.argmax()) == ans
                     res[l]["p_" + name] += float(torch.softmax(lg, -1)[ans])

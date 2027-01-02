@@ -81,7 +81,8 @@ class LoRA:
 
     def attach(self):
         self.detach()
-        self._handles = [m.register_forward_hook(self._hook(k)) for k, m in self.modules.items()]
+        from .hooks import STACK           # part of the model: ahead of the Stack's edits and captures, as image LoRAs are
+        self._handles = [STACK.adapter_hook(m, self._hook(k)) for k, m in self.modules.items()]
         return self
 
     def detach(self):

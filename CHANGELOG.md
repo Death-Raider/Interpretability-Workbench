@@ -4,6 +4,34 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [2.1.1] - 2027-01-02
+
+Fixes only: results that were wrong without an error. If you used one of the tools below with Stack edits on, run it again.
+
+### Fixed
+
+- `distil_stack` and `lora_compare`: with an edit at `last`, `gen`, a negative position or `image` / `text`, the KL on continuations edited only the last token of each text, so the "edited model" was almost the plain one and the KL far too small (8 times on a tiny test model). It now follows generation.
+- `snapshot`, `collect_activations` (with the Stack): texts run in padded batches, so a `last` or negative-position edit landed on padding and every text but the longest was read unedited. Such Stacks now run one text at a time.
+- `perturb_landscape` and the maths loss of the side-effect checks (with the Stack): the same edits did not reach the tokens that predict the target, so probabilities and losses were those of the model without them.
+- `bfloat16` / `float16`: a weight edit on a Linear was added after the output had been rounded, so cancelling a large weight could also lose the small ones in its row.
+- Two `expert_mask` items on one layer: only the last one held.
+- `ablate_heads` with a head the layer does not have (for example `-1`) was accepted and removed nothing. It is now refused.
+- `make_direction` with a Stack in its `condition` (`stack:<id>` or `current`) read the model without that Stack.
+- `fit_rotation` patch test with a Stack in `model_b`: its probabilities and percentages were measured without that Stack.
+- A transcoder on a vision block with `image` or `text` positions edited the wrong patches or stopped with an error.
+- A cross-layer transcoder edit that failed to attach left its first hooks on the model, which kept editing every later run.
+- Vision-language models: after changing the picture, the activation views could show the numbers of the old one.
+- `distil_stack` (`kl_distil` and all its KL numbers): training and held-out texts run in padded batches, so an edit at `last` or a negative position edited padding. Those edits now run one text at a time; `kl_distil` with a `gen` edit, which changed nothing, is refused.
+- `train_moe` with such Stack edits: the training and eval losses were those of edits on padding or on the wrong tokens. Rows now run one at a time and `last` follows generation on input / target rows. On plain text a `last` or `gen` edit, which no loss reads, is refused.
+- The logit lens (`logit_lens`, snapshot next-token numbers, trajectory lens words, `image_lens`, `occlusion_scan`) and the `edit_scan` maths loss ignored Stack weight edits on `lm_head`.
+- `float32`: a weight edit or mask added after an activation zero on the same module was not zeroed (a mask even left minus the kept output).
+- A LoRA on the very Linear a site reads (OPT's `mlp_out`): captures showed the output without the LoRA, and a zero did not remove the LoRA's part.
+- A saved Stack used by `distil_stack`, `lora_compare` or a `stack:<id>` condition lost its `steps` limits: the edits ran at every denoising step.
+- `circuit_graph`: head edges were computed without the Stack's weight edits and masks on `o_proj` and without skipped attention, MLP or block parts. Other activation edits on `attn_out` cannot be split into heads and are now refused.
+- `feature_graph` with `virtual` weights left out the target dictionary's input scale, so every edge (and a `cut_edge` made from it) was off by that factor.
+- Chat format on models whose template and tokenizer both add a start token (the Llama 3 pattern): prompts had it twice.
+- `judge_calibration` with directions: on models with a start token the last prompt token was averaged into the answer.
+
 ## [2.1.0] - 2027-01-02
 
 The tools for language models work on UNets and image transformers. Language models behave as before. See `docs/IMAGE_TOOLS.md`.
@@ -308,7 +336,8 @@ First release, on PyPI as `interpretability-workbench`.
 - Verification against TransformerLens on Qwen3-0.6B: 48 of 48 comparisons within tolerance ([docs/VERIFICATION.md](docs/VERIFICATION.md)).
 - The in-app Learning tab with lessons, and guides for every tool.
 
-[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.1.1...HEAD
+[2.1.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.5.1...v2.0.0
 [1.5.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.5.0...v1.5.1

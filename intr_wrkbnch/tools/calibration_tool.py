@@ -172,7 +172,7 @@ def _projections(inp: CalIn, ctx, rows, units, layer: int, site: str) -> torch.T
             head = format_prompt(r["prompt"], inp.chat) if r["prompt"] else ""
             if head and not inp.chat:
                 head += "\n"
-            n_head = len(SESSION.tok(head, add_special_tokens=False)["input_ids"]) if head else 0
+            n_head = SESSION.encode(head)["input_ids"].shape[1] if head else 0        # with the start token, as below
             enc = SESSION.encode(head + r["text"], max_length=MAX_TOKENS)
             n = enc["input_ids"].shape[1]
             cut += n >= MAX_TOKENS

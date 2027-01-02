@@ -18,6 +18,7 @@ from ..core import plots as P
 from ..core import weights as W
 from ..core.hooks import STACK
 from ..core import picture_acts as PA
+from ..core.gen import padding_safe, target_rows
 from ..core.picture_form import KINDS, LM, PICTURE, _PictureIn
 from ..core.registry import tool
 from ..core.session import SESSION
@@ -50,6 +51,15 @@ def _score(batch, use_stack: bool, ref_lp=None, chunk: int = 8) -> dict:
     """Sub-batches of `chunk` rows: full-vocab logits are big (rows x T x ~150k floats)."""
     ids, mask, spans = batch
     first, seq, last = [], [], []
+    if not padding_safe(use_stack):                   # one row at a time, following generation
+        for i, (a, b) in enumerate(spans):
+            target = ids[i, a:b].tolist()
+            lp = target_rows(ids[i, :a].tolist(), target, use_stack)
+            tl = lp[torch.arange(len(target)), target]
+            first.append(float(tl[0].exp()))
+            seq.append(float(tl.sum()))
+            last.append(lp[0])
+        spans = []
     with STACK.run(use_stack=use_stack):
         for c0 in range(0, len(spans), chunk):
             logits = SESSION.model(input_ids=ids[c0:c0 + chunk], attention_mask=mask[c0:c0 + chunk]).logits

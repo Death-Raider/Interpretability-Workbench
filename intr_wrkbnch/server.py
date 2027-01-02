@@ -153,7 +153,7 @@ def _text_only(fn):
 
 def _model_state():
     """What a cached forward pass depends on, besides its own arguments."""
-    return (SESSION.source, id(SESSION.model), _lora.state_key(), str(STACK.describe()))
+    return (SESSION.source, id(SESSION.model), _lora.state_key(), str(STACK.describe()), getattr(SESSION, "image_version", 0))
 
 
 @app.get("/api/model/structure")

@@ -19,7 +19,7 @@ from safetensors.torch import load_file, save_file
 from ..core import datasets as DS
 from ..core import db
 from ..core import plots as P
-from ..core.gen import forward
+from ..core.gen import forward, padding_safe
 from ..core.hooks import STACK
 from ..core import picture_acts as PA
 from ..core.picture_form import KINDS, LM, PICTURE, _PictureIn
@@ -71,6 +71,8 @@ def _collect(texts: list[str], layers: list[int], use_stack: bool, max_length: i
     if want_logits:
         res.update(first_prob=torch.full((N,), float("nan")), target_id=torch.full((N,), -1, dtype=torch.long),
                    top_ids=torch.zeros(N, TOPK, dtype=torch.long), top_lp=torch.zeros(N, TOPK))
+    if not padding_safe(use_stack):
+        batch = 1
     old_side = tok.padding_side
     tok.padding_side = "right"
     try:
@@ -94,7 +96,8 @@ def _collect(texts: list[str], layers: list[int], use_stack: bool, max_length: i
                 last[s:s + len(chunk), j] = h[b_idx, lens - 1]
             if want_logits:
                 hl = cap[(n_layers - 1, "resid_post")][0][b_idx, lens - 1]       # (B, d)
-                lg = SESSION.logits_from_resid(hl.to(SESSION.device, SESSION.dtype)).float().cpu()
+                with STACK.run(use_stack=use_stack, prompt_len=T):             # edits on the output layer too
+                    lg = SESSION.logits_from_resid(hl.to(SESSION.device, SESSION.dtype)).float().cpu()
                 lp = torch.log_softmax(lg, -1)
                 tl, ti = lp.topk(TOPK, -1)
                 res["top_ids"][s:s + len(chunk)] = ti
@@ -519,9 +522,10 @@ TRAJ_COLORS = ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23",
 
 
 @torch.no_grad()
-def _lens_top(x: torch.Tensor, k: int = 3) -> list[list[str]]:
+def _lens_top(x: torch.Tensor, k: int = 3, use_stack: bool = False) -> list[list[str]]:
     """Logit lens of one path (L, d): the top-k next tokens the model would predict from each layer's residual."""
-    logits = SESSION.logits_from_resid(x.to(SESSION.device, SESSION.dtype)).float()
+    with STACK.run(use_stack=use_stack):
+        logits = SESSION.logits_from_resid(x.to(SESSION.device, SESSION.dtype)).float()
     return [[SESSION.tok.decode([int(t)]) for t in row] for row in logits.topk(k, -1).indices.cpu()]
 
 
@@ -581,7 +585,7 @@ def layer_trajectory_3d(inp: TrajIn, ctx):
                        mode="lines+markers")
     text = f"{len(prompts)} prompts x {len(modes)} condition(s); PC1-3 explain " + "/".join(f"{x * 100:.1f}%" for x in ev) + "."
     data = {"explained_variance": ev.tolist(), "layers": L, "prompts": prompts, "colors": colors,
-            "paths": [{"prompt": pi, "stack": us, "pcs": coords[k * L:(k + 1) * L].tolist(), "lens": _lens_top(x)}
+            "paths": [{"prompt": pi, "stack": us, "pcs": coords[k * L:(k + 1) * L].tolist(), "lens": _lens_top(x, use_stack=us)}
                       for k, (pi, us, x) in enumerate(paths)]}      # for the 3D scene: one path per prompt (x condition)
     if inp.compare_stack:
         div = []

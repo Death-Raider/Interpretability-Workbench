@@ -203,6 +203,15 @@ def scale_params(factor: float, factors: str, dims: list[int] | None) -> dict:
     return {"dims": dims, "factors": f}
 
 
+def _heads(text: str) -> list[int]:
+    """Head numbers of ablate_heads: a head outside the layer would silently remove nothing."""
+    heads = [int(x) for x in parse_numbers(text).tolist()]
+    n = SESSION.n_heads
+    if not heads or not all(0 <= h < n for h in heads):
+        raise ValueError(f"ablate_heads needs heads 0..{n - 1}, got {heads}")
+    return heads
+
+
 def expert_item(inp: AddIn) -> Intervention:
     """The one Stack item of an expert_scale: one MoE layer, one expert; inp.site is not used."""
     SESSION.require()
@@ -475,7 +484,7 @@ def stack_add(inp: AddIn, ctx):
         elif inp.kind == "ablate_heads":
             if inp.site != "attn_heads":
                 raise ValueError("ablate_heads needs site attn_heads")
-            p = {"heads": [int(x) for x in parse_numbers(inp.heads).tolist()], "mode": "zero"}
+            p = {"heads": _heads(inp.heads), "mode": "zero"}
         iv = ctx.stack.add(Intervention(inp.kind, L, inp.site, pos, p, inp.label or f"{inp.kind}@{L}", steps=steps))
         added.append(iv.describe())
     return {"text": f"added {len(added)} intervention(s)", "data": added}
