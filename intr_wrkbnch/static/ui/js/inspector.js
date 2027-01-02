@@ -355,7 +355,8 @@ const trainVae = (inputs, label) => ({tool: 'train_vae', label, inputs: {out_sit
 /** A transformer block of a picture model: the point actions of (L, site) replace the plain ones of the same tools. */
 function atPoint(L, site, list) {
   const own = site ? pointActions(L, site) : [], names = new Set(own.map(a => a.tool));
-  return [...own, ...list.filter(a => !names.has(a.tool) || a.tool === 'stack_add')];
+  const no = isDit(st().structure) ? 'neuron_attribution' : null;        // it needs gradients, which a compressed transformer has none of
+  return [...own, ...list.filter(a => a.tool !== no && (!names.has(a.tool) || a.tool === 'stack_add'))];
 }
 
 const KIND_ACTIONS = L => ({
@@ -807,7 +808,8 @@ function buildArt(w, id) {
   bar.append(dl, rm);
   if (a.type === 'vae') { const solo = el('button', 'primary', 'Open on its own'); solo.type = 'button'; solo.onclick = () => openVae(a.id); bar.prepend(solo); }
   if (a.type === 'vae' && canPad(a.meta)) { const lp = el('button', '', 'Latent pad'); lp.type = 'button'; lp.onclick = () => openVae(a.id, {pad: true}); bar.prepend(lp); }
-  if (['transcoder', 'sae', 'vae', 'crosscoder', 'graph', 'trajectory', 'rotation'].includes(a.type)) {       // in the 3D scene or not (same as the library eye)
+  const unitSet = a.type === 'trajectory' && hasUnits(st().structure);      // a UNet's 3D view draws no lines: the plot below does
+  if (['transcoder', 'sae', 'vae', 'crosscoder', 'graph', 'trajectory', 'rotation'].includes(a.type) && !unitSet) {       // in the 3D scene or not (same as the library eye)
     const vis = el('button', '', ''); vis.type = 'button';
     const label = () => { if (!vis.isConnected && vis.dataset.done) return off(); vis.dataset.done = '1'; vis.textContent = store.isShown(a) ? 'Hide from scene' : 'Show in scene'; };
     const off = store.on('overlays', label);
@@ -817,7 +819,21 @@ function buildArt(w, id) {
   f.append(bar);
   if (a.type === 'vae') f.append(el('p', 'muted', 'Latents of a VAE are not readable features. To find those, train an SAE.'));
   if (a.type === 'rotation') rotationDetail(w, a);
+  if (a.type === 'trajectory' && modelSide() === 'picture') pictureSet(w, a);
   actions(w, ART_ACTIONS(a));
+}
+
+/** The paths of a saved set from a picture model (through the layers or the denoising steps), as 3D plots. */
+async function pictureSet(w, a) {
+  const sec = section(w, 'Paths'), set = await api(`/api/artifacts/${a.id}/trajectory`).catch(() => null);
+  const plots = (set?.items || []).filter(i => i.data?.picture).map(({name, data: d}) => ({
+    data: d.paths.map(p => { const color = d.colors[p.prompt % d.colors.length], [x, y, z] = [0, 1, 2].map(i => p.pcs.map(c => c[i]));
+      return {type: 'scatter3d', mode: 'lines+markers', name: d.prompts[p.prompt] + (p.stack ? ' [stack]' : ''), x, y, z, text: d.ticks,
+        line: {color, width: 4, ...(p.stack ? {dash: 'dash'} : {})}, marker: {size: 3, color}}; }),
+    layout: {title: {text: `${name}: ${d.ticks[0]} to ${d.ticks.at(-1)}`, font: {size: 13}}, height: 340, margin: {l: 0, r: 0, t: 40, b: 0}, showlegend: true, legend: {orientation: 'h'}},
+  }));
+  if (!plots.length) return sec.remove();
+  renderResult({plots}, sec.appendChild(el('div')));
 }
 
 // ---- runs
@@ -851,7 +867,7 @@ async function buildRun(w, id, live) {
     const tr = el('button', '', ''), sv = el('button', '', 'Save as trajectory set'); tr.type = sv.type = 'button';
     const lab = () => { if (!tr.isConnected) return off(); tr.textContent = store.overlayOf('run', +id) ? 'Hide from 3D view' : 'Show in 3D view (above the layers)'; };
     const off = store.on('overlays', lab);
-    tr.onclick = () => store.overlayToggle('run', +id); lab(); bar.append(tr);
+    tr.onclick = () => store.overlayToggle('run', +id); lab(); if (!hasUnits(st().structure)) bar.append(tr);
     sv.title = "Copy this run's lines into a saved trajectory artifact so they survive run-log cleanup";
     sv.onclick = async () => { sv.disabled = true; try { await store.saveTrajectorySet([+id]); } catch (e) { toast(e.message, 'error'); } finally { sv.disabled = false; } };
     bar.append(sv);

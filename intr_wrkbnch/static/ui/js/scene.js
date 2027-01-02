@@ -1669,13 +1669,17 @@ export function initScene(el) {
     if (!data?.paths) { notes.push(`trajectory ${src} was recorded before 3D paths existed: open it and press Replay to draw it here`); return; }
     // centre every layer on the mean of all paths there: the drift all prompts share (PC1 is mostly norm growth) is already
     // the x axis, so what is left is how the prompts differ at that layer
-    const L = Math.min(data.layers, nL()), mean = Array.from({length: L}, (_, l) => [0, 1].map(i => data.paths.reduce((a, p) => a + p.pcs[l][i], 0) / data.paths.length));
+    // a picture model's path goes through the layers named in its ticks ('L3'), or through denoising steps spread over the model's width
+    const steps = data.along === 'steps', pic = !!data.picture;
+    const L = pic ? data.layers : Math.min(data.layers, nL()), where = l => pic ? +String(data.ticks[l]).slice(1) : l, mean = Array.from({length: L}, (_, l) => [0, 1].map(i => data.paths.reduce((a, p) => a + p.pcs[l][i], 0) / data.paths.length));
     const rel = data.paths.map(p => p.pcs.slice(0, L).map((c, l) => [c[0] - mean[l][0], c[1] - mean[l][1]]));
     // the spread between prompts grows ~100x from early to late layers. 'one' divides every layer by the largest spread, so early
     // layers where the prompts are nearly the same lie together; 'layer' divides each layer by its own spread (arrangement, not size)
     const spread = Array.from({length: L}, (_, l) => Math.max(1e-9, ...rel.map(r => Math.max(Math.abs(r[l][0]), Math.abs(r[l][1])))));
     const perLayer = trajScale === 'layer', widest = Math.max(...spread), unit = l => perLayer ? spread[l] : widest;
-    const at = (l, c) => new THREE.Vector3(sitePoint(l, 'resid_post').x, trajY + c[0] / unit(l) * TRAJ_S, c[1] / unit(l) * TRAJ_S);
+    const px = l => { if (!steps) return sitePoint(Math.min(where(l), nL() - 1), 'resid_post').x; const a = sitePoint(0, 'resid_post').x; return a + (sitePoint(nL() - 1, 'resid_post').x - a) * l / Math.max(1, L - 1); };
+    const tick = l => pic ? data.ticks[l] : `L${l}`;
+    const at = (l, c) => new THREE.Vector3(px(l), trajY + c[0] / unit(l) * TRAJ_S, c[1] / unit(l) * TRAJ_S);
     it.color = data.colors?.[0] ?? C.accent;
     const ev = (data.explained_variance || []).map(x => `${(x * 100).toFixed(0)}%`);
     it.lines = [];
@@ -1690,7 +1694,7 @@ export function initScene(el) {
         const s = new THREE.Mesh(new THREE.SphereGeometry(lit ? .26 : .18, 10, 8), new THREE.MeshBasicMaterial({color: col, transparent: dim, opacity: dim ? .12 : 1}));
         s.position.copy(q); world.add(s); pick.push(s); overThick.push(s);
         const lens = p.lens?.[l]?.map(x => JSON.stringify(x)).join(', ');
-        s.userData = {focus: fk, aria: `"${short(name, 40)}" · L${l} (prompt spread here ${spread[l].toFixed(1)}, ${perLayer ? 'drawn blown up to this layer\'s own spread' : 'drawn on one scale for all layers'}) · PC1 ${p.pcs[l][0].toFixed(1)}, PC2 ${p.pcs[l][1].toFixed(1)}, PC3 ${p.pcs[l][2].toFixed(1)}${lens ? ` · would predict ${lens}` : ''} — click to focus this path`};
+        s.userData = {focus: fk, aria: `"${short(name, 40)}" · ${tick(l)} (prompt spread here ${spread[l].toFixed(1)}, ${perLayer ? 'drawn blown up to this layer\'s own spread' : 'drawn on one scale for all layers'}) · PC1 ${p.pcs[l][0].toFixed(1)}, PC2 ${p.pcs[l][1].toFixed(1)}, PC3 ${p.pcs[l][2].toFixed(1)}${lens ? ` · would predict ${lens}` : ''} — click to focus this path`};
         if (lit && p.lens?.[l]) label(q, short(p.lens[l][0].trim() || '␣', 10), {cls: 'trajtok', dy: -6, when: lv => lv !== 'model'});
       });
       // direct label at the end (identity is never colour alone); text in text ink, a colour chip carries the series
@@ -1698,8 +1702,10 @@ export function initScene(el) {
       if (lit || (data.paths.length === 1 && lastItems.filter(i => i.kind !== 'rot').length === 1)) {      // end labels collide at full zoom: only the focused line (or a lone line) gets one; the overlay list is the legend
         const n = label(pts.at(-1), short(name, 28), {cls: 'trajlbl', dy: -8}); n.style.setProperty('--chip', col);
       }
+      if (steps && !k) for (const l of [0, L - 1]) label(new THREE.Vector3(px(l), trajY - TRAJ_S, 0), tick(l), {cls: 'wire', when: lv => lv !== 'model'});
     });
-    legendShow.push(`trajectories (${src}): height = PC1 (${ev[0] ?? '?'}), depth = PC2 (${ev[1] ?? '?'}) of a joint PCA of the last token's residual, each layer centred on the mean of all prompts and ${perLayer ? 'blown up to its own spread (so: how the prompts are arranged, not the size of the gap' : 'drawn on one scale for all layers (so: true sizes; early layers where the prompts are nearly the same lie together'}; the spread is ${(spread.at(-1) / spread[0]).toFixed(0)}x as large at L${L - 1} as at L0) · ` +
+    legendShow.push(pic ? `trajectories (${src}): one place of the picture through the ${steps ? 'denoising steps at one layer (left = first step)' : 'layers at one step'} · height = PC1 (${ev[0] ?? '?'}), depth = PC2 (${ev[1] ?? '?'}), each ${steps ? 'step' : 'layer'} centred on the mean of all prompts · click a path to focus it · dashed list entries ran with the stack`
+      : `trajectories (${src}): height = PC1 (${ev[0] ?? '?'}), depth = PC2 (${ev[1] ?? '?'}) of a joint PCA of the last token's residual, each layer centred on the mean of all prompts and ${perLayer ? 'blown up to its own spread (so: how the prompts are arranged, not the size of the gap' : 'drawn on one scale for all layers (so: true sizes; early layers where the prompts are nearly the same lie together'}; the spread is ${(spread.at(-1) / spread[0]).toFixed(0)}x as large at L${L - 1} as at L0) · ` +
       `hover a point for what the model would predict at that layer · click a path to focus it (its top prediction shows at every layer) · thin = with the stack`);
   }
   // ---------- patch trajectories (tool patch_trajectory): one image patch through the vision blocks, then its image token through the language
@@ -1877,7 +1883,7 @@ export function initScene(el) {
     const TRAJ = ['layer_trajectory_3d', 'patch_trajectory'];          // one family: at most one of their runs is drawn
     for (const [family, tools] of [['traj', TRAJ], ['lens', ['logit_lens']]]) {
       const done = (st.runs || []).filter(x => tools.includes(x.tool) && x.status === 'done').sort((a, b) => a.id - b.id), top = done.at(-1)?.id ?? 0;
-      if (seenRun[family] !== undefined) for (const r of done.filter(x => x.id > seenRun[family])) {
+      if (seenRun[family] !== undefined && !hasUnits(st.structure)) for (const r of done.filter(x => x.id > seenRun[family])) {
         if (family === 'traj') st.overlays = st.overlays.filter(o => !(o.kind === 'run' && TRAJ.includes(runCache[o.id]?.tool)));
         store.overlayAdd('run', r.id);
         toast(`${family === 'lens' ? 'Logit-lens line' : r.tool === 'patch_trajectory' ? 'Patch trajectories' : 'Trajectories'} of run #${r.id} ${family === 'lens' ? 'is' : 'are'} drawn above the ${r.tool === 'patch_trajectory' ? 'model' : 'layers'} (list at the top left of the scene)`);

@@ -1,7 +1,7 @@
 // Rendering helpers for the inspector: markdown, tool-result rendering (text/tables/Plotly), schema-driven tool forms.
 // Ported from the classic UI (md, field, collect, render, datalist choices) and restyled to tokens.css.
 import {api, runTool} from './api.js';
-import {store, poll, modelKind, modelSide, otherSide} from './store.js';
+import {store, poll, modelKind, modelSide, otherSide, unitOf} from './store.js';
 import {esc, toast, confirmDialog} from './ui.js';
 import {labelPanel} from './label.js';
 import {patchSpec, showPatch} from './patchview.js';
@@ -121,6 +121,7 @@ function fitFigure(plot, width) {
     lay.height = 120 + rows * (Math.min(200, w / Math.max(3, Math.min(5, axes.length))) + 60);
     lay.margin = {...lay.margin, b: 40};                                  // the last row's two-line captions
   }
+  if (lay.scene && lay.showlegend !== false && plot.data?.length > 1) { lay.legend = {...lay.legend, orientation: 'h'}; lay.margin = {...lay.margin, r: 0}; }     // beside a 3D plot the names are cut off
   if (typeof full === 'string') {
     const [head, ...rest] = full.split('<br>'), lines = [''], room = Math.max(24, Math.floor(width / 8.5));
     for (const word of head.split(' ')) { const i = lines.length - 1; if (lines[i] && lines[i].length + word.length >= room) lines.push(word); else lines[i] += (lines[i] ? ' ' : '') + word; }
@@ -233,12 +234,37 @@ function fitPicture(tool, props) {
   if (out.layers && tool.name === 'train_clt') out.layers = {...out.layers, default: n > 1 ? `${pair}-${pair + 1}` : '0'};     // neighbours on one grid
   if (out.sources) out.sources = {...out.sources, default: [pair, Math.min(n - 1, pair + 1)].map(l => `${l} ${unet ? 'block_out' : 'resid_post'} base`).join('\n')};
   if (unet && tool.name === 'train_transcoder') for (const k of ['in_site', 'out_site']) if (out[k]?.unet_enum) out[k] = {...out[k], enum: out[k].unet_enum};
+  fitCircuits(tool, out, s, unet, mid, pair);
   const p = out.site;
   if (unet && p?.unet_enum && !['train_vae', 'vae_size_sweep'].includes(tool.name)) {
     const list = p.unet_enum.filter(v => !['cross_out', 'ff_out'].includes(v) || v in (s.sites || {}));
     out.site = {...p, enum: list, default: list.includes(p.default) ? p.default : 'block_out'};
   }
   return out;
+}
+
+// the circuit tools and views on a picture model (their other fields come with the schema)
+const CIRCUITS = ['activation_patching', 'attribution_patching', 'head_ablation_scan', 'neuron_attribution', 'circuit_graph', 'circuit_diff', 'feature_graph', 'clt_graph',
+  'graph_edit', 'attention', 'layer_stats', 'activation_pca_3d', 'layer_trajectory_3d', 'stack_head_curve'];
+const headsAt = (s, l) => s.layers[l]?.unit ? (s.layers[l].unit.sites.includes('attn_out') ? s.layers[l].unit.heads : 0) : s.model.n_heads;
+function fitCircuits(tool, out, s, unet, mid, pair) {
+  if (!CIRCUITS.includes(tool.name)) return;
+  const set = (k, v) => { if (out[k]) out[k] = {...out[k], ...v}; }, text = !unet || !!store.state.model.text, n = s.layers.length;
+  set('src_layer', {default: pair}); set('dst_layer', {default: Math.min(n - 1, pair + 1)});
+  set('along', {enum: ['layers', 'steps']});
+  if (unet && ['activation_patching', 'attribution_patching', 'circuit_diff'].includes(tool.name))
+    set('site', {enum: ['block_out', 'res_out', 'attn_out', 'cross_out', 'ff_out'].filter(v => !['cross_out', 'ff_out'].includes(v) || v in (s.sites || {})), default: 'block_out', description: 'where in the unit'});
+  if (out.analysis) {
+    const list = out.analysis.enum.filter(v => v !== 'logit_metric' && (unet || v !== 'neuron_attribution') && (text || v !== 'activation_patching'));
+    set('analysis', {enum: list, default: list[0]});
+  }
+  if (tool.name === 'stack_head_curve') {
+    const able = [...Array(n).keys()].filter(l => headsAt(s, l)).sort((a, b) => Math.abs(a - (mid ?? 0)) - Math.abs(b - (mid ?? 0)));
+    set('layer', {default: able[0]});
+  }
+  if (text) return;                                           // a UNet without a prompt: no prompt fields
+  for (const k of ['prompt', 'clean', 'corrupt', ...(tool.name.endsWith('_graph') ? ['prompts', 'dataset'] : [])]) set(k, {hidden: true});
+  if (!tool.name.endsWith('_graph')) set('prompts', {description: 'this UNet takes no prompt: each line makes one more picture (the next seed)'});
 }
 
 const PART_SITES = {text: ['resid_post', 'attn_out', 'mlp_out'], vae: ['block_out']};
@@ -345,7 +371,7 @@ function wireSide(f, tool) {
     for (const [k, p] of Object.entries(forKind(tool))) {
       const el = f.elements.namedItem(k); if (!el) continue;
       el.closest('.tf-row')?.classList.toggle('tf-noside', otherSide(p));
-      if (!['layer', 'layers', 'site', 'sources', 'in_site', 'out_site'].includes(k) && p.picture_default == null) continue;
+      if (!['layer', 'layers', 'site', 'sources', 'in_site', 'out_site', 'src_layer', 'dst_layer'].includes(k) && p.picture_default == null) continue;
       if (el.tagName === 'SELECT' && p.enum) el.innerHTML = p.enum.filter(v => store.state.model?.vlm || !(v.startsWith('vis_') || v === 'proj_out')).map(v => `<option>${esc(v)}</option>`).join('');
       el.value = p.default ?? ''; el.dispatchEvent(new Event('input', {bubbles: true}));
     }
@@ -461,6 +487,14 @@ function wireLinked(tool, f, prefill) {
     for (const k of ['sae', 'transcoder', 'acts']) { const x = el(k); if (x) { x.addEventListener('change', upd); x.addEventListener('input', upd); } }
     upd();
   }
+  if (tool.name === 'stack_head_curve' && modelSide() === 'picture' && store.state.structure) follow('layer', () => {     // all ones, one per head of that layer
+    const l = el('layer').value, h = l === '' ? 0 : headsAt(store.state.structure, +l);
+    set('factors', Array(h || 0).fill(1).join(','));
+  });
+  if (tool.name === 'graph_edit' && modelKind() === 'unet') follow('graph', () => {     // an edge edit needs one grid on both layers
+    const m = byId('graph', 'graph')?.meta;
+    if (m && unitOf(m.src_layer)?.res !== unitOf(m.dst_layer)?.res) set('action', 'clamp_src');
+  });
   if (tool.name === 'clt_graph') follow('clt', () => {
     const L = byId('clt', 'clt')?.meta?.layers; if (L?.length > 1) { set('src_layer', L[0]); set('dst_layer', L[L.length - 1]); }
   });

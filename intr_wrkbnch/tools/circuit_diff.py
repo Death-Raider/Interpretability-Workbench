@@ -39,7 +39,7 @@ class DiffIn(CP.PicIn):
     foil: str = Field(" Rome", description="foil token; blank = log P(target)", json_schema_extra=LM)
     layers: str = Field("all", description="'all', '10-27' or 0,6,12")
     site: str = Field("resid_post", description="activation_patching site: resid_post | resid_pre | attn_out | mlp_out")
-    mode: str = Field("zero", description="head_ablation_scan: zero | mean")
+    mode: str = Field("zero", description="head_ablation_scan: zero | mean", json_schema_extra=LM)
     top_n: int = Field(15, description="neurons per condition (neuron_attribution) / rows in the changed-cells table")
 
 
