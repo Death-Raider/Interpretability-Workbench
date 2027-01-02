@@ -339,7 +339,10 @@ const KIND_ACTIONS = L => ({
   attn: [{tool: 'attention', inputs: {layer: L}}, {tool: 'head_ablation_scan', inputs: {layers: String(L)}},
          {tool: 'stack_add', label: 'Stack: ablate heads', inputs: {kind: 'ablate_heads', layers: String(L), site: 'attn_heads'}},
          {tool: 'stack_bypass', label: 'Stack: skip attention', inputs: {layers: String(L), part: 'attn'}}, trainVae({layer: L, in_site: 'attn_out'}),
-         {tool: 'word_maps', inputs: {layers: String(L)}}, {tool: 'dit_block_scan'}],
+         {tool: 'word_maps', inputs: {layers: String(L)}}, {tool: 'frame_maps', inputs: {blocks: String(L)}}, {tool: 'dit_block_scan'}],
+  // a video block's second attention reads the prompt: its own site, no head or bypass edits (those are the first attention's)
+  cross: [{tool: 'stack_add', label: 'Stack: scale what the prompt adds', inputs: {kind: 'scale', layers: String(L), site: 'cross_out'}},
+          {tool: 'word_maps', inputs: {layers: String(L)}}, {tool: 'dit_block_scan'}],
   mlp: [{tool: 'neuron_attribution', inputs: {layers: String(L)}}, {tool: 'train_transcoder', inputs: {layer: L}}, trainVae({layer: L, in_site: 'mlp_out'}),
         {tool: 'stack_add', label: 'Stack: zero neurons', inputs: {kind: 'zero', layers: String(L), site: 'mlp_neurons'}},
         {tool: 'stack_bypass', label: 'Stack: skip MLP / MoE', inputs: {layers: String(L), part: 'mlp'}}, {tool: 'dit_block_scan'}],
@@ -407,7 +410,7 @@ function buildModel(w, p) {
     return actions(w, [{tool: 'logit_lens'}, {tool: 'layer_stats'}, {tool: 'make_direction', inputs: {layer: L}},
       {tool: 'steer_sweep', inputs: {layers: String(L)}}, {tool: 'collect_activations', inputs: {layer: L}},
       trainVae({layer: L, in_site: 'resid_post'}),
-      {tool: 'dit_step_lens'}, {tool: 'word_maps', inputs: {layers: String(L)}}, {tool: 'dit_block_scan'},
+      {tool: 'dit_step_lens'}, {tool: 'word_maps', inputs: {layers: String(L)}}, {tool: 'frame_maps', inputs: {blocks: String(L)}}, {tool: 'dit_block_scan'},
       {tool: 'stack_add', label: 'Stack: add here', inputs: {layers: String(L), site: 'resid_post'}},
       {tool: 'stack_bypass', label: 'Stack: skip this layer', inputs: {layers: String(L), part: 'block'}},
       ...(st().model?.vlm ? [{tool: 'image_lens', label: 'Image lens (this layer)', inputs: {site: 'resid_post', layer: L}}, {tool: 'image_attention', label: 'Image attention (this layer)', inputs: {layer: L}}] : [])]);
@@ -443,7 +446,7 @@ function buildModel(w, p) {
     if (sub) return actions(w, list);
     return actions(w, [...list, ...(KIND_ACTIONS(L)[m.kind] || [])]);
   }
-  actions(w, KIND_ACTIONS(L)[m.kind] || (m.kind === 'proj' || m.kind === 'norm'
+  actions(w, KIND_ACTIONS(L)[s.model?.cross && m.name === 'attn2' ? 'cross' : m.kind] || (m.kind === 'proj' || m.kind === 'norm'
     ? [{tool: 'weight_direction', inputs: {}}, {tool: 'weight_compare', inputs: {layers: String(L)}}] : []));
 }
 
@@ -527,7 +530,7 @@ function buildModelInfo(w) {
     ? kv([['source', esc(m.source)], ['class', esc(m.class)], ['device', esc(m.device)], ['dtype', esc(m.dtype)], ['layers', m.n_layers], ['d_model', m.d_model],
           ['heads', ['unet', 'image_vae'].includes(m.kind) ? null : m.kind === 'dit' ? m.n_heads : `${m.n_heads} (${m.n_kv_heads} KV)`], ['vocab', m.vocab], ['text encoder', m.text_encoder ? esc(m.text_encoder) : null], ['VAE', m.vae ? esc(m.vae) : null], ['parameters', m.params_M == null && m.kind === 'dit' ? null : `${m.params_M} M`]])
     : '<p class="muted">No model loaded. Use load_model below.</p>');
-  actions(w, [{tool: 'model_info'}, {tool: 'load_model'}, {tool: 'generate'}, {tool: 'safety_eval'}, {tool: 'text_to_image'}]);
+  actions(w, [{tool: 'model_info'}, {tool: 'load_model'}, {tool: 'generate'}, {tool: 'safety_eval'}, {tool: 'text_to_image'}, {tool: 'text_to_video'}]);
 }
 
 // ---- stack edits

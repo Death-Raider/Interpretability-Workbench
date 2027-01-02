@@ -1,4 +1,4 @@
-// A text-to-image transformer (docs/PLAN_1.4.md). Its blocks are drawn by scene.js like a text model's layers; this file adds what is around
+// A text-to-image or text-to-video transformer (docs/PLAN_1.4.md, 1.5). Its blocks are drawn by scene.js like a text model's layers; this file adds what is around
 // them: the bottom bar, the prompt's words, the picture at the current step, the picture the model is heading for and each block's map.
 // Everything here is made when such a model is loaded and removed when it is not.
 import * as THREE from '../vendor/three.module.js';
@@ -31,7 +31,7 @@ export function initDit(el) {
   store.on('structure', s => {
     const next = isDit(s) ? `${s.model?.source}|${s.layers.length}` : '';
     if (next && resid && !residWas) residWas = {title: resid.title};
-    if (next && resid) { resid.disabled = true; resid.title = 'Needs a text model: an image transformer has no words to read its stream with'; }
+    if (next && resid) { resid.disabled = true; resid.title = `Needs a text model: ${s.model?.video ? 'a video' : 'an image'} transformer has no words to read its stream with`; }
     else if (residWas) { resid.disabled = false; resid.title = residWas.title; residWas = null; }
     const trace = el.querySelector('[data-act=trace]'); if (trace) trace.hidden = !!next;
     if (next === sig) return;
@@ -44,6 +44,11 @@ function createView(el) {
   let dead = false, run = null, version = 0, stateTok = 0, picTok = 0, step = 0, which = 'x', playTimer = 0, goTimer = 0, job = null, busy = false;
   let kept = null, hovered = null, scene3d = null, deep = false, positions = null, mapData = null, wordData = null, shownWords = '';
   const images = new Map(), answers = new Map();
+  const own = st.structure?.model || {};                               // the model's own default steps, guidance and frames
+  const video = !!own.video, tool = video ? 'text_to_video' : 'text_to_image';
+  const latentOf = i => own.latent_of?.[i] ?? 0;                        // the latent frame that holds frame i: every video family has its own rule
+  let t = 0, clipOn = false, clipTimer = 0, clipSet = null, clipKey = '', mapsBusy = false, mapsAgain = false;     // video: the frame shown and its loop
+  const lastT = () => (run?.frames ?? 1) - 1;
   const nSteps = () => run?.steps ?? 0, done = () => step >= nSteps(), mapStep = () => Math.max(0, Math.min(step, nSteps() - 1));
   const edited = () => !!(Array.isArray(run?.edits) ? run.edits.length : run?.edits);
 
@@ -51,35 +56,40 @@ function createView(el) {
   const now = canvas(PX, PX), ahead = canvas(PX, PX);
   let nowImg = null, aheadImg = null;
 
-  const schema = st.tools.text_to_image?.schema?.properties || {};
-  const own = st.structure?.model || {};                               // the model's own default steps and guidance
-  const first = k => ((k === 'steps' || k === 'guidance') ? own[k] : null) ?? schema[k]?.default ?? DEFAULTS[k];
+  const schema = st.tools[tool]?.schema?.properties || {};
+  const first = k => (['steps', 'guidance', 'frames'].includes(k) ? own[k] : null) ?? schema[k]?.default ?? DEFAULTS[k];
+  const range = (k, lo, hi, by) => { const a = schema[k]?.minimum ?? lo, b = schema[k]?.maximum ?? hi; return Array.from({length: Math.floor((b - a) / by) + 1}, (_, i) => a + i * by); };
+  const sizes = video ? range('size', 256, 512, 32) : SIZES, frameCounts = own.frame_counts || [];
+  const options = list => list.map(s => `<option>${s}</option>`).join('');
 
   // ---------- the bar, the phone card, the words
   const root = document.createElement('div');
-  root.className = 'dt-dock';
+  root.className = video ? 'dt-dock dt-video' : 'dt-dock';
   const field = (k, label, attrs, cls = '') => `<label class="dt-f ${cls}"><span>${label}</span><input name="${k}" ${attrs}></label>`;
   root.innerHTML = `
     <div class="dt-card" hidden>
       <figure><canvas class="dt-now" width="${PX}" height="${PX}" role="img"></canvas><figcaption></figcaption></figure>
       <figure><canvas class="dt-ahead" width="${PX}" height="${PX}" role="img" aria-label="The picture the model is heading for"></canvas><figcaption>heading for</figcaption></figure>
     </div>
-    <form class="dt-bar" aria-label="Text to image" novalidate>
+    <form class="dt-bar" aria-label="${video ? 'Text to video' : 'Text to image'}" novalidate>
       <div class="dt-row">
         ${field('prompt', 'prompt', 'type="text" autocomplete="off"', 'dt-prompt')}
-        ${field('negative', 'negative prompt', 'type="text" autocomplete="off" placeholder="nothing"', 'dt-neg dt-opt')}
+        ${video ? '' : field('negative', 'negative prompt', 'type="text" autocomplete="off" placeholder="nothing"', 'dt-neg dt-opt')}
       </div>
       <div class="dt-row">
-        <label class="dt-f dt-opt"><span>size</span><select name="size">${SIZES.map(s => `<option>${s}</option>`).join('')}</select></label>
+        <label class="dt-f dt-opt"><span>size</span><select name="size">${options(sizes)}</select></label>
+        ${video ? `<label class="dt-f dt-opt"><span>frames</span><select name="frames">${options(frameCounts)}</select></label>` : ''}
         ${field('steps', 'steps', 'type="number" min="1" max="100" step="1"', 'dt-num dt-opt')}
-        ${field('guidance', 'guidance', 'type="number" min="0" step="0.5"', 'dt-num dt-opt')}
+        ${video ? '' : field('guidance', 'guidance', 'type="number" min="0" step="0.5"', 'dt-num dt-opt')}
         ${field('seed', 'seed', 'type="number" step="1"', 'dt-num dt-opt')}
         <button type="button" class="dt-more" aria-expanded="false">Settings</button>
         <button type="submit" class="primary dt-go">Generate</button>
+        ${video ? '<button type="button" class="dt-save" hidden title="Download the finished video as an animated WebP (the plain one while “plain” is shown)">save clip</button>' : ''}
         <span class="dt-est faint"></span>
         <span class="dt-job" hidden role="status"><span class="dt-track"><i></i></span><span class="dt-jobtext"></span><button type="button" class="dt-cancel">Cancel</button></span>
       </div>
       <div class="dt-row dt-steps" hidden>
+        ${video ? '<span class="dt-lab" aria-hidden="true">step</span>' : ''}
         <button type="button" class="icon" data-b="play" aria-label="Play the steps" title="Play / pause">▶</button>
         <button type="button" class="icon" data-b="prev" aria-label="Previous step" title="Previous step">‹</button>
         <button type="button" class="icon" data-b="next" aria-label="Next step" title="Next step">›</button>
@@ -87,14 +97,24 @@ function createView(el) {
         <span class="dt-read num" aria-live="polite"></span>
         <span class="ov-seg dt-which" role="group" aria-label="Finished picture" hidden><button type="button" data-w="x">with edits</button><button type="button" data-w="plain">plain</button><button type="button" data-w="diff" title="Where the two differ, 4 times stronger">difference</button></span>
       </div>
+      ${video ? `<div class="dt-row dt-frames" hidden>
+        <span class="dt-lab" aria-hidden="true">frame</span>
+        <button type="button" class="icon" data-c="play" aria-label="Play the video" title="Play / pause the video">▶</button>
+        <button type="button" class="icon" data-c="prev" aria-label="Previous frame" title="Previous frame">‹</button>
+        <button type="button" class="icon" data-c="next" aria-label="Next frame" title="Next frame">›</button>
+        <input type="range" class="dt-slider dt-fslider" min="1" max="1" aria-label="Frame">
+        <span class="dt-read dt-fread num"></span>
+      </div>` : ''}
     </form>`;
   const words = document.createElement('div');
   words.className = 'dt-words scroll'; words.hidden = true; words.setAttribute('role', 'group'); words.setAttribute('aria-label', 'Words of the prompt: where the picture looks at each');
   el.append(root, words); el.classList.add('dit-on');
   const form = root.querySelector('form'), card = root.querySelector('.dt-card'), go = root.querySelector('.dt-go'), est = root.querySelector('.dt-est');
   const jobEl = root.querySelector('.dt-job'), stepsRow = root.querySelector('.dt-steps'), slider = root.querySelector('.dt-slider'), read = root.querySelector('.dt-read'), seg = root.querySelector('.dt-which');
-  const more = root.querySelector('.dt-more');
-  for (const k of Object.keys(DEFAULTS)) form.elements[k].value = first(k);
+  const more = root.querySelector('.dt-more'), framesRow = root.querySelector('.dt-frames'), fslider = root.querySelector('.dt-fslider'), fread = root.querySelector('.dt-fread'), save = root.querySelector('.dt-save');
+  save?.addEventListener('click', () => saveClip());
+  const keys = [...Object.keys(DEFAULTS), 'frames'].filter(k => form.elements[k]);
+  for (const k of keys) form.elements[k].value = first(k);
   const dockSize = new ResizeObserver(() => el.style.setProperty('--dt-h', `${root.offsetHeight}px`));     // the 3D stage ends above the dock
   dockSize.observe(root);
 
@@ -112,13 +132,13 @@ function createView(el) {
   // ---------- the pictures
   const load = url => {
     if (!images.has(url)) {
-      if (images.size > 200) images.clear();
+      if (images.size > (video ? 600 : 200)) images.clear();
       const im = new Image(); im.src = url;
       images.set(url, im.decode().then(() => im, () => { images.delete(url); return null; }));
     }
     return images.get(url);
   };
-  const frame = (k, w) => load(`/api/dit/frame?step=${k}&which=${w}&v=${version}`);
+  const frame = (k, w, i) => load(`/api/dit/frame?step=${k}&which=${w}${video ? `&t=${i}` : ''}&v=${version}`);
   function draw(c, img, map) {
     const g = c.getContext('2d');
     g.fillStyle = '#131312'; g.fillRect(0, 0, PX, PX); g.imageSmoothingEnabled = true;
@@ -147,24 +167,71 @@ function createView(el) {
     for (const [sel, src] of [['.dt-now', now], ['.dt-ahead', ahead]]) root.querySelector(sel).getContext('2d').drawImage(src, 0, 0);
     scene3d?.paintPictures();
   }
-  const nowName = () => !run ? 'picture' : !done() ? `step ${step + 1} of ${nSteps()}` : which === 'plain' ? 'plain, no edits' : which === 'diff' ? 'difference ×4' : edited() ? 'finished, with edits' : 'finished';
+  const stepName = () => !run ? 'picture' : !done() ? `step ${step + 1} of ${nSteps()}` : which === 'plain' ? 'plain, no edits' : which === 'diff' ? 'difference ×4' : edited() ? 'finished, with edits' : 'finished';
+  const nowName = () => video && run ? `${stepName()}\nframe ${t + 1} of ${run.frames} · latent frame ${latentOf(t) + 1} of ${run.latent_frames}` : stepName();
+  const narrow = () => nowName().replaceAll(' · ', '\n');                 // under the 3D picture and on the floating card: as wide as the picture
+  const named = () => { root.querySelector('.dt-now').setAttribute('aria-label', `Picture: ${nowName().replace('\n', ', ')}`); root.querySelector('figcaption').textContent = phone.matches ? nowName() : narrow(); scene3d?.names(); };
 
+  /** [front, back] picture of frame i at the shown step (i is not used for an image). */
+  async function pictures(i) {
+    let a;
+    if (done() && which !== 'x') {
+      const [x, plain] = await Promise.all([frame(-1, 'x', i), frame(-1, 'plain', i)]);
+      if (!plain) { if (which !== 'x') { toast('No plain picture for this run: generate again with the Stack on', 'error'); which = 'x'; barRead(); } a = x; }
+      else a = which === 'plain' ? plain : x && difference(x, plain);
+    } else a = await frame(done() ? -1 : step, 'x', i);
+    return [a, await frame(mapStep(), 'x0', i)];
+  }
   async function showStep() {
     const my = ++picTok;
     if (!run) { nowImg = aheadImg = null; paintPictures(); return; }
-    let a;
-    if (done() && which !== 'x') {
-      const [x, plain] = await Promise.all([frame(-1, 'x'), frame(-1, 'plain')]);
-      if (my !== picTok || dead) return;
-      if (!plain) { toast('No plain picture for this run: generate again with the Stack on', 'error'); which = 'x'; barRead(); a = x; }
-      else a = which === 'plain' ? plain : x && difference(x, plain);
-    } else a = await frame(done() ? -1 : step, 'x');
-    const b = await frame(mapStep(), 'x0');
+    const [a, b] = await pictures(t);
     if (my !== picTok || dead) return;                                // a late answer: the slider has moved on
     nowImg = a; aheadImg = b;
-    root.querySelector('.dt-now').setAttribute('aria-label', `Picture: ${nowName()}`);
-    paintPictures(); loadMaps();
+    named(); paintPictures(); loadMaps();
   }
+
+  // ---------- the clip: every frame of the shown step is fetched first, then the loop only redraws
+  function frameRead() {
+    if (!framesRow) return;
+    framesRow.hidden = save.hidden = !run;
+    if (!run) return;
+    fslider.max = run.frames; fslider.value = t + 1;
+    fread.textContent = `${t + 1} of ${run.frames}`;
+    fslider.setAttribute('aria-valuetext', `frame ${t + 1} of ${run.frames}`);
+    const p = framesRow.querySelector('[data-c=play]'); p.textContent = clipOn ? '⏸' : '▶'; p.setAttribute('aria-label', clipOn ? 'Pause the video' : 'Play the video');
+    named();
+  }
+  function tick() {
+    if (!clipOn || dead || !run) return;
+    const key = `${version}|${step}|${which}`;
+    if (key !== clipKey) {
+      clipKey = key; clipSet = null;
+      Promise.all(Array.from({length: run.frames}, (_, i) => pictures(i))).then(all => { if (key === clipKey) clipSet = all; });
+    } else if (clipSet) {
+      t = (t + 1) % run.frames; [nowImg, aheadImg] = clipSet[t]; picTok++;
+      frameRead(); paintPictures(); loadMaps();
+    }
+    clipTimer = setTimeout(tick, 1000 / run.fps);
+  }
+  function stopClip() { clearTimeout(clipTimer); clipOn = false; clipKey = ''; clipSet = null; frameRead(); }
+  function startClip() { if (!run || !video || document.hidden) return; stopPlay(); clipOn = true; clipKey = ''; frameRead(); tick(); }
+  function goFrame(i) {
+    if (!run) return;
+    stopClip(); t = Math.max(0, Math.min(lastT(), i)); frameRead();
+    clearTimeout(goTimer); goTimer = setTimeout(showStep, 30);
+  }
+  function saveClip() {
+    const w = done() && which === 'plain' ? 'plain' : 'x';
+    Object.assign(document.createElement('a'), {href: `/api/dit/clip?which=${w}&v=${version}`, download: `video-seed${run.seed}${w === 'plain' ? '-plain' : ''}.webp`}).click();
+  }
+  framesRow?.addEventListener('click', e => {
+    const c = e.target.closest('button')?.dataset.c;
+    if (c === 'play') clipOn ? stopClip() : startClip();
+    else if (c) goFrame(t + (c === 'next' ? 1 : -1));
+  });
+  fslider?.addEventListener('input', () => goFrame(+fslider.value - 1));
+  document.addEventListener('visibilitychange', () => { if (document.hidden && clipOn) stopClip(); }, {signal: abort.signal});
 
   // ---------- maps of the blocks and of the words
   const ask = url => {
@@ -176,11 +243,14 @@ function createView(el) {
   };
   async function loadMaps() {
     if (!run) return;
-    const k = mapStep(), n = st.structure?.layers?.length || 1, v = version;
-    const [m, w] = await Promise.all([ask(`/api/dit/maps?step=${k}&v=${v}`), ask(`/api/dit/words?step=${k}&layers=0-${n - 1}&v=${v}`)]);
-    if (dead || k !== mapStep() || v !== version) return;
-    mapData = m; wordData = w;
-    scene3d?.paintMaps(); paintPictures();
+    if (mapsBusy) { mapsAgain = true; return; }                       // video: one request at a time, else a playing clip asks faster than the model answers
+    mapsBusy = video;
+    const k = mapStep(), n = st.structure?.layers?.length || 1, v = version, f = video ? `&f=${latentOf(t)}` : '';
+    const [m, w] = await Promise.all([ask(`/api/dit/maps?step=${k}${f}&v=${v}`), ask(`/api/dit/words?step=${k}&layers=0-${n - 1}${f}&v=${v}`)]);
+    mapsBusy = false;
+    if (dead) return;
+    if (k === mapStep() && v === version && (m !== mapData || w !== wordData)) { mapData = m; wordData = w; scene3d?.paintMaps(); paintPictures(); }
+    if (mapsAgain) { mapsAgain = false; loadMaps(); }
   }
 
   // ---------- the words
@@ -214,16 +284,16 @@ function createView(el) {
   document.addEventListener('focusin', e => { if (e.target.name === 'positions') positions = e.target; }, {signal: abort.signal});
   function pickToken(u, v) {                                          // u, v in 0..1 from the top left of the picture
     if (!run?.grid) return;
-    const [h, w] = run.grid, r = Math.max(0, Math.min(h - 1, Math.floor(v * h))), c = Math.max(0, Math.min(w - 1, Math.floor(u * w)));
-    const pos = run.tokens.length + r * w + c;
+    const [h, w] = run.grid.slice(-2), r = Math.max(0, Math.min(h - 1, Math.floor(v * h))), c = Math.max(0, Math.min(w - 1, Math.floor(u * w)));
+    const pos = (own.cross ? 0 : run.tokens.length) + (video ? latentOf(t) * h * w : 0) + r * w + c, at = video ? ` of latent frame ${latentOf(t) + 1}` : '';     // with cross-attention the stream holds no prompt tokens
     if (positions?.isConnected && !positions.disabled) {
       const have = positions.value.split(',').map(s => s.trim()).filter(s => /^-?\d+$/.test(s));
       positions.value = [...new Set([...have, String(pos)])].join(',');
       positions.dispatchEvent(new Event('input', {bubbles: true})); positions.dispatchEvent(new Event('change', {bubbles: true}));
-      toast(`Square (${r},${c}) = position ${pos}, added to positions`, 'ok');
+      toast(`Square (${r},${c})${at} = position ${pos}, added to positions`, 'ok');
     } else {
       navigator.clipboard?.writeText(String(pos)).catch(() => {});
-      toast(`Square (${r},${c}) = position ${pos} (copied)`, 'ok');
+      toast(`Square (${r},${c})${at} = position ${pos} (copied)`, 'ok');
     }
   }
   root.querySelector('.dt-now').addEventListener('click', e => { const r = e.target.getBoundingClientRect(); pickToken((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height); });
@@ -232,9 +302,10 @@ function createView(el) {
   function estimate() {
     const steps = Math.max(1, +form.elements.steps.value || 1);
     if (!run?.step_seconds) { est.textContent = 'The first prompt takes longer: the text encoder has to be read.'; return; }
-    const size = +form.elements.size.value, cost = (px, g) => (3 + (px / 256) ** 2) * (g > 1 ? 2 : 1);      // unpacking weights costs the same at every size
-    const per = run.step_seconds * cost(size, +form.elements.guidance.value) / cost(run.size, run.guidance), twice = st.stack.some(i => i.enabled), s = per * steps * (twice ? 2 : 1);
-    est.textContent = `About ${s < 90 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`} (${+per.toFixed(1)} s per step at ${size} px${twice ? ', with and without the Stack' : ''})`;
+    const size = +form.elements.size.value, frames = video ? +form.elements.frames.value : 0;
+    const cost = (px, g, n) => (3 + (px / 256) ** 2 * (video ? (latentOf(n - 1) + 1) / 3 : 1)) * (g > 1 ? 2 : 1);      // unpacking weights costs the same at every size
+    const per = run.step_seconds * cost(size, video ? 1 : +form.elements.guidance.value, frames) / cost(run.size, run.guidance, run.frames), twice = st.stack.some(i => i.enabled), s = per * steps * (twice ? 2 : 1);
+    est.textContent = `About ${s < 90 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`} (${+per.toFixed(1)} s per step at ${size} px${video ? `, ${frames} frames` : ''}${twice ? ', with and without the Stack' : ''})`;
   }
   function barRead() {
     stepsRow.hidden = !run;
@@ -245,8 +316,7 @@ function createView(el) {
     const p = root.querySelector('[data-b=play]'); p.textContent = playTimer ? '⏸' : '▶';
     seg.hidden = !edited();
     seg.querySelectorAll('button').forEach(b => { const onIt = done() && b.dataset.w === which; b.classList.toggle('on', onIt); b.setAttribute('aria-pressed', String(onIt)); });
-    root.querySelector('figcaption').textContent = nowName();
-    scene3d?.names();
+    frameRead(); named();
   }
   function stopPlay() { clearTimeout(playTimer); playTimer = 0; barRead(); }
   function goStep(k) {
@@ -257,6 +327,7 @@ function createView(el) {
   function togglePlay() {
     if (playTimer) return stopPlay();
     if (!run) return;
+    stopClip();
     if (done()) step = -1;
     const tick = async () => {
       step++; barRead();
@@ -273,7 +344,7 @@ function createView(el) {
   });
   slider.addEventListener('input', () => { const k = +slider.value; stopPlay(); goStep(k); });
   more.addEventListener('click', () => { const open = form.classList.toggle('dt-open'); more.setAttribute('aria-expanded', String(open)); });
-  for (const k of ['steps', 'size', 'guidance']) form.elements[k].addEventListener('input', estimate);
+  for (const k of ['steps', 'size', 'guidance', 'frames']) form.elements[k]?.addEventListener('input', estimate);
   form.addEventListener('keydown', e => { if (!e.ctrlKey && !e.metaKey) e.stopPropagation(); });
 
   function progress() {
@@ -289,10 +360,10 @@ function createView(el) {
     e.preventDefault();
     if (busy) return;
     const f = form.elements, num = k => f[k].value.trim() === '' ? first(k) : +f[k].value;
-    const inputs = {prompt: f.prompt.value, negative: f.negative.value, size: +f.size.value, steps: num('steps'), guidance: num('guidance'), seed: num('seed'), compare_stack: true};
-    busy = true; job = null; stopPlay(); progress();
+    const inputs = {prompt: f.prompt.value, ...(video ? {frames: +f.frames.value} : {negative: f.negative.value, guidance: num('guidance')}), size: +f.size.value, steps: num('steps'), seed: num('seed'), compare_stack: true};
+    busy = true; job = null; stopPlay(); stopClip(); progress();
     try {
-      await runTool('text_to_image', inputs, j => { job = j; if (!dead) progress(); });
+      await runTool(tool, inputs, j => { job = j; if (!dead) progress(); });
     } catch (err) { toast(/cancel/i.test(err.message) ? 'Generation cancelled' : err.message, /cancel/i.test(err.message) ? '' : 'error'); }
     busy = false; if (!dead) { progress(); await refresh(); if (run && !nowImg) showStep(); }
   });
@@ -305,14 +376,16 @@ function createView(el) {
     const key = s.run ? `${s.version}.${JSON.stringify(s.run)}` : '';
     if (key === refresh.key) return;
     refresh.key = key;
-    const fresh = !run;
+    const fresh = !run, made = (s.version ?? 0) !== version;
+    if (made) { stopClip(); t = 0; }
     run = s.run; version = s.version ?? 0;
     images.clear(); answers.clear(); mapData = wordData = null;
     if (run) {
       step = run.steps; which = 'x';
-      if (fresh) for (const k of Object.keys(DEFAULTS)) form.elements[k].value = run[k] ?? first(k);
+      if (fresh) for (const k of keys) form.elements[k].value = run[k] ?? first(k);
     }
     buildWords(); placeWords(); estimate(); barRead(); showStep(); scene3d?.paintMaps();
+    if (run && made && !matchMedia('(prefers-reduced-motion: reduce)').matches) startClip();      // a new video plays by itself
   }
 
   // ---------- the 3D part: scene.js calls build() inside its own build
@@ -329,7 +402,7 @@ function createView(el) {
       const pics = small ? [] : [board(now, front, {aria: 'The picture at this step: click a square for its position number', click: uv => pickToken(uv.x, 1 - uv.y)}),
         board(ahead, back, {aria: 'The picture the model is heading for (its prediction of the finished picture)'})];
       modelOnly.push(...pics);                                          // closer in they would fill the screen: the card shows them there
-      const name = small ? null : label(new THREE.Vector3(front, 0, 0), nowName(), {cls: 'dt-name', under: true, when: l => l === 'model'});
+      const name = small ? null : label(new THREE.Vector3(front, 0, 0), narrow(), {cls: 'dt-name', under: true, when: l => l === 'model'});
       if (!small) label(new THREE.Vector3(back, S + 2, 0), 'heading for', {cls: 'dt-name', when: l => l === 'model'});
       const faces = [], face = (i, w, h, pos, turn) => {
         const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({side: THREE.DoubleSide, toneMapped: false, transparent: true, opacity: .94}));
@@ -357,15 +430,17 @@ function createView(el) {
         requestRender,
         paintPictures() { pics.forEach(p => { p.material.map.needsUpdate = true; }); requestRender(); },
         paintMaps,
-        names() { if (name) name.textContent = nowName(); requestRender(); },
+        names() { if (name) name.textContent = narrow(); requestRender(); },
         front: pics[0], faces, S,
         boxes: small ? [] : [new THREE.Box3(new THREE.Vector3(front - S * 1.05, -2, -1), new THREE.Vector3(front + S / 2, S + 1, 1)),       // room for the words beside the picture
           new THREE.Box3(new THREE.Vector3(back - S / 2, -2, -1), new THREE.Vector3(back + S / 2, S + 1, 1))],
       };
-      legend.push({title: 'The picture', rows: [
-        ['linear-gradient(90deg,#6a4a24,#f3c46d,#ffecc4)', 'Golden map', 'on a block: what it adds to each square of the picture at this step (brighter = more; each block has its own scale)'],
-        ['#8b867c', 'Front picture', 'the picture at this step, with the prompt\'s words beside it: hover a word to see where the picture looks at it, click to keep it'],
-        ['#8b867c', 'Back picture', 'what the model is heading for: its guess at the finished picture']]});
+      legend.push({title: video ? 'The video' : 'The picture', rows: [
+        ['linear-gradient(90deg,#6a4a24,#f3c46d,#ffecc4)', 'Golden map', `on a block: what it adds to each square of the ${video ? 'shown frame’s latent frame' : 'picture'} at this step (brighter = more; each block has its own scale)`],
+        ...(own.cross ? [['#43303a', 'Pink plate attn2', 'what the prompt adds (site cross_out); attn1 is the video looking at itself']] : []),
+        ...(video ? [['#8b867c', 'Latent frame', 'the model works on a few frames together: one map serves them all']] : []),
+        ['#8b867c', 'Front picture', video ? 'the shown frame at this step, with the prompt\'s words beside it: hover a word to see where the video looks at it, click to keep it' : 'the picture at this step, with the prompt\'s words beside it: hover a word to see where the picture looks at it, click to keep it'],
+        ['#8b867c', 'Back picture', video ? 'the same frame of what the model is heading for: its guess at the finished video' : 'what the model is heading for: its guess at the finished picture']]});
       paintMaps(); requestAnimationFrame(() => { if (!dead) paintPictures(); });
       return {top: STREAM.y + 16, boxes: scene3d.boxes};
     },
@@ -400,7 +475,7 @@ function createView(el) {
 
   return {destroy() {
     dead = true; abort.abort(); offs.forEach(f => f()); dockSize.disconnect();
-    clearTimeout(playTimer); clearTimeout(goTimer);
+    clearTimeout(playTimer); clearTimeout(goTimer); clearTimeout(clipTimer); clipOn = false;
     store.sceneExtra = null; scene3d = null;
     root.remove(); words.remove(); el.classList.remove('dit-on'); el.style.removeProperty('--dt-h');
     store.emit('sceneExtra');

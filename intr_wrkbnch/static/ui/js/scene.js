@@ -452,7 +452,7 @@ export function initScene(el) {
     const top = kind => { const m = modOf(L, kind); return m ? new THREE.Vector3((m.x0 + m.x1) / 2, STREAM.y + m.dim.h, zc) : null; };
     const mlp = modOf(L, 'mlp');
     return ({resid_pre: new THREE.Vector3(l.x0 + 0.4, STREAM.y, zc), resid_post: new THREE.Vector3(l.x1 - 0.4, STREAM.y, zc),
-             attn_out: ring('attn'), mlp_out: ring('mlp'), mlp_in: mlp ? new THREE.Vector3(mlp.x0, STREAM.y + 1, zc) : null,
+             attn_out: ring('attn'), cross_out: l.mods.attn2?.ring != null ? new THREE.Vector3(l.mods.attn2.ring, STREAM.y, zc) : null, mlp_out: ring('mlp'), mlp_in: mlp ? new THREE.Vector3(mlp.x0, STREAM.y + 1, zc) : null,
              attn_heads: top('attn'), mlp_neurons: top('mlp')})[site] ?? new THREE.Vector3((l.x0 + l.x1) / 2, STREAM.y, zc);
   }
 
@@ -1169,7 +1169,7 @@ export function initScene(el) {
            ['norm', SW.norm, 'Small beige box', 'norms']].filter(r => kinds.has(r[0])).map(r => r.slice(1))),
         ...(latentAt() >= 0 ? [[SW.vis, 'Gold cube', 'the latent: encoder on one side, decoder on the other']] : [])]}, ...new Set(legendShow)], notes);
     }
-    legend.set([{title: 'The blocks', rows: [...(model ? [[SW.mlp, 'Green sheets', dit() ? 'the blocks of the image transformer (L0, L1, …)' : 'the layers of the language model (L0, L1, …)']]
+    legend.set([{title: 'The blocks', rows: [...(model ? [[SW.mlp, 'Green sheets', dit() ? `the blocks of the ${st.model?.video ? 'video' : 'image'} transformer (L0, L1, …)` : 'the layers of the language model (L0, L1, …)']]
       : [[SW.attn, 'Pink plate', 'the attention of a layer'], [SW.mlp, 'Green plate', 'the MLP of a layer'], [SW.norm, 'Small beige box', 'a norm'], [SW.ring, 'White ring', 'the result is added to the stream here']]),
       ...(visBlocks() ? [[SW.resid, 'Blue sheets', 'the blocks of the vision encoder (V0, V1, …)']] : []), [C.modified, 'Glowing block', 'something on the Stack changes it']]},
       ...[...new Set(legendShow)].filter(e => !model || e.title !== 'In Layer view')], notes);
@@ -1373,7 +1373,8 @@ export function initScene(el) {
       if (!layout[L]) continue;
       const cls = editClass(iv), off = !iv.enabled, site = iv.site || 'resid_post';
       at(L).badges.push({text: ivText(iv), cls, off, oid: `iv:${iv.id}`});
-      hl(L, /^attn/.test(site) ? 'attn' : /^mlp/.test(site) ? 'mlp' : 'resid', cls, off);
+      const twoAttn = st.structure?.model?.cross;                  // a video block: attn1 is the video on itself, attn2 reads the prompt
+      hl(L, site === 'cross_out' ? 'attn2' : /^attn/.test(site) ? (twoAttn ? 'attn1' : 'attn') : /^mlp/.test(site) ? 'mlp' : 'resid', cls, off);
       if (iv.kind === 'ablate_heads') at(L).heads.push(...headsOf(iv));
       else if (iv.site === 'attn_heads' && iv.params?.dims?.length && st.structure?.head_dim) at(L).heads.push(...new Set(iv.params.dims.map(d => `H${Math.floor(d / st.structure.head_dim)}`)));
       }

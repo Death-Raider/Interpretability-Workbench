@@ -24,7 +24,7 @@ class LoadIn(BaseModel):
     restore: bool = Field(False, description="bring back the Stack, image and LoRAs you last had on this model")
 
 
-@tool("load_model", "Model", "Load model", "Load a Hugging Face language model, vision-language model, image UNet or image VAE (replaces the current one).", LoadIn, long=True, kinds=None)
+@tool("load_model", "Model", "Load model", "Load a Hugging Face language model, vision-language model, image UNet, image VAE, or text-to-image or text-to-video file (replaces the current one).", LoadIn, long=True, kinds=None)
 def load_model(inp: LoadIn, ctx):
     src = inp.source.strip()
     up = db.DATA / "uploads" / src

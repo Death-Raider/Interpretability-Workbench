@@ -339,7 +339,7 @@ class ScanIn(BaseModel):
                                              "Tick to scan.")
 
 
-@tool("dit_block_scan", G, "Block scan (text to image)",
+@tool("dit_block_scan", G, "Block scan (image and video)",
       "Switch blocks off in the early, middle or late steps and measure how much the picture changes.", ScanIn,
       long=True, kinds=("dit",))
 def dit_block_scan(inp: ScanIn, ctx):

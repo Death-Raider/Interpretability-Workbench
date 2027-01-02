@@ -578,7 +578,8 @@ class ModelSession:
             from .stream import numel
             parts = self._dit["parts"]
             f = self._dit["family"]
-            video = {"video": True, "frames": f.frames, "fps": f.fps, "frame_counts": list(f.frame_counts)} if f.video else {}
+            video = {"video": True, "frames": f.frames, "fps": f.fps, "frame_counts": list(f.frame_counts), "cross": f.cross,
+                     "latent_of": [f.latent_of(t) for t in range(max(f.frame_counts))]} if f.video else {}
             return {**video, "loaded": True, "source": self.source, "class": type(self.model).__name__, "device": self.device,
                     "dtype": str(self.dtype).replace("torch.", ""), "n_layers": self.n_layers, "d_model": self.d_model,
                     "n_heads": self.n_heads, "n_kv_heads": None, "vocab": None, "params_M": round(numel(self.model) / 1e6, 1),

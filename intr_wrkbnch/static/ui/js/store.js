@@ -92,7 +92,8 @@ export function parseId(id) {
 /** Where a stack edit sits, as a short label: "L5" (language-model layer), "V5" (vision block), "proj" (the projector). Text-only models always get "L<n>". */
 export const modelKind = () => store.state.model?.kind || (store.state.model?.vlm ? 'vlm' : 'lm');
 /** Does this tool work on the loaded kind of model? ('lm' covers text and vision-language models) */
-export const kindOk = t => !t?.kinds || t.kinds.includes(['unet', 'file', 'image_vae', 'dit'].includes(modelKind()) ? modelKind() : 'lm');
+export const kindOk = t => (!t?.kinds || t.kinds.includes(['unet', 'file', 'image_vae', 'dit'].includes(modelKind()) ? modelKind() : 'lm'))
+  && (t?.video == null || modelKind() !== 'dit' || t.video === !!store.state.model?.video);     // dit: some tools are for videos or for pictures only
 /** The "layers" are named units (image UNet, image VAE). */
 export const hasUnits = s => ['unet', 'image_vae'].includes(s?.kind);
 /** A text-to-image transformer: drawn like a text model, but nothing in it reads or writes words. */

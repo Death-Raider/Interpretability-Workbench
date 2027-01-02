@@ -416,3 +416,16 @@ def test_mapped_weights_give_the_same_video(files, monkeypatch):
     monkeypatch.setattr(stream.psutil, "virtual_memory", lambda: type("V", (), {"available": 0})())
     SESSION.load(files["model"], device="cpu", dtype="float32", run=True)
     assert stream.mapping(ModelFile(files["model"])) is not None and torch.equal(make(steps=2).xs, plain.xs)
+
+
+def test_views_come_from_one_call_and_follow_the_stack(loaded, monkeypatch):
+    make()
+    calls, real = [], dit._call
+    monkeypatch.setattr(dit, "_call", lambda *a, **k: calls.append(1) or real(*a, **k))
+    got = dit.views(1)
+    assert dit.views(1) is got and len(calls) == 1
+    added, words = dit.maps(1)[0], dit.attention(1, list(range(SESSION.n_layers)))
+    assert torch.equal(got["maps"][0], added)
+    assert torch.allclose(got["words"]["maps"], words["maps"], atol=1e-6) and got["words"]["tokens"] == words["tokens"]
+    STACK.add(Intervention("scale", 1, "mlp_out", "all", {"factor": 0.0}))
+    assert not torch.equal(dit.views(1)["maps"][0], added)
