@@ -85,7 +85,7 @@ Circuits
 - `activation_patching`: two prompts, same seed, same latents. Copy layer L's output at the recorded steps from the run with prompt A into the run with prompt B, and read how far the prediction moves from B towards A:
   `1 - |patched - A|² / |B - A|²`. Heatmap layer × step; with a `region`, only those places are copied. Then the finished picture with the best layer patched at all steps.
 - `attribution_patching`, `neuron_attribution`: gradients of the same measure, on UNets. On compressed transformers: one sentence that says gradients are not available there and names the tool that answers the question by switching off parts.
-- `head_ablation_scan`: layer × head, attention over the picture or to the prompt (`attn_heads`; on a UNet the sites it has). `stack_head_curve`: the change as heads are switched off one after the other.
+- `head_ablation_scan`: layer × head, attention over the picture or to the prompt (`attn_heads`; on a UNet the sites it has). `stack_head_curve`: as on text, one factor per head of a layer, on the Stack; also on a UNet's attention units.
 - `circuit_graph`, `circuit_diff`: nodes = attention and MLP (or resnet) of each layer, strength by switching off; edges as on text where gradients exist, else left out with a note.
 - `feature_graph`, `clt_graph`, `graph_edit`: features of image SAEs, transcoders and CLTs at one place and step; the target is the prediction in a region, not a word. UNets, and DiTs where no gradient is needed.
 
