@@ -5,8 +5,10 @@ import * as THREE from '../vendor/three.module.js';
 import {store, isDit} from './store.js';
 import {api, runTool, cancelJob} from './api.js';
 import {esc, toast} from './ui.js';
+import {createParts, partLook} from './parts.js';
 
 const SIZES = [256, 320, 384, 448, 512], PX = 512;
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const GOLD = [[27, 26, 25], [106, 74, 36], [243, 196, 109], [255, 236, 196]];
 const DEFAULTS = {prompt: 'a red apple on a wooden table', negative: '', size: 256, steps: 12, guidance: 4, seed: 0};
 const phone = matchMedia('(max-width: 760px)');
@@ -162,7 +164,7 @@ function createView(el) {
 
   // the words stand beside the front picture in the model view; on a phone, and in the closer views where that picture is not drawn, they and
   // the two pictures are a card above the bar
-  const inCard = () => phone.matches || deep;
+  const inCard = () => phone.matches || deep || !!parts?.open;
   function placeWords() {
     card.hidden = !inCard() || !run;
     card.classList.toggle('float', !phone.matches);
@@ -170,6 +172,31 @@ function createView(el) {
     scene3d?.requestRender();
   }
   phone.addEventListener('change', () => { placeWords(); store.emit('sceneExtra'); }, {signal: abort.signal});
+
+  // ---------- the text encoder and the VAE decoder (js/parts.js): built inside scene.js's build, beside the ends of the model
+  let sc = null, plates = [];                                          // what the last build gave: scene.js's helpers and where things are
+  const parts = createParts({key: st.structure.model?.source, video, host: {
+    plate({x, y, z, w, h, d, part, oid, cls, off}) {
+      const look = partLook(part), colour = cls && !off ? css(cls === 'mixed' ? '--text-2' : `--${cls}`) : look.edge;
+      const m = sc.box(x, y - h / 2, z, w, h, d, new THREE.Color(colour).multiplyScalar(cls && !off ? .5 : .3), {oid, glass: true, tint: new THREE.Color(colour)});
+      if (cls) { m.userData.hl = new THREE.Color(css(cls === 'mixed' ? '--text-2' : `--${cls}`)).multiplyScalar(1.6); m.userData.edges.material.color.copy(m.userData.hl); }
+      m.userData.partClick = point => parts.click(oid, point);
+      plates.push(m); return m;
+    },
+    add: o => sc.world.add(o),
+    label: (pos, text, o) => sc.label(pos, text, {oid: o.oid, cls: o.cls, aria: o.title, under: o.under, clamp: o.fixed, prio: o.fixed ? undefined : 1}),      // fixed: never moved out of the way of another
+    // closed: beside the ends of the model; opened: a row above the pictures and the blocks, where nothing else is
+    spot: name => ({x: name === 'text' ? -9.5 : sc.xEnd + 10, y: sc.STREAM.y - 5.5, z: 0, s: 4, dir: 0, grow: 'up', rowY: sc.high + 12}),
+    rebuild: () => store.emit('sceneExtra'),
+    render: () => sc?.requestRender(),
+    frame: pts => { placeWords(); sc.frame(new THREE.Box3().setFromPoints(pts), new THREE.Vector3(-.12, .16, 1).normalize()); },
+    pose: () => sc.pose(),
+    fly: q => { placeWords(); sc.fly(q); },
+    ran: () => !!run, which: () => done() && which === 'plain' ? 'plain' : 'x', word: () => list.shown == null ? null : run?.tokens?.[list.shown],
+  }});
+  store.partAnchor = id => sc?.rect(id) ?? null;
+  store.partsEscape = () => parts.escape();
+  store.partsFold = () => parts.fold(false);
 
   // ---------- the pictures
   const load = url => {
@@ -289,7 +316,7 @@ function createView(el) {
   }
 
   // ---------- the words
-  list = wordList(words, () => { paintPictures(); scene3d?.requestRender(); });
+  list = wordList(words, () => { paintPictures(); parts.paintFaces(); scene3d?.requestRender(); });
   const buildWords = () => list.set(run?.tokens || [], 'where the picture looks at it');
 
   // ---------- a picture token -> the position number a Stack edit uses
@@ -352,7 +379,7 @@ function createView(el) {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.b === 'play') togglePlay();
     else if (b.dataset.b) { stopPlay(); goStep(step + (b.dataset.b === 'next' ? 1 : -1)); }
-    else if (b.dataset.w) { stopPlay(); which = b.dataset.w; step = nSteps(); barRead(); showStep(); }
+    else if (b.dataset.w) { stopPlay(); which = b.dataset.w; step = nSteps(); barRead(); showStep(); parts.reload(); }
   });
   slider.addEventListener('input', () => { const k = +slider.value; stopPlay(); goStep(k); });
   more.addEventListener('click', () => { const open = form.classList.toggle('dt-open'); more.setAttribute('aria-expanded', String(open)); });
@@ -397,12 +424,14 @@ function createView(el) {
       if (fresh) for (const k of keys) form.elements[k].value = run[k] ?? first(k);
     }
     buildWords(); placeWords(); estimate(); barRead(); showStep(); scene3d?.paintMaps();
+    if (run) parts.refresh(key);
     if (run && made && !matchMedia('(prefers-reduced-motion: reduce)').matches) startClip();      // a new video plays by itself
   }
 
   // ---------- the 3D part: scene.js calls build() inside its own build
   store.sceneExtra = {
-    build({world, label, pick, modelOnly, detail, xEnd, layout, SLAB, STREAM, requestRender, legend}) {
+    build(helpers) {
+      const {world, label, pick, modelOnly, detail, xEnd, layout, SLAB, STREAM, requestRender, legend} = helpers;
       const S = Math.max(18, Math.min(56, xEnd * .13)), front = -12 - S / 2, back = xEnd + 13 + S / 2;
       const board = (c, x, oid) => {
         const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
@@ -453,8 +482,11 @@ function createView(el) {
         ...(video ? [['#8b867c', 'Latent frame', 'the model works on a few frames together: one map serves them all']] : []),
         ['#8b867c', 'Front picture', video ? 'the shown frame at this step, with the prompt\'s words beside it: hover a word to see where the video looks at it, click to keep it' : 'the picture at this step, with the prompt\'s words beside it: hover a word to see where the picture looks at it, click to keep it'],
         ['#8b867c', 'Back picture', video ? 'the same frame of what the model is heading for: its guess at the finished video' : 'what the model is heading for: its guess at the finished picture']]});
+      sc = {...helpers, high: Math.max(SLAB.h, S + 2)}; plates = [];
+      parts.build();
+      legend.push(...parts.legend());
       paintMaps(); requestAnimationFrame(() => { if (!dead) paintPictures(); });
-      return {top: STREAM.y + 16, boxes: scene3d.boxes};
+      return {top: STREAM.y + 16, boxes: [...scene3d.boxes, ...(small ? plates.map(m => new THREE.Box3().setFromObject(m)) : [])]};
     },
     /** After the level of detail was applied: a face with no map stays hidden. */
     level(model) {
@@ -479,7 +511,7 @@ function createView(el) {
   };
   store.emit('sceneExtra');
 
-  on('stack', () => { estimate(); barRead(); });
+  on('stack', () => { estimate(); barRead(); if (st.model?.kind === 'dit') refresh(); });   // an edit of the VAE alone makes a new picture without a run
   on('jobs', () => { if (!busy && !(st.jobs || []).some(j => j.status === 'running')) refresh(); });
   on('runs', () => refresh());
   window.addEventListener('wb:toolresult', () => refresh(), {signal: abort.signal});
@@ -488,7 +520,7 @@ function createView(el) {
   return {destroy() {
     dead = true; abort.abort(); offs.forEach(f => f()); dockSize.disconnect();
     clearTimeout(playTimer); clearTimeout(goTimer); clearTimeout(clipTimer); clipOn = false;
-    store.sceneExtra = null; scene3d = null;
+    store.sceneExtra = null; scene3d = null; parts.destroy(); store.partAnchor = store.partsEscape = store.partsFold = null;
     root.remove(); words.remove(); el.classList.remove('dit-on'); el.style.removeProperty('--dt-h');
     store.emit('sceneExtra');
   }};

@@ -354,7 +354,7 @@ def vae_maps(which: str = "x") -> dict:
         for i, a in enumerate(maps):
             if max(a.shape) > MAP:
                 a = torch.nn.functional.interpolate(a[None, None], size=(MAP, MAP), mode="area")[0, 0]
-            lo, hi = float(a.min()), float(a.max())
+            lo, hi = float(a.min()), float(a.quantile(.99))          # a few hot pixels would darken the rest
             u8 = ((a - lo) / max(hi - lo, 1e-12) * 255).round().clamp(0, 255).byte()
             units.append({"index": i, "h": a.shape[0], "w": a.shape[1], "lo": lo, "hi": hi,
                           "data": base64.b64encode(u8.contiguous().numpy().tobytes()).decode()})
