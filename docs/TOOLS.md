@@ -3924,7 +3924,7 @@ r = iwb.run("image_vae_scan")
 
 **Returns**
 
-- **text**: Vector id, layer, raw norm, separation (d' and accuracy, or the plain gap when there is one example per side), the cosine if compare_to is set, and one summary line when several layers were made.
+- **text**: Vector id, layer, raw norm, separation (d' and accuracy, or the plain gap when there is one example per side), the cosine if compare_to is set, and one summary line when several layers were made. On pictures, also the strength to start steering with.
 - **table**: One row per rank (top_tokens rows): rank, top token (+direction), its logit, bottom token (-direction), its logit. These come from the loaded model's unembedding. Only with several layers: one row per layer with layer, vector id, d', accuracy and raw norm.
 - **plots**: 1) Overlaid histogram of the projections of group A and group B at the main layer. 2) Only with several layers: lines of d' and best-threshold accuracy per layer.
 - **data**: artifact (int), direction ('vector:<id>'), dprime (float or None), accuracy (float), mean_a and mean_b (floats), cosine (float or None), raw_norm (float), layers (dict per layer string: artifact, direction, dprime, accuracy).

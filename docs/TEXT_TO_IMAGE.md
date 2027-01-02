@@ -72,6 +72,6 @@ The Stack works as on a text model: add or remove a direction, scale or zero neu
 
 ## Not yet
 
-- Training an SAE, a VAE or a transcoder on these blocks, and patching between two runs.
+- Training a VAE or a transcoder on these blocks, and patching between two runs. SAEs and steering work since 2.0.1: [IMAGE_TOOLS.md](IMAGE_TOOLS.md).
 - Logit lens, residual matrix and token tools: an image transformer has no output words.
 - Editing an existing picture, and sizes above 512 px.
