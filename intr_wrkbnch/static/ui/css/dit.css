@@ -57,3 +57,22 @@
   .dt-est { flex-basis: 100%; }
   .dt-slider { flex-basis: 40%; }
 }
+
+/* video: a second slider row for the frame, each row named */
+.sl.dt-name, .dt-card figcaption { white-space: pre-line; text-align: center; }
+.dt-lab { flex: none; width: 5ch; color: var(--text-3); font-size: var(--fs-xs); }
+.dt-fread { min-width: 8ch; }
+.dt-frames .dt-fslider { flex-basis: 160px; }
+.dt-save { flex: none; height: 30px; font-size: var(--fs-xs); }
+.dt-save[hidden] { display: none; }
+@media (max-width: 760px) {
+  .dt-video .dt-steps, .dt-video .dt-frames { column-gap: var(--sp-1); }
+  .dt-video .dt-steps button, .dt-video .dt-frames button { min-height: 36px; min-width: 36px; }
+  .dt-video .dt-slider { height: 36px; flex: 1 1 60px; }
+  .dt-video .dt-read { min-width: 7ch; font-size: var(--fs-xs); white-space: normal; }
+  .dt-video .dt-save { height: 36px; }
+  .dt-video .dt-card canvas { max-width: 15dvh; }                   /* the two slider rows need room */
+  .dt-video .dt-card .dt-words { max-height: 76px; }
+  .dt-video .dt-card .dt-words button { min-height: 36px; min-width: 36px; }
+  .dt-video .dt-bar:not(.dt-open):has(.dt-steps:not([hidden])) .dt-est { display: none; }      /* after a run it is under Settings */
+}

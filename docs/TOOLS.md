@@ -189,6 +189,13 @@ Checked and found the same: seeds, sampling (`do_sample`, `temperature`), and th
 | [`word_maps`](#word_maps-word-maps) | Takes the kept run, or makes one |
 | [`dit_block_scan`](#dit_block_scan-block-scan-text-to-image) | Makes the picture once, then for every n-th block and each third of the run makes it again from the same noise with that block (or its attention or MLP) bypassed in those steps, and measures the RMS change of the final latent |
 
+**Text to video**
+
+| Tool | What it does |
+|---|---|
+| [`text_to_video`](#text_to_video-text-to-video) | Encodes the prompt, starts from noise made from the seed and runs the video transformer for the given number of steps under the Stack, then decodes the final latent with the video VAE |
+| [`frame_maps`](#frame_maps-frame-maps) | Takes the kept run, or makes one |
+
 **MoE**
 
 | Tool | What it does |
@@ -994,7 +1001,7 @@ A list of the interventions that were added (id, kind, layer, site). Viewing, di
 |---|---|---|---|
 | `kind` | one of: add, set_proj, ablate_dir, scale, zero, set_dims, patch, sae_clamp, ablate_heads, sae_edge, clt_replace, clt_clamp, expert_scale | `add` |  |
 | `layers` | text | `14` | '14' \| '20-27' \| '3,10' \| 'all' Only when kind = add or set_proj or ablate_dir or scale or zero or set_dims or patch or sae_clamp or ablate_heads or clt_clamp or expert_scale. |
-| `site` | one of: resid_post, resid_pre, attn_out, mlp_out, attn_heads, mlp_neurons, vis_resid_post, vis_resid_pre, vis_attn_out, vis_mlp_in, vis_mlp_out, vis_mlp_neurons, vis_attn_heads, proj_out | `resid_post` | Only when kind = add or set_proj or ablate_dir or scale or zero or set_dims or patch or sae_clamp or ablate_heads. |
+| `site` | one of: resid_post, resid_pre, attn_out, mlp_out, attn_heads, mlp_neurons, cross_out, vis_resid_post, vis_resid_pre, vis_attn_out, vis_mlp_in, vis_mlp_out, vis_mlp_neurons, vis_attn_heads, proj_out | `resid_post` | Only when kind = add or set_proj or ablate_dir or scale or zero or set_dims or patch or sae_clamp or ablate_heads. |
 | `positions` | text | `all` | all \| last \| prompt \| gen \| image \| text \| 3,4,-1 (image / text: the image tokens / every other token, vision-language models) |
 | `direction` | text | `random` | vector:&lt;id> \| sae:&lt;id>:&lt;feature> (an SAE feature's decoder direction) \| random[:seed] \| dim:&lt;i> \| paste Only when kind = add or set_proj or ablate_dir. Dropdown, filled from saved vectors and SAE feature directions; the app fills the first one in when the field is empty. |
 | `pasted` | text | blank | numbers when direction = paste Only when direction = paste and kind = add or set_proj or ablate_dir. |
@@ -3142,13 +3149,13 @@ r = iwb.run("text_to_image", prompt="a red apple on a wooden table", size=256, s
 
 **How to read the output**
 
-Left to right from noisy to finished. The curve is the RMS distance of each predicted latent from the final one.
+Left to right from noisy to finished; on a video model one strip of frames per step. The curve is the RMS distance of each predicted latent from the final one.
 
 **Inputs**
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
-| `prompt` | text | blank | blank = use the last picture (one is made if there is none); with a prompt, make a new one first (256 px, 12 steps) |
+| `prompt` | text | blank | blank = use the last picture or video (one is made if there is none); with a prompt, make a new one first (256 px; pictures 12 steps, videos 8 steps and 17 frames) |
 | `seed` | whole number, at least 0, at most 9223372036854775807 | `0` | seed of the starting noise; the same seed gives the same picture |
 | `at` | text | blank | steps to show, e.g. 0,3,8-11 (0 = noisiest); blank = 6 spread over the run |
 
@@ -3192,7 +3199,7 @@ One map per token, brighter = more, each with its own scale. The table gives the
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
-| `prompt` | text | blank | blank = use the last picture (one is made if there is none); with a prompt, make a new one first (256 px, 12 steps) |
+| `prompt` | text | blank | blank = use the last picture or video (one is made if there is none); with a prompt, make a new one first (256 px; pictures 12 steps, videos 8 steps and 17 frames) |
 | `seed` | whole number, at least 0, at most 9223372036854775807 | `0` | seed of the starting noise; the same seed gives the same picture |
 | `words` | text | blank | prompt tokens to map: numbers, ranges or the word itself, e.g. apple,3,5-7; blank = all |
 | `blocks` | text | blank | blocks to average over, e.g. 0-31 or 8-20; blank = all |
@@ -3266,6 +3273,100 @@ Heatmap: blocks (down) against parts of the run (across); bright = switching it 
 import interpretability_workbench as iwb
 
 r = iwb.run("dit_block_scan", part="attn", stride=4, confirm=False)
+```
+
+## Text to video
+
+### `text_to_video`: Text to video
+
+**In the app:** Text to video > Text to video · **Works on:** text-to-image transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+
+**What it does.** Encodes the prompt, starts from noise made from the seed and runs the video transformer for the given number of steps under the Stack, then decodes the final latent with the video VAE. The sound stream the model also makes is thrown away. With compare_stack on and an enabled Stack item, it also runs the same noise without the Stack.
+
+**When to use it**
+
+- The first run after loading a text-to-video transformer. The newest video is kept: it is what the model view, **Step lens**, **Word maps** and **Frame maps** show.
+- Seeing what an edit does to the video.
+
+**How to read the output**
+
+A strip of at most 9 frames, each with its number. With a Stack: plain above, edited below, then |difference| (scaled so the largest change is white) and the RMS difference of every frame. The sound the model also makes is thrown away.
+
+**Inputs**
+
+| Name | Type | Default | Meaning |
+|---|---|---|---|
+| `prompt` | text | `A red fox walks through fresh snow, daylight` | what the video should show |
+| `size` | whole number, at least 256, at most 512 | `256` | side of the square frames in pixels, a multiple of 32; larger is slower |
+| `frames` | whole number, at least 9, at most 49 | `17` | frames of the video at 24 per second: 9, 17, 25, 33, 41 or 49; more is slower |
+| `steps` | whole number, at least 1, at most 100 | `8` | number of denoising steps (1-100); the model is made for 8 |
+| `seed` | whole number, at least 0, at most 9223372036854775807 | `0` | seed of the starting noise; the same seed gives the same picture |
+| `compare_stack` | yes/no | yes | with an active Stack, also make the plain video from the same noise and show the difference |
+
+**Returns**
+
+- **text**: Size, frames, seed, steps and time, and with a Stack the RMS difference from the plain video.
+- **table**: With a plain video: frame, rms difference.
+- **plots**: A strip of at most 9 frames. With compare_stack and a Stack: plain above edited, |difference|, and the difference per frame.
+- **data**: prompt, size, frames, fps, steps, seed, stack_edits, seconds and, with a plain video, rms_difference and rms_per_frame.
+
+**Changes.** Replaces the kept run, which the model view, dit_step_lens, word_maps and frame_maps read. To undo, run the earlier prompt and seed again.
+
+**Stack.** Runs both with and without.
+
+**Run it in the app.** Open Tools > Text to video > Text to video, set `prompt` to `A red fox walks through fresh snow, daylight`, `size` to `256`, `frames` to `17`, `steps` to `8`, `seed` to `0`, then press Run.
+
+**Run it in code.**
+
+```python
+import interpretability_workbench as iwb
+
+r = iwb.run("text_to_video", prompt="A red fox walks through fresh snow, daylight", size=256, frames=17, steps=8, seed=0)
+```
+
+### `frame_maps`: Frame maps
+
+**In the app:** Text to video > Frame maps · **Works on:** text-to-image transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+
+**What it does.** Takes the kept run, or makes one. For each chosen step it replays one model call and reads the self-attention weights of the chosen blocks, summed over the tokens of the looked-at latent frame and averaged over heads, the looking frame's tokens and the steps.
+
+**When to use it**
+
+- Seeing which blocks tie the frames together and which work inside one frame.
+- Finding blocks to switch off when you study motion.
+
+**How to read the output**
+
+In a map the row looks at the column, and each row adds up to 1. The second map has one line per block. The table gives the share a frame puts on itself, and what the later frames put on the first. Attention shows where information could come from, not that it caused anything.
+
+**Inputs**
+
+| Name | Type | Default | Meaning |
+|---|---|---|---|
+| `prompt` | text | blank | blank = use the last picture or video (one is made if there is none); with a prompt, make a new one first (256 px; pictures 12 steps, videos 8 steps and 17 frames) |
+| `seed` | whole number, at least 0, at most 9223372036854775807 | `0` | seed of the starting noise; the same seed gives the same picture |
+| `blocks` | text | blank | blocks to show, e.g. 0-47 or 8-20; blank = all |
+| `at` | text | blank | steps to average over, e.g. 4 or 2-6; blank = 3 spread over the run. One model call per step |
+
+**Returns**
+
+- **text**: The number of blocks, the steps, the latent frames and the run they come from.
+- **table**: block, share on its own latent frame (%), what later frames put on the first (%).
+- **plots**: The video, the mean latent frame by latent frame map, and one row per block.
+- **data**: blocks, steps, latent_frames and maps (block, from, to).
+
+**Changes.** Nothing when it reads the kept run. With a prompt, or without a run, it makes a new kept run.
+
+**Stack.** Replays under the live Stack when the kept run was made with it.
+
+**Run it in the app.** Open Tools > Text to video > Frame maps, set `blocks` to `0-47`, then press Run.
+
+**Run it in code.**
+
+```python
+import interpretability_workbench as iwb
+
+r = iwb.run("frame_maps", blocks="0-47")
 ```
 
 ## MoE
@@ -5407,7 +5508,7 @@ One cell per patch; hover for the value. The norm's colour scale is clipped at t
 |---|---|---|---|
 | `prompt` | text | `&lt;image> What is in this picture?` | must contain &lt;image> (the first image in it is read) |
 | `chat` | yes/no | yes | wrap in the chat template, as the model is used |
-| `site` | one of: resid_post, resid_pre, attn_out, mlp_out, attn_heads, mlp_neurons, vis_resid_post, vis_resid_pre, vis_attn_out, vis_mlp_in, vis_mlp_out, vis_mlp_neurons, vis_attn_heads, proj_out | `vis_resid_post` | decoder sites are read at the image tokens; vis_* sites on the vision encoder's patches; proj_out = the projector's output |
+| `site` | one of: resid_post, resid_pre, attn_out, mlp_out, attn_heads, mlp_neurons, cross_out, vis_resid_post, vis_resid_pre, vis_attn_out, vis_mlp_in, vis_mlp_out, vis_mlp_neurons, vis_attn_heads, proj_out | `vis_resid_post` | decoder sites are read at the image tokens; vis_* sites on the vision encoder's patches; proj_out = the projector's output |
 | `layer` | whole number | `-1` | layer of the site (-1 = the last); ignored for proj_out |
 | `unit` | whole number | `-1` | one coordinate (neuron / dimension) of the site to draw; -1 = the norm of the whole vector |
 | `use_stack` | yes/no | yes |  |

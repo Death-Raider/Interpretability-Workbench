@@ -107,7 +107,7 @@ export function buildFileInfo(w, h) {
 }
 // what can be run: a VAE of a known layout, or a text-to-image model whose other parts are found. Asked once per opened file.
 const RUN = {image_vae: ['Run this VAE', 'Load the file as an image VAE: encode a picture, look inside, edit the latent'],
-  dit: ['Run this model', 'Load the file as a text-to-image model: make pictures from a prompt, look inside, edit']};
+  dit: ['Run this model', 'Load the file as a text-to-image or text-to-video model: run it from a prompt, look inside, edit']};
 const asked = new Map();
 function canRun(source) {
   if (!asked.has(source)) asked.set(source, api('/api/modelfile/can_run').catch(() => { asked.delete(source); return null; }));

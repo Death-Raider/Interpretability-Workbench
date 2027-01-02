@@ -1340,7 +1340,7 @@ def dit_clip(which: str = "x"):
 def dit_maps(step: int = 0, f: int = 0):
     """RMS of what each block adds to the stream: per picture token as 8-bit, per prompt token as numbers.
     Video: the tokens of latent frame f (no prompt tokens: "text" holds empty lists)."""
-    added, text = _need_dit().maps(step)
+    added, text = _need_dit().views(step)["maps"]
     blocks = _unit_maps({(l, ""): _latent_frame(a, f)[None] for l, a in enumerate(added)}, [(l, "") for l in range(len(added))])
     return {"step": step, "blocks": blocks, "text": text.tolist()}
 
@@ -1355,7 +1355,7 @@ def dit_words(step: int = 0, layers: str = "", f: int = 0):
     if layers.strip() and not m:
         raise HTTPException(400, f"layers must look like 3 or 8-20, got {layers!r}")
     chosen = list(range(int(m[1]), int(m[2] or m[1]) + 1)) if m else list(range(SESSION.n_layers))
-    got = dit.attention(step, chosen)
+    got = dit.views(step)["words"] if len(chosen) == SESSION.n_layers else dit.attention(step, chosen)
     maps = []
     for t, a in enumerate(got["maps"]):
         lo, hi = float(a.min()), float(a.flatten().quantile(.98))      # a single hot patch would hide the rest

@@ -273,6 +273,7 @@ class Run:                      # tensors on the CPU
 LAST: Run | None = None
 VERSION = 0                     # bumped whenever LAST changes (clients key their image caches on it)
 _PNG: dict = {}
+_VIEWS: dict = {}               # (version, step, the Stack) -> views()
 _VIDEO: dict = {}               # (version, step, which) -> (frames, H, W, 3) uint8: decoding a video takes seconds
 
 
@@ -282,6 +283,7 @@ def reset():
     LAST, _VAE = None, None
     _PNG.clear()
     _VIDEO.clear()
+    _VIEWS.clear()
     _TEXT.clear()
     VERSION += 1
 
@@ -440,13 +442,36 @@ def features(step: int, pairs: list[tuple[int, str]], which: str = "cond", use_s
         return {p: cap[p][0][0] for p in pairs}
 
 
+def views(step: int) -> dict:
+    """What the 3-D view shows of a step, from one model call and remembered: {"maps": maps(), "words": attention() over all
+    blocks}. A video asks for it once per latent frame."""
+    with SESSION.lock:
+        current()
+        key = (VERSION, step, repr(STACK.describe()))
+        if key not in _VIEWS:
+            words: dict = {}
+            added = maps(step, words)
+            while len(_VIEWS) > 63:
+                _VIEWS.pop(next(iter(_VIEWS)))
+            _VIEWS[key] = {"maps": added, "words": words}
+        return _VIEWS[key]
+
+
 @torch.no_grad()
-def maps(step: int) -> tuple[torch.Tensor, torch.Tensor]:
+def maps(step: int, words: dict | None = None) -> tuple[torch.Tensor, torch.Tensor]:
     """RMS of what each block adds to the stream: (blocks, *grid) for the picture tokens, (blocks, prompt tokens);
-    a video model's stream holds no prompt tokens."""
+    a video model's stream holds no prompt tokens. words: filled with what attention() returns for all blocks."""
     with SESSION.lock:
         run = current()
         n, T = SESSION.n_layers, 0 if family().video else len(run.emb)
+        total: list = []
+
+        def add(p):
+            total[:] = [total[0] + p if total else p]
+
+        def watch():
+            return [h for b in SESSION.layers for h in family().watch_attention(b, run.grid, list(range(len(run.tokens))), add)]
+
         before, out = [None] * n, [None] * n
 
         def pre(h, l):
@@ -457,7 +482,10 @@ def maps(step: int) -> tuple[torch.Tensor, torch.Tensor]:
             before[l] = None
 
         taps = [(l, site, lambda h, l=l, fn=fn: fn(h, l)) for l in range(n) for site, fn in (("resid_pre", pre), ("resid_post", post))]
-        _replay(step, "cond", None, capture=taps)
+        _replay(step, "cond", None, capture=taps, watch=watch if words is not None else None)
+        if words is not None:
+            words.update(tokens=run.tokens, h=run.grid[-2], w=run.grid[-1],
+                         maps=(total[0] / n).T.reshape(len(run.tokens), *run.grid))
         rms = torch.stack(out)
         return rms[:, T:].reshape(n, *run.grid), rms[:, :T]
 
