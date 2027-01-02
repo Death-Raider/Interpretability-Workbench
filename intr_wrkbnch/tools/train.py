@@ -208,7 +208,7 @@ class DistilIn(BaseModel):
     chat: bool = Field(False, description="wrap training and anchor prompts in the chat template, as the model is used in "
                                           "chat (raise max_length to about 160 so the template is not cut off)",
                        json_schema_extra=LM)
-    n_train: int = 400
+    n_train: int = Field(400, json_schema_extra={"picture_default": DISTIL_PROMPTS})
     layers: str = Field("auto", description="LoRA layers: auto = from the first edited layer to the last layer | '10-20'")
     modules: str = Field("o,gate,up,down", description="any of q,k,v,o,gate,up,down", json_schema_extra=LM)
     rank: int = Field(1, description="1-2 is enough: the overnight sweep found rank 1 reproduces the edit as well as rank 8, with less drift")
@@ -820,19 +820,21 @@ class CompareIn(BaseModel):
                                        "attached LoRAs")
     prompts: str = Field(PROMPTS, description="one prompt per line; for prompts of several lines, separate them with a "
                                               "line holding only ---", json_schema_extra={"multiline": True, **NO_STACK})
-    chat: bool = Field(True, description="put each prompt in the chat template", json_schema_extra=NO_STACK)
+    chat: bool = Field(True, description="put each prompt in the chat template", json_schema_extra={**NO_STACK, **LM})
     n_texts: int = Field(16, description="texts from anchor_dataset used to measure how much the predictions change "
-                                         "(0 = skip)", json_schema_extra=NO_STACK)
-    train_dataset: str = Field("corpus_mix", json_schema_extra={"choices": "datasets", **WITH_STACK})
+                                         "(0 = skip)", json_schema_extra={**NO_STACK, **LM})
+    train_dataset: str = Field("corpus_mix", json_schema_extra={"choices": "datasets", **WITH_STACK, **LM})
     anchor_dataset: str = Field("alpaca_small", description="unrelated texts: with a stack the anchor set used in "
                                 "training, without one the texts the predictions are compared on",
-                                json_schema_extra={"choices": "datasets"})
+                                json_schema_extra={"choices": "datasets", **LM})
     n_train: int = Field(400, description="same as in training, so the held-out split is the same",
-                         json_schema_extra=WITH_STACK)
-    max_length: int = Field(48, description="tokens read per text")
-    new_tokens: int = Field(24, description="answer length (with a stack: continuation length for the generation-side metric)")
-    n_prompts: int = Field(24, description="held-out prompts used for the continuation metric", json_schema_extra=WITH_STACK)
-    safety: bool = Field(False, description="also run safety_eval per LoRA (~70 s each)", json_schema_extra=WITH_STACK)
+                         json_schema_extra={**WITH_STACK, **LM})
+    max_length: int = Field(48, description="tokens read per text", json_schema_extra=LM)
+    new_tokens: int = Field(24, description="answer length (with a stack: continuation length for the generation-side metric)",
+                            json_schema_extra=LM)
+    n_prompts: int = Field(24, description="held-out prompts used for the continuation metric",
+                           json_schema_extra={**WITH_STACK, **LM})
+    safety: bool = Field(False, description="also run safety_eval per LoRA (~70 s each)", json_schema_extra={**WITH_STACK, **LM})
     steps: int = Field(0, ge=0, description="denoising steps of each picture (0 = the model's own)", json_schema_extra=PICTURE)
     size: int = Field(0, ge=0, description="side of the pictures in pixels (0 = the model's own; transformers: 256)",
                       json_schema_extra=PICTURE)

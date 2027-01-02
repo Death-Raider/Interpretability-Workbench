@@ -95,7 +95,39 @@ export const modelKind = () => store.state.model?.kind || (store.state.model?.vl
 /** Which side's form fields apply (a schema field's "on"): 'lm', 'picture' (image UNet, image transformer) or neither. */
 export const modelSide = () => ({lm: 'lm', vlm: 'lm', unet: 'picture', dit: 'picture'})[modelKind()];
 export const otherSide = p => !!p?.on && p.on !== modelSide();
-/** The tools that work at one point (layer, site) of a picture model, as inspector actions. The SAE ones once an SAE was trained at that layer. */
+/** Layers (first and last) a trained artifact reads or writes, from its metadata. */
+export function artLayers(a) {
+  const m = a.meta || {}, l = m.layers;
+  if (a.type === 'crosscoder') return (m.sources || []).map(s => +(Array.isArray(s) ? s[0] : typeof s === 'string' ? parseInt(s, 10) : s.layer));
+  if (a.type === 'clt') { const ns = Array.isArray(l) ? l.map(Number) : String(l || '').split(/[-,\s]+/).map(Number); return ns.length ? Array.from({length: Math.max(...ns) - Math.min(...ns) + 1}, (_, i) => Math.min(...ns) + i) : []; }
+  return [m.layer, m.out_layer].filter(x => x != null && +x >= 0).map(Number);
+}
+/** 'D0.0, M.0': where a UNet's trained block sits (its units are named, and the UNet view lists it here instead of drawing it). */
+export const unitsText = a => a.model === store.state.model?.source && modelKind() === 'unet' ? [...new Set(artLayers(a))].map(l => unitOf(l)?.label ?? `unit ${l}`).join(', ') : '';
+/** The next or previous layer on the same grid (a UNet unit: same resolution and width), as [first, second]; null = none. */
+function neighbours(L) {
+  const ls = store.state.structure?.layers || [], same = (a, b) => ls[a] && ls[b] && (!ls[a].unit || ['res', 'ch_out'].every(k => ls[a].unit[k] === ls[b].unit?.[k]));
+  return same(L, L + 1) ? [L, L + 1] : same(L - 1, L) ? [L - 1, L] : null;
+}
+/** Training a block at (L, site), and the tools of the blocks already trained there. `group` = the fold the button goes into. */
+function coderActions(L, site) {
+  const unet = modelKind() === 'unet', src = store.state.model.source, mine = type => (store.state.artifacts?.[type] || []).filter(a => a.model === src && artLayers(a).includes(L)).sort((a, b) => b.id - a.id);
+  const vaeSite = unet ? 'block_out' : ['resid_post', 'attn_out', 'mlp_out'].includes(site) ? site : null, near = neighbours(L);
+  const train = (tool, inputs) => ({tool, group: 'Train a block here', inputs}), use = (tool, inputs, label) => ({tool, group: 'Trained blocks here', inputs, label});
+  const stack = (label, inputs) => ({tool: 'stack_add', label, inputs: {steps: '', ...inputs}});
+  const [tc] = mine('transcoder'), [cc] = mine('crosscoder'), [clt] = mine('clt'), [vae] = mine('vae'), [sae] = mine('sae');
+  const onePoint = vae && (!vae.meta.out_site || ['same', vae.meta.in_site].includes(vae.meta.out_site)) && !(vae.meta.out_layer >= 0 && vae.meta.out_layer != vae.meta.layer);
+  return [train('train_transcoder', {layer: L}), ...(vaeSite ? [train('train_vae', {layer: L, in_site: vaeSite, out_site: 'same'}), train('vae_size_sweep', {layer: L, in_site: vaeSite, out_site: 'same'})] : []),
+    ...(near ? [train('train_crosscoder', {sources: near.map(l => `${l} ${unet ? 'block_out' : 'resid_post'} base`).join('\n')}), train('train_clt', {layers: near.join('-')})] : []),
+    ...(sae ? [use('sae_feature_report', {sae: sae.id})] : []),
+    ...(tc ? [use('transcoder_features', {transcoder: tc.id}), stack(`Stack: replace with transcoder #${tc.id}`, {kind: 'tc_replace', transcoder: tc.id})] : []),
+    ...(cc ? [use('crosscoder_features', {crosscoder: cc.id})] : []),
+    ...(clt ? [use('clt_features', {clt: clt.id}), use('clt_feature_report', {clt: clt.id, layer: L}), stack(`Stack: replace with CLT #${clt.id}`, {kind: 'clt_replace', clt: clt.id}),
+      stack(`Stack: clamp a feature of CLT #${clt.id}`, {kind: 'clt_clamp', clt: clt.id, layers: String(L)})] : []),
+    ...(vae ? [use('stack_vae', {vae: vae.id}), use('vae_trajectory', {vae: vae.id}), ...(onePoint ? [use('vae_steer', {vae: vae.id}), use('latent_map', {vae: vae.id})] : []),
+      use('compare_coders', {vae: vae.id, sae: 0, transcoder: 0})] : [])];
+}
+/** The tools that work at one point (layer, site) of a picture model, as inspector actions. The ones of a trained artifact once one exists at that layer. */
 export function pointActions(L, site) {
   if (modelSide() !== 'picture' || store.state.model?.video) return [];
   const dirSite = {block_in: 'resid_pre', block_out: 'resid_post', res_out: 'mlp_out', resid_post: 'resid_post', attn_out: 'attn_out', mlp_out: 'mlp_out'}[site];
@@ -104,7 +136,8 @@ export function pointActions(L, site) {
   return [{tool: 'collect_activations', inputs: {layer: L, site}},
     ...(dirSite ? [{tool: 'make_direction', inputs: {layer: L, site: dirSite}}, {tool: 'steer_sweep', inputs: {layers: String(L)}}, {tool: 'steer_curve', inputs: {layers: String(L)}}] : []),
     ...(sae ? [{tool: 'feature_browser', inputs: {sae: sae.id, acts: sae.meta.acts_artifact}}, {tool: 'feature_search', inputs: {sae: sae.id}},
-      {tool: 'stack_add', label: `Stack: clamp a feature of SAE #${sae.id}`, inputs: {kind: 'sae_clamp', sae: sae.id, layers: String(L), site: sae.meta.site, steps: ''}}] : [])];
+      {tool: 'stack_add', label: `Stack: clamp a feature of SAE #${sae.id}`, inputs: {kind: 'sae_clamp', sae: sae.id, layers: String(L), site: sae.meta.site, steps: ''}}] : []),
+    ...coderActions(L, site)];
 }
 /** Does this tool work on the loaded kind of model? ('lm' covers text and vision-language models) */
 export const kindOk = t => (!t?.kinds || t.kinds.includes(['unet', 'file', 'image_vae', 'dit'].includes(modelKind()) ? modelKind() : 'lm'))

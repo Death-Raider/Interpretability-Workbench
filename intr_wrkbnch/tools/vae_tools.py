@@ -73,7 +73,7 @@ class _Train(BaseModel):
                          json_schema_extra={"choices": "datasets"})
     n_texts: int = Field(1500, ge=1, description=f"texts (vision sites: pictures; UNet: pictures to denoise, at most {UNET_PICTURES})")
     max_tokens: int = Field(60000, ge=2, description="tokens (image patches, UNet pixels) to train on")
-    max_length: int = 64
+    max_length: int = Field(64, json_schema_extra=LM)
     hidden: int = Field(512, ge=0, description="width of the one hidden layer of encoder and decoder; 0 = a linear VAE")
     beta: float = Field(0.3, ge=0, description="weight of the KL term; higher = a smoother latent that keeps less")
     warmup: float = Field(0.3, ge=0, le=1, description="share of the steps over which beta rises from 0")

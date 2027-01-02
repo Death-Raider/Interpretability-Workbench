@@ -135,7 +135,7 @@ function fitFigure(plot, width) {
 
 /** Render a tool result ({text, table, table2, tables[], plots[], data, artifacts[], run_id, error, trace}) into el. */
 export function renderResult(r, el, labelAt) {
-  if (r.data?.kind === 'latent_map' && !r.error) return padResult(r, el);
+  if (['latent_map', 'latent_map_picture'].includes(r.data?.kind) && !r.error) return padResult(r, el);
   let h = '';
   if (r.run_id) h += `<p class="faint rx-meta">run #${esc(r.run_id)}${r.status ? ` · ${esc(r.status)}` : ''}</p>`;
   if (r.error) h += `<p class="err">${esc(r.error)}</p>` + (r.trace ? `<details><summary>trace</summary><pre>${esc(r.trace)}</pre></details>` : '');
@@ -229,6 +229,10 @@ function fitPicture(tool, props) {
     const nums = String(out[k]?.default ?? '').match(/^\d[\d\s,-]*$/)?.[0].match(/\d+/g)?.map(Number);
     if (nums && (unet ? nums.some(v => v > 0) : Math.max(...nums) >= n)) out[k] = {...out[k], default: k === 'layer' ? mid : String(mid)};
   }
+  const L = mid ?? 0, pair = [...Array(n - 1).keys()].sort((a, b) => Math.abs(a - L) - Math.abs(b - L)).find(a => !unet || ['res', 'ch_in', 'ch_out'].every(k => s.layers[a].unit?.[k] === s.layers[a + 1].unit?.[k])) ?? L;
+  if (out.layers && tool.name === 'train_clt') out.layers = {...out.layers, default: n > 1 ? `${pair}-${pair + 1}` : '0'};     // neighbours on one grid
+  if (out.sources) out.sources = {...out.sources, default: [pair, Math.min(n - 1, pair + 1)].map(l => `${l} ${unet ? 'block_out' : 'resid_post'} base`).join('\n')};
+  if (unet && tool.name === 'train_transcoder') for (const k of ['in_site', 'out_site']) if (out[k]?.unet_enum) out[k] = {...out[k], enum: out[k].unet_enum};
   const p = out.site;
   if (unet && p?.unet_enum && !['train_vae', 'vae_size_sweep'].includes(tool.name)) {
     const list = p.unet_enum.filter(v => !['cross_out', 'ff_out'].includes(v) || v in (s.sites || {}));
@@ -288,7 +292,7 @@ function forModel(tool) {
     return out;
   }
   if (tool.name !== 'stack_add') return props;
-  const kinds = ['add', 'set_proj', 'ablate_dir', 'scale', 'zero', 'set_dims', 'ablate_heads', ...(s.kind === 'unet' ? ['sae_clamp'] : [])], out = {...props};
+  const kinds = ['add', 'set_proj', 'ablate_dir', 'scale', 'zero', 'set_dims', 'ablate_heads', ...(s.kind === 'unet' ? ['sae_clamp', 'tc_replace', 'clt_replace', 'clt_clamp'] : [])], out = {...props};
   const has = v => !['cross_out', 'ff_out'].includes(v) || v in (s.sites || {});       // a text-guided UNet's own
   if (out.site) out.site = {...out.site, enum: (out.site.unet_enum || Object.keys(s.sites || {})).filter(has), default: 'block_out', description: 'where in the unit'};
   if (out.kind?.enum) out.kind = {...out.kind, enum: out.kind.enum.filter(k => kinds.includes(k))};
@@ -341,7 +345,7 @@ function wireSide(f, tool) {
     for (const [k, p] of Object.entries(forKind(tool))) {
       const el = f.elements.namedItem(k); if (!el) continue;
       el.closest('.tf-row')?.classList.toggle('tf-noside', otherSide(p));
-      if (!['layer', 'layers', 'site'].includes(k)) continue;
+      if (!['layer', 'layers', 'site', 'sources', 'in_site', 'out_site'].includes(k) && p.picture_default == null) continue;
       if (el.tagName === 'SELECT' && p.enum) el.innerHTML = p.enum.filter(v => store.state.model?.vlm || !(v.startsWith('vis_') || v === 'proj_out')).map(v => `<option>${esc(v)}</option>`).join('');
       el.value = p.default ?? ''; el.dispatchEvent(new Event('input', {bubbles: true}));
     }

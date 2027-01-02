@@ -1,7 +1,7 @@
 // Left rail (live state: what is applied now), right rail (library: what exists) and the top-bar History popover.
 // Reads store.state only; mutating calls (toggle/remove/detach/cancel/clear) happen only inside click handlers.
 import {post, del, cancelJob, toggleEdit, removeEdit} from './api.js';
-import {store, editClass, stackWhere, stackSite, poll, loadDatasets, kindOk, modelKind, stepsText, unitOf} from './store.js';
+import {unitsText, store, editClass, stackWhere, stackSite, poll, loadDatasets, kindOk, modelKind, stepsText, unitOf} from './store.js';
 import {$, esc, toast, confirmDialog, shortModel, ago} from './ui.js';
 import {fileSection, fileActions, initFileLib, fileName, formatList} from './modelfile.js';
 
@@ -57,7 +57,8 @@ function artMeta(a) {
     case 'rotation': { const ms = Object.values(m.match || {}); parts.push(m.mode === 'adjacent_layers' ? 'adjacent' : 'A→B', layersText(m.layers), ms.length && `match ${Math.round(ms.reduce((x, y) => x + y, 0) / ms.length)}%`); break; }
     default: break;
   }
-  return parts.filter(Boolean).join(' · ');
+  const at = ['transcoder', 'clt', 'crosscoder', 'sae'].includes(a.type) ? unitsText(a) : '';
+  return [at && `shown at ${at}`, ...parts.filter(p => !at || !/^(L\d|\d+ layers)/.test(p))].filter(Boolean).join(' · ');
 }
 
 const matches = (...fields) => !filter || fields.some(f => String(f ?? '').toLowerCase().includes(filter));
@@ -68,7 +69,7 @@ function artRow(a) {
   return `<div class="row${eye ? ' has-act' : ''}" data-sel="${id}">
     <button class="main" data-act="go" data-id="${id}" title="${esc(a.name)}">
       <span class="l1"><span class="rid num">#${a.id}</span><span class="rname">${esc(a.name)}</span></span>
-      <span class="l2 num${a.type === 'vae' ? ' wrap' : ''}">${esc(artMeta(a)) || '&nbsp;'}</span></button>
+      <span class="l2 num${a.type === 'vae' || unitsText(a) ? ' wrap' : ''}">${esc(artMeta(a)) || '&nbsp;'}</span></button>
     ${eye ? `<button class="icon eye" data-act="eye" data-aid="${a.id}" aria-pressed="${on}"
       aria-label="Show ${esc(a.name)} in workspace" title="${on ? 'Shown in workspace: click to hide' : 'Show in workspace'}">${on ? '◉' : '○'}</button>` : ''}
   </div>`;

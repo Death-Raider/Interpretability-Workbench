@@ -192,7 +192,7 @@ class TCIn(_PictureTrain):
                                           "reports how much variance the skip term alone explains vs the sparse part")
     dataset: str = Field("corpus_mix", description="a text dataset, or an image dataset when the sites are vision sites (vis_*)",
                          json_schema_extra={"choices": "datasets"})
-    n_texts: int = Field(1500, description="texts (or images, for vision sites)")
+    n_texts: int = Field(1500, description="texts (or images, for vision sites)", json_schema_extra={"picture_default": 64})
     max_tokens: int = Field(60000, description="tokens (or image patches, for vision sites) to train on")
     max_length: int = Field(64, json_schema_extra=LM)
     expansion: int = Field(4, description="n_features = d_model * expansion")
@@ -769,7 +769,7 @@ class CCIn(_PictureTrain):
                          description="one per line: '<layer> <site> <condition>'; two sources = model diffing (A, B)",
                          json_schema_extra={"multiline": True})
     dataset: str = Field("corpus_mix", json_schema_extra={"choices": "datasets"})
-    n_texts: int = 1500
+    n_texts: int = Field(1500, json_schema_extra={"picture_default": 64})
     max_tokens: int = 60000
     max_length: int = Field(64, json_schema_extra=LM)
     expansion: int = 4
@@ -895,7 +895,7 @@ class CFIn(BaseModel):
                            json_schema_extra={"optional": True, "choices": "datasets"})
     dataset_b: str = Field("", description="... vs these texts (e.g. harmful vs harmless prompts)",
                            json_schema_extra={"optional": True, "choices": "datasets"})
-    last_n: int = Field(8, description="contrast: only the last N tokens of each text (0 = all); for chat prompts the "
+    last_n: int = Field(8, json_schema_extra=LM, description="contrast: only the last N tokens of each text (0 = all); for chat prompts the "
                         "last tokens are the template after the instruction, where e.g. refusal is decided")
     max_texts: int = 120
     direction: str = Field("", description="optional: cosine of each feature's decoder (per source) with this direction, "

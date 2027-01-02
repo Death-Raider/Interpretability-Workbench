@@ -51,7 +51,7 @@ class CLTIn(_PictureTrain):
     layers: str = Field("4-8", description="consecutive layer range, e.g. '4-8': features of layer l read its MLP input and "
                                            "write to the MLP output of every layer l..last")
     dataset: str = Field("corpus_mix", json_schema_extra={"choices": "datasets"})
-    n_texts: int = 1500
+    n_texts: int = Field(1500, json_schema_extra={"picture_default": 64})
     max_tokens: int = 60000
     max_length: int = Field(64, json_schema_extra=LM)
     expansion: int = Field(4, description="features PER LAYER = d_model * expansion")

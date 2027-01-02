@@ -90,9 +90,10 @@ def make_direction(inp, ctx, layers: list[int], site: str) -> dict:
     for L in layers:
         res["data"]["layers"][str(L)]["natural"] = share[L]
     at = share[inp.layer]
-    res["data"]["natural"] = at
-    res["text"] += (f"\nA and B differ by {at:.1%} of the usual size of layer {inp.layer}. Start steering near coef {at:.2g} (units = norm) on one layer, "
-                    "or divide it over several layers. Much more breaks the picture.")
+    raw = float((actsA[inp.layer].mean(0) - actsB[inp.layer].mean(0)).norm()) if inp.normalise else 1.0       # Stack edits take raw units
+    res["data"]["natural"], res["data"]["natural_raw"] = at, raw
+    res["text"] += (f"\nA and B differ by {at:.1%} of the usual size of layer {inp.layer}. Start steering near coef {at:.2g} (units = norm), which is coef {raw:.3g} in a Stack edit, "
+                    "on one layer, or divide it over several layers. Much more breaks the picture.")
     return res
 
 
