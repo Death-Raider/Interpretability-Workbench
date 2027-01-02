@@ -241,3 +241,8 @@ table.mm tr.sel th { color: var(--text); font-weight: 700; }
 .wv-ax { gap: 6px; height: 16px; padding-left: 14px; }
 .wv-ax .wv-aname { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wv-zero label { display: block; margin-top: var(--sp-1); }
+
+/* rarer actions of a picture model's layer, folded */
+.insp-fold { flex: 1 1 100%; }
+.insp-fold summary { cursor: pointer; color: var(--text-2); font-size: var(--fs-xs); padding: 4px 0; }
+.insp-fold button { margin: 0 var(--sp-1) var(--sp-1) 0; }

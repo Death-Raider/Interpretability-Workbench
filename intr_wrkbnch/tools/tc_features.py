@@ -52,7 +52,8 @@ class FeatureIn(_PictureIn):
     features: str = Field("top", description="'top' = the n most active features; 'separating' = the n that differ most between "
                                             "harmful and harmless prompts; or ids like '12, 407, 1999'")
     n: int = Field(10, description="features shown when features='top'")
-    max_texts: int = Field(300, description="texts to run through the model (on an image model: pictures to make, 16 unless set)")
+    max_texts: int = Field(300, description="texts to run through the model (on an image model: pictures to make, 16 unless set)",
+                           json_schema_extra={"picture_default": 16})
     max_length: int = Field(64, json_schema_extra=LM)
     examples: int = Field(5, description="strongest contexts shown per feature")
     ablate: bool = Field(True, description="measure the effect of switching each feature off in the real model")

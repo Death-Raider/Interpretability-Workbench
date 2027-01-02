@@ -120,3 +120,18 @@
   .lp-facts > div { display: flex; align-items: baseline; gap: 4px; }
   .lp-facts .lp-meter { display: none; }
 }
+
+/* image models: every cell is a picture */
+.lp-pic .lp-handle { background: transparent; }
+.lp-pic .lp-handle.pinned { background: transparent; border-color: var(--accent); }
+.lp-pic .lp-big { display: block; width: 100%; aspect-ratio: 1; border-radius: var(--r-m); background: var(--bg); }
+.lp-pic .lp-other { align-items: center; }
+.lp-pic .lp-other img { width: 44px; height: 44px; border-radius: var(--r-s); }
+.lp-pair { margin: 0 0 var(--sp-1); }
+.lp-pair img { display: block; width: 100%; border-radius: var(--r-s); }
+.lp-pair figcaption { display: flex; justify-content: space-around; gap: var(--sp-2); color: var(--text-3); font-size: var(--fs-xs); }
+.lp-pic .lp-strip[hidden] { display: none; }
+@container (max-width: 519px) {                   /* one column: the large picture beside its numbers, so that the pad stays in view */
+  .lp-pic .lp-shot { display: grid; grid-template-columns: 148px minmax(0, 1fr); gap: var(--sp-2); align-items: start; }
+  .lp-pic .lp-shot .lp-facts { margin-top: 0; }
+}

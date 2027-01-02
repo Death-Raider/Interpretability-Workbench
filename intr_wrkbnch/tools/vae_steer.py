@@ -57,7 +57,7 @@ class VAESteerIn(BaseModel):
     strengths: str = Field("0.5,1,2,4", description="multiples of the latent difference mean(A) - mean(B); negative steers toward B")
     positions: str = Field("all", description="all | last | prompt | gen | 3,4,-1")
     prompts: str = Field(NEUTRAL, description="neutral texts, one per line: damage and effect are measured on them, the first one is continued",
-                         json_schema_extra={"multiline": True})
+                         json_schema_extra={"multiline": True, "picture_default": "a house by a lake\na road through a forest"})
     target: str = Field("", description="a word: the effect is the change in its next-word log-probability (blank = projection at a later layer)",
                         json_schema_extra=LM)
     foil: str = Field("", description="a word to compare the target against (with a target)", json_schema_extra=LM)
@@ -359,7 +359,7 @@ class CompareCodersIn(BaseModel):
                             json_schema_extra={"optional": True, "choices": "artifacts:transcoder"})
     dataset: str = Field("corpus_mix", description="text dataset: PCA is fitted on it, the next 30 texts are held out",
                          json_schema_extra={"choices": "datasets"})
-    n_texts: int = Field(1500, ge=1, description="texts to fit PCA on")
+    n_texts: int = Field(1500, ge=1, description="texts to fit PCA on", json_schema_extra=LM)
     max_tokens: int = Field(60000, ge=2, description="tokens to fit PCA on")
     max_length: int = Field(64, json_schema_extra=LM)
     pictures: int = Field(32, ge=1, description="prompts of the dataset to make pictures of and fit PCA on", json_schema_extra=PICTURE)

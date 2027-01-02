@@ -43,7 +43,8 @@ METHODS = (("latent", "VAE latent"), ("plain", "plain vector"))
 
 class LatentMapIn(BaseModel):
     vae: int = Field(0, description="VAE artifact id (one that reads and writes the same point)", json_schema_extra={"choices": "artifacts:vae"})
-    prompt: str = Field("I think the weather today is", description="the text whose next word is mapped")
+    prompt: str = Field("I think the weather today is", description="the text whose next word is mapped (image models: the prompt of the picture)",
+                        json_schema_extra={"picture_default": "a house by a lake"})
     source: Literal["contrast dataset", "two datasets", "two prompts"] = _side("source")
     contrast: str = _side("contrast")
     dataset_a: str = _side("dataset_a")
@@ -57,7 +58,8 @@ class LatentMapIn(BaseModel):
                         json_schema_extra=LM)
     foil: str = Field("", description="a word to compare the target against (with a target)", json_schema_extra=LM)
     positions: str = Field("all", description="all | last | prompt | gen | 3,4,-1; with a picture also image | text (text = only the words)")
-    grid: int = Field(11, ge=5, le=21, description="cells along each side (odd, so that the centre is a cell)")
+    grid: int = Field(11, ge=5, le=21, description="cells along each side (odd, so that the centre is a cell)",
+                      json_schema_extra={"picture_default": PICTURE_GRID})
     range: float = Field(4.0, gt=0, le=20, description="x goes this many A - B differences to each side, y this many standard deviations")
     steps: int = Field(0, ge=0, description="denoising steps of every spot (0 = few: 8, transformers 6)", json_schema_extra=PICTURE)
     size: int = Field(0, ge=0, description="side of the pictures in pixels (0 = 256 or smaller)", json_schema_extra=PICTURE)

@@ -16,8 +16,9 @@ Version 1.0.0 (PyPI) released text causal language models (decoder-only, Hugging
 | 1.5.0 | Text to video: LTX 2.5 with its text encoder and VAE, on 4 GB of GPU memory ([docs/TEXT_TO_VIDEO.md](docs/TEXT_TO_VIDEO.md)) | done |
 | 1.5.1 | MiniMax H3, next to LTX 2.5 | done |
 | 2.0.0 | Full text-to-image in one scene: prompt, text encoder, transformer or UNet over steps, VAE, picture; text-guided UNets; image LoRAs ([docs/ONE_SCENE.md](docs/ONE_SCENE.md)) | done |
-| 2.0.1 | SAEs and steering on UNets and image transformers ([docs/IMAGE_TOOLS.md](docs/IMAGE_TOOLS.md)) | this release |
-| 2.0.x | The existing tools on every model type they can work on: trained blocks, circuits and views, weights and comparison | in progress |
+| 2.0.1 | SAEs and steering on UNets and image transformers ([docs/IMAGE_TOOLS.md](docs/IMAGE_TOOLS.md)) | done |
+| 2.0.2 | Transcoders, crosscoders, cross-layer transcoders, VAEs and LoRAs on UNets and image transformers | this release |
+| 2.0.x | The existing tools on every model type they can work on: circuits and views, weights and comparison | in progress |
 | 2.1 | Text diffusion ([docs/DIFFUSION_PLAN.md](docs/DIFFUSION_PLAN.md)) | planned |
 
 ## Checks per model family

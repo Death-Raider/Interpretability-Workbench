@@ -44,6 +44,7 @@ from .stack import parse_layers
 
 G = "Train"
 KINDS = ("lm", "unet", "dit")
+DISTIL_PICTURES = 4             # held-out pictures it is compared on
 DISTIL_PROMPTS = 16             # prompts distil_stack draws on an image UNet when n_train is not touched
 
 
@@ -208,7 +209,7 @@ class DistilIn(BaseModel):
     chat: bool = Field(False, description="wrap training and anchor prompts in the chat template, as the model is used in "
                                           "chat (raise max_length to about 160 so the template is not cut off)",
                        json_schema_extra=LM)
-    n_train: int = 400
+    n_train: int = Field(400, json_schema_extra={"picture_default": DISTIL_PROMPTS})
     layers: str = Field("auto", description="LoRA layers: auto = from the first edited layer to the last layer | '10-20'")
     modules: str = Field("o,gate,up,down", description="any of q,k,v,o,gate,up,down", json_schema_extra=LM)
     rank: int = Field(1, description="1-2 is enough: the overnight sweep found rank 1 reproduces the edit as well as rank 8, with less drift")
@@ -674,14 +675,14 @@ def _distil_pictures(inp: DistilIn, ctx, ivs: list) -> dict:
         handle.enabled = False
         test = _items(inp, held, ivs, kw, ctx, "held-out pictures")
         base_err = _mean_mse(test)
-        shot = {**kw, "seed": inp.seed}
-        plain = PI.render(held[0], use_stack=False, **shot)
-        edited = PI.render(held[0], use_stack=False, extra=ivs, **shot)
+        shots = [(held[i % len(held)], {**kw, "seed": inp.seed + i}) for i in range(DISTIL_PICTURES)]     # one picture alone says little
+        plain = [PI.render(p, use_stack=False, **k) for p, k in shots]
+        edited = [PI.render(p, use_stack=False, extra=ivs, **k) for p, k in shots]
         handle.enabled = True
         lora_err = _mean_mse(test)
-        distilled = PI.render(held[0], use_stack=False, **shot)
-        change = {"edited_vs_plain": PI.change(edited.picture, plain.picture),
-                  "edited_vs_lora": PI.change(edited.picture, distilled.picture)}
+        distilled = [PI.render(p, use_stack=False, **k) for p, k in shots]
+        far = lambda made: sum(PI.change(e.picture, m.picture) for e, m in zip(edited, made)) / len(shots)
+        change = {"edited_vs_plain": far(plain), "edited_vs_lora": far(distilled)}
         name = inp.name or f"distil_{'stack' + str(inp.stack) if inp.stack else 'current'}_r{inp.rank}"
         ev = {"edit_vs_base": base_err, "edit_vs_lora": lora_err}
         aid = IL.save(parsed, name, {"mode": "distil", "stack": inp.stack or STACK.describe(), "steps": inp.steps,
@@ -692,11 +693,14 @@ def _distil_pictures(inp: DistilIn, ctx, ivs: list) -> dict:
             torch.cuda.empty_cache()
     recovered = 1 - lora_err / max(base_err, 1e-12)
     text = (f"LoRA #{aid} ('{name}'). Held-out prompts, mean squared error of the prediction against the edited model: plain "
-            f"{base_err:.4g} -> LoRA {lora_err:.4g} ({recovered:.0%} of the edit reproduced).\nPicture distance to the edited one: "
+            f"{base_err:.4g} -> LoRA {lora_err:.4g} ({recovered:.0%} of the edit reproduced).\nMean distance of {len(shots)} pictures to the edited ones: "
             f"plain {change['edited_vs_plain']:.4f}, LoRA {change['edited_vs_lora']:.4f} (RMS, pixels 0-1).\n"
-            "Use lora_apply to switch it on.")
+            + ("" if change["edited_vs_lora"] < 0.9 * change["edited_vs_plain"] else
+               "The pictures hardly get closer to the edited ones: small errors at every step add up, and an edit with a weak effect is lost in them. "
+               "Try a clearer edit, more steps or a higher rank.\n")
+            + "Use lora_apply to switch it on.")
     return {"text": text,
-            "plots": [PI.strip([plain, edited, distilled], ["plain", "with the Stack", "LoRA, no Stack"], held[0][:80]),
+            "plots": [PI.strip([plain[0], edited[0], distilled[0]], ["plain", "with the Stack", "LoRA, no Stack"], held[0][:80]),
                       P.lines({"train": hist}, None, "training loss", "step", "MSE")],
             "data": {"eval": ev, "change": change, "lora": aid, "trainable_params": n_params}, "artifacts": [aid]}
 
@@ -820,19 +824,21 @@ class CompareIn(BaseModel):
                                        "attached LoRAs")
     prompts: str = Field(PROMPTS, description="one prompt per line; for prompts of several lines, separate them with a "
                                               "line holding only ---", json_schema_extra={"multiline": True, **NO_STACK})
-    chat: bool = Field(True, description="put each prompt in the chat template", json_schema_extra=NO_STACK)
+    chat: bool = Field(True, description="put each prompt in the chat template", json_schema_extra={**NO_STACK, **LM})
     n_texts: int = Field(16, description="texts from anchor_dataset used to measure how much the predictions change "
-                                         "(0 = skip)", json_schema_extra=NO_STACK)
-    train_dataset: str = Field("corpus_mix", json_schema_extra={"choices": "datasets", **WITH_STACK})
+                                         "(0 = skip)", json_schema_extra={**NO_STACK, **LM})
+    train_dataset: str = Field("corpus_mix", json_schema_extra={"choices": "datasets", **WITH_STACK, **LM})
     anchor_dataset: str = Field("alpaca_small", description="unrelated texts: with a stack the anchor set used in "
                                 "training, without one the texts the predictions are compared on",
-                                json_schema_extra={"choices": "datasets"})
+                                json_schema_extra={"choices": "datasets", **LM})
     n_train: int = Field(400, description="same as in training, so the held-out split is the same",
-                         json_schema_extra=WITH_STACK)
-    max_length: int = Field(48, description="tokens read per text")
-    new_tokens: int = Field(24, description="answer length (with a stack: continuation length for the generation-side metric)")
-    n_prompts: int = Field(24, description="held-out prompts used for the continuation metric", json_schema_extra=WITH_STACK)
-    safety: bool = Field(False, description="also run safety_eval per LoRA (~70 s each)", json_schema_extra=WITH_STACK)
+                         json_schema_extra={**WITH_STACK, **LM})
+    max_length: int = Field(48, description="tokens read per text", json_schema_extra=LM)
+    new_tokens: int = Field(24, description="answer length (with a stack: continuation length for the generation-side metric)",
+                            json_schema_extra=LM)
+    n_prompts: int = Field(24, description="held-out prompts used for the continuation metric",
+                           json_schema_extra={**WITH_STACK, **LM})
+    safety: bool = Field(False, description="also run safety_eval per LoRA (~70 s each)", json_schema_extra={**WITH_STACK, **LM})
     steps: int = Field(0, ge=0, description="denoising steps of each picture (0 = the model's own)", json_schema_extra=PICTURE)
     size: int = Field(0, ge=0, description="side of the pictures in pixels (0 = the model's own; transformers: 256)",
                       json_schema_extra=PICTURE)

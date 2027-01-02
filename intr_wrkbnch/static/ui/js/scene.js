@@ -5,7 +5,7 @@
 // in as a ghosted second architecture behind the first. Text + keyboard targets are DOM labels projected each frame.
 import * as THREE from '../vendor/three.module.js';
 import {OrbitControls} from '../vendor/OrbitControls.js';
-import {hasUnits, isDit, store, parseId, editClass, OVERLAY_TYPES, PLE, layerItems, addPoints, normName, weightKey} from './store.js';
+import {unitsText, hasUnits, isDit, store, parseId, editClass, OVERLAY_TYPES, PLE, layerItems, addPoints, normName, weightKey} from './store.js';
 import {isFile, blockTag, groupName, inGroup, planFile, fileWeight, fileName} from './modelfile.js';
 import {pendingItems} from './queue.js';
 import {api} from './api.js';
@@ -2036,7 +2036,8 @@ export function initScene(el) {
   });
   store.on('newArtifacts', list => list.forEach(a => {
     const L = sourcesOf(a).filter(x => !x.vis).map(x => x.layer).filter(Number.isFinite), hasVis = sourcesOf(a).some(x => x.vis);
-    toast(`${a.type} #${a.id}${a.name ? ` '${a.name}'` : ''} is ready${L.length ? ` — shown at ${[...new Set(L)].map(l => 'L' + l).join(', ')}` : hasVis ? ' — shown on the vision encoder' : ''}`, 'ok');
+    const units = unitsText(a);                                     // a UNet: not drawn here, the library row says the same
+    toast(`${a.type} #${a.id}${a.name ? ` '${a.name}'` : ''} is ready${units ? ` — shown at ${units}` : L.length ? ` — shown at ${[...new Set(L)].map(l => 'L' + l).join(', ')}` : hasVis ? ' — shown on the vision encoder' : ''}`, 'ok');
   }));
 
 

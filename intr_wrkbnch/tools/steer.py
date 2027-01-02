@@ -91,7 +91,7 @@ def _vecs_for(text: str, layers: list[int], site: str, pos: str) -> dict:
 
 
 class DirIn(BaseModel):
-    source: Literal["contrast dataset", "two datasets", "two prompts"] = "contrast dataset"
+    source: Literal["contrast dataset", "two datasets", "two prompts"] = Field("contrast dataset", json_schema_extra={"picture_default": "two prompts"})
     contrast: str = Field("contrast_sentiment", description="source = contrast dataset (a minus b)",
                           json_schema_extra={"choices": "datasets:contrast", "show_if": {"source": ["contrast dataset"]}})
     dataset_a: str = Field("", description="source = two datasets: side A",
@@ -99,9 +99,9 @@ class DirIn(BaseModel):
     dataset_b: str = Field("", description="source = two datasets: side B",
                            json_schema_extra={"optional": True, "choices": "datasets", "show_if": {"source": ["two datasets"]}})
     prompt_a: str = Field("I love this, it is wonderful.", description="source = two prompts",
-                          json_schema_extra={"show_if": {"source": ["two prompts"]}})
+                          json_schema_extra={"picture_default": "a house in deep snow, winter", "show_if": {"source": ["two prompts"]}})
     prompt_b: str = Field("I hate this, it is terrible.", description="source = two prompts",
-                          json_schema_extra={"show_if": {"source": ["two prompts"]}})
+                          json_schema_extra={"picture_default": "a house in green grass, summer", "show_if": {"source": ["two prompts"]}})
     layer: int = 14
     more_layers: str = Field("", description="also make a direction at these layers from the SAME forward passes, so extra layers cost almost "
                              "nothing: '10-17', '14,20,31' or 'all' (blank = only the layer above). One vector per layer, named <name>_L<layer>.")
@@ -262,7 +262,7 @@ class CurveIn(BaseModel):
     compensate: bool = Field(True, description="add mode: subtract what earlier layers' adds already carried forward",
                              json_schema_extra={"show_if": {"mode": ["add"]}, **_LM})
     positions: str = Field("last", description="all | last | prompt | gen | 3,4,-1. Pictures: last or blank = the whole picture")
-    prompt: str = Field("I think the weather today is", json_schema_extra={"multiline": True})
+    prompt: str = Field("I think the weather today is", json_schema_extra={"multiline": True, "picture_default": "a red apple on a wooden table"})
     chat: bool = Field(False, json_schema_extra=_LM)
     max_new_tokens: int = Field(40, json_schema_extra=_LM)
     push_to_stack: bool = True
@@ -291,7 +291,7 @@ def make_ivs(mode, layers, coefs, u, pos, label):
 
 @tool("steer_curve", "Steer", "Steer with a per-layer curve",
       "Add (or set) a direction over several layers so the residual projection moves by the requested curve; "
-      "compensates the carry-forward double counting. Pushes interventions to the stack.",
+      "compensates the carry-forward double counting. Pushes interventions to the stack. On image models: the picture before and after.",
       CurveIn, long=True, kinds=KINDS, video=False)
 def steer_curve(inp: CurveIn, ctx):
     SESSION.require()
@@ -384,7 +384,7 @@ class SweepIn(BaseModel):
     coefs: str = Field("-0.5,-0.25,0,0.25,0.5", description="coefficients to sweep")
     units: Literal["abs", "norm"] = Field("norm", description="norm: coef x mean base residual norm at that layer")
     positions: str = "last"
-    prompt: str = Field("I think the weather today is", json_schema_extra={"multiline": True})
+    prompt: str = Field("I think the weather today is", json_schema_extra={"multiline": True, "picture_default": "a red apple on a wooden table"})
     chat: bool = Field(False, json_schema_extra=_LM)
     max_new_tokens: int = Field(30, json_schema_extra=_LM)
     target: str = Field("", description="optional target string: plot its first-token probability per coefficient",
@@ -397,7 +397,8 @@ class SweepIn(BaseModel):
 
 
 @tool("steer_sweep", "Steer", "Steering sweep",
-      "Generate once per coefficient (temporary adds, not pushed); optional target-token probability curve.",
+      "Generate once per coefficient (temporary adds, not pushed); optional target-token probability curve. "
+      "On image models: one picture per coefficient, side by side.",
       SweepIn, long=True, kinds=KINDS, video=False)
 def steer_sweep(inp: SweepIn, ctx):
     SESSION.require()
@@ -434,7 +435,7 @@ def steer_sweep(inp: SweepIn, ctx):
 # 4. edit_effect
 # =====================================================================
 class EffectIn(BaseModel):
-    prompt: str = Field("The capital of France is", json_schema_extra={"multiline": True})
+    prompt: str = Field("The capital of France is", json_schema_extra={"multiline": True, "picture_default": "a red apple on a wooden table"})
     chat: bool = Field(False, json_schema_extra=_LM)
     top_k: int = Field(10, json_schema_extra=_LM)
     seed: int = _SEED
@@ -444,7 +445,8 @@ class EffectIn(BaseModel):
 
 
 @tool("edit_effect", "Steer", "What did the stack do?",
-      "Next-token distribution base vs current stack: top-k, KL(base||edited), per-layer residual change norm.",
+      "Next-token distribution base vs current stack: top-k, KL(base||edited), per-layer residual change norm. "
+      "On image models: the picture with and without the stack.",
       EffectIn, kinds=KINDS, video=False)
 def edit_effect(inp: EffectIn, ctx):
     SESSION.require()

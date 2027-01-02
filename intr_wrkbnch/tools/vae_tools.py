@@ -71,9 +71,10 @@ class _Point(BaseModel):
 class _Train(BaseModel):
     dataset: str = Field("corpus_mix", description="a text dataset, an image dataset for vision sites, ignored for an image UNet",
                          json_schema_extra={"choices": "datasets"})
-    n_texts: int = Field(1500, ge=1, description=f"texts (vision sites: pictures; UNet: pictures to denoise, at most {UNET_PICTURES})")
+    n_texts: int = Field(1500, ge=1, description=f"texts (vision sites: pictures; UNet: pictures to denoise, at most {UNET_PICTURES})",
+                         json_schema_extra={"picture_default": 64})
     max_tokens: int = Field(60000, ge=2, description="tokens (image patches, UNet pixels) to train on")
-    max_length: int = 64
+    max_length: int = Field(64, json_schema_extra=LM)
     hidden: int = Field(512, ge=0, description="width of the one hidden layer of encoder and decoder; 0 = a linear VAE")
     beta: float = Field(0.3, ge=0, description="weight of the KL term; higher = a smoother latent that keeps less")
     warmup: float = Field(0.3, ge=0, le=1, description="share of the steps over which beta rises from 0")
@@ -668,7 +669,7 @@ def stack_vae(inp: StackVAEIn, ctx):
 class TrajIn(BaseModel):
     vae: int = _VAE
     prompts: str = Field("The capital of France is\nThe capital of Japan is", description="one prompt per line; the first is the reference",
-                         json_schema_extra={"multiline": True})
+                         json_schema_extra={"multiline": True, "picture_default": "a photo of a cat\na photo of a dog"})
     new_tokens: int = Field(20, ge=0, le=512, description="tokens to generate (greedy); 0 = only read the prompt", json_schema_extra=LM)
     compare_stack: bool = Field(True, description="with an active Stack: also run every prompt without it")
     seeds: str = Field("0", description="seeds, e.g. 0,1: every prompt is drawn with every seed", json_schema_extra=PICTURE)

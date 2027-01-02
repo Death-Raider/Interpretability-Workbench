@@ -245,16 +245,23 @@ function actions(w, list) {
   const sec = section(w, 'Actions'), row = el('div', 'insp-actions'), pane = el('div', 'insp-pane');
   let shown = null;
   const draw = () => {
-    const avail = (typeof list === 'function' ? list() : list).filter(a => st().tools[a.tool] && kindOk(st().tools[a.tool])), key = JSON.stringify(avail);
+    let avail = (typeof list === 'function' ? list() : list).filter(a => st().tools[a.tool] && kindOk(st().tools[a.tool]));
+    const picture = modelSide() === 'picture', name = a => a.label || st().tools[a.tool].title;
+    if (picture) avail = avail.filter((a, i) => avail.findIndex(b => name(b) === name(a)) === i);       // a point action stands in for the plain one
+    const key = JSON.stringify(avail), fold = picture && avail.length > 10 ? a => a.group || (a.tool.startsWith('stack_') ? 'Stack edits' : null) : () => null, folds = new Map();
     if (key === shown) return;
     const on = row.querySelector('[aria-pressed="true"]')?.textContent;
     shown = key; row.replaceChildren();
     if (!avail.length) row.append(el('p', 'muted', 'No tools available for this object.'));
     for (const a of avail) {
-      const b = el('button', '', esc(a.label || st().tools[a.tool].title)); b.type = 'button'; b.setAttribute('aria-pressed', b.textContent === on);
+      const b = el('button', '', esc(name(a))); b.type = 'button'; b.setAttribute('aria-pressed', b.textContent === on);
+      const g = fold(a);
+      if (g && !folds.has(g)) { const d = el('details', 'insp-fold', `<summary>${esc(g)}</summary>`); folds.set(g, d); }
       b.onclick = () => { row.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); openAction(w, pane, a); pane.querySelector('input,select,textarea,button')?.focus?.(); };
-      row.append(b);
+      (g ? folds.get(g) : row).append(b);
+      if (g && b.textContent === on) folds.get(g).open = true;
     }
+    row.append(...folds.values());
   };
   draw(); sec.append(row, pane);
   if (typeof list === 'function') { const off = store.on('artifacts', () => (sec.isConnected ? draw() : off())); }

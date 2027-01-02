@@ -1,6 +1,7 @@
 // The Latent pad (docs/VAE.md): a square map of one prompt's next word while its VAE latent is moved. Every cell comes precomputed from the
 // latent_map tool, so hovering asks nothing of the model; a click pins a spot and latent_pick writes there. Used beside the 3D VAE (vae.js)
-// and as the result view of the tool (render.js).
+// and as the result view of the tool (render.js). On image models (data.kind latent_map_picture) every cell is a picture: the same pad, with
+// the pictures in the cells, how much each changed in place of damage, and latent_pick's two actions on a pinned spot.
 import {api, runTool} from './api.js';
 import {store, poll} from './store.js';
 import {esc, toast} from './ui.js';
@@ -23,14 +24,16 @@ const pct = p => p >= .095 ? `${Math.round(p * 100)}%` : `${(p * 100).toFixed(1)
 /** The pad of one latent_map result. onMove(values | null): the latent move at the shown spot, each in -1..1. */
 export function mountPad(host, res, {onMove} = {}) {
   const d = res.data, n = d.grid, mid = (n - 1) / 2, step = d.values[1] - d.values[0], span = d.range + step / 2;
+  const pic = d.kind === 'latent_map_picture';
   const root = document.createElement('div');
   root.className = 'lp';
-  const colours = [['word', 'next word'], ...(d.target ? [['target', esc(d.target)]] : []), ['damage', 'damage']];
+  const colours = pic ? [['picture', 'picture'], ['change', 'change']] : [['word', 'next word'], ...(d.target ? [['target', esc(d.target)]] : []), ['damage', 'damage']];
+  if (pic) root.classList.add('lp-pic');
   root.innerHTML = `<div class="lp-grid">
     <div class="lp-top">
       <div class="lp-seg lp-method" role="group" aria-label="How the change is made" title="Both change the activation by the same amount at every cell">
         ${Object.entries(METHODS).map(([k, t]) => `<button type="button" data-m="${k}">${t}</button>`).join('')}</div>
-      <div class="lp-seg lp-colour" role="group" aria-label="Cell colour"><span>colour</span>${colours.map(([k, t]) => `<button type="button" data-c="${k}">${t}</button>`).join('')}</div>
+      <div class="lp-seg lp-colour" role="group" aria-label="Cell colour"><span>${pic ? 'cells' : 'colour'}</span>${colours.map(([k, t]) => `<button type="button" data-c="${k}">${t}</button>`).join('')}</div>
     </div>
     <div class="lp-left"><div class="lp-board">
       <div class="lp-y" title="y: ${esc(d.y_name)}, in standard deviations"><span>−${d.range}σ</span><b>y · ${esc(d.y_name)}</b><span>+${d.range}σ</span></div>
@@ -43,30 +46,38 @@ export function mountPad(host, res, {onMove} = {}) {
     <div class="lp-right"><div class="lp-read" aria-live="polite"></div><div class="lp-pin"></div></div>
   </div>`;
   host.replaceChildren(root);
+  if (pic) root.querySelector('.lp-pad').setAttribute('aria-label', 'Latent pad of pictures. Arrow keys move, Enter pins, Escape returns to the centre.');
   const pad = root.querySelector('.lp-pad'), canvas = pad.querySelector('canvas'), handle = pad.querySelector('.lp-handle');
   const read = root.querySelector('.lp-read'), pinBox = root.querySelector('.lp-pin'), strip = root.querySelector('.lp-strip canvas');
 
   // ---- the numbers behind the colours: one scale for both methods, so that switching compares like with like
   const every = f => Object.values(d.methods).flatMap(m => m[f].flat());
-  const maxKl = Math.max(1e-6, ...every('kl'));
+  const maxKl = pic ? 0 : Math.max(1e-6, ...every('kl')), maxChange = pic ? Math.max(1e-6, ...every('change')) : 0;
   const maxScore = d.target ? Math.max(1e-6, ...every('score').map(v => Math.abs(v - d.base.score))) : 1;
   const counts = new Map();
-  Object.values(d.methods).forEach(m => m.top.flat().forEach(c => counts.set(c[0][0], (counts.get(c[0][0]) || 0) + 1)));
+  if (!pic) Object.values(d.methods).forEach(m => m.top.flat().forEach(c => counts.set(c[0][0], (counts.get(c[0][0]) || 0) + 1)));
   const hue = new Map([...counts].sort((a, b) => b[1] - a[1]).slice(0, HUES.length).map(([w], i) => [w, HUES[i]]));
   const add = d.axes.latent, moveAt = (m, i, j) => m === 'plain' ? d.methods.plain.move[j][i]
     : add.x.map((v, k) => d.values[i] * v + d.values[j] * add.y[k]);
   const maxMove = Math.max(1e-6, ...Object.keys(METHODS).flatMap(m => [[0, 0], [n - 1, 0], [0, n - 1], [n - 1, n - 1], [mid, mid]]
-    .flatMap(([i, j]) => moveAt(m, i, j).map(Math.abs))), ...d.methods.plain.move.flat(2).map(Math.abs));
+    .flatMap(([i, j]) => m === 'plain' && pic ? [0] : moveAt(m, i, j).map(Math.abs))), ...(pic ? [] : d.methods.plain.move.flat(2).map(Math.abs)));
 
-  let method = 'latent', colour = 'word', hover = null, pin = null, S = 0;
+  // the pictures of the cells: loaded once, the pad is drawn again as they arrive
+  let due = 0;
+  const load = src => { const im = new Image(); im.onload = () => { due ||= requestAnimationFrame(() => { due = 0; draw(); }); }; im.src = src; return im; };
+  const thumbs = pic && Object.fromEntries(Object.entries(d.methods).map(([k, m]) => [k, m.pictures.map(r => r.map(load))]));
+
+  let method = 'latent', colour = pic ? 'picture' : 'word', hover = null, pin = null, S = 0;
   const handleAt = {i: mid, j: mid};                 // the handle's cell: the pinned spot, or where the keyboard / a drag took it
   const spot = () => hover || handleAt;
   const done = new Map();                            // method|i|j -> generation, so switching back costs nothing
   const added = new Map();                           // method|i|j -> the Stack edit made from that spot
   const px = v => (v + span) / (2 * span) * S, py = v => S - px(v);
 
+  const ramp = k => k < .6 ? mix(BG, [243, 196, 109], k / .6) : mix([243, 196, 109], [255, 96, 115], (k - .6) / .4);
   function cellColour(i, j) {
     const m = d.methods[method];
+    if (pic) return ramp(Math.sqrt(m.change[j][i] / maxChange));
     if (colour === 'damage') { const k = Math.sqrt(m.kl[j][i] / maxKl); return k < .6 ? mix(BG, [243, 196, 109], k / .6) : mix([243, 196, 109], [255, 96, 115], (k - .6) / .4); }
     if (colour === 'target') { const v = (m.score[j][i] - d.base.score) / maxScore; return mix(BG, v < 0 ? [255, 165, 70] : [90, 215, 255], Math.sqrt(Math.min(1, Math.abs(v)))); }
     const [w, p] = m.top[j][i][0];
@@ -80,20 +91,24 @@ export function mountPad(host, res, {onMove} = {}) {
     const g = canvas.getContext('2d'), c = S / n, gap = Math.min(2, c * .06), r = Math.min(6, c * .18);
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     const box = (i, j, grow = 0) => { g.beginPath(); g.roundRect(i * c + gap / 2 - grow, (n - 1 - j) * c + gap / 2 - grow, c - gap + 2 * grow, c - gap + 2 * grow, r); };
-    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { g.fillStyle = cellColour(i, j); box(i, j); g.fill(); }
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      g.fillStyle = cellColour(i, j); box(i, j); g.fill();
+      const im = colour === 'picture' && thumbs[method][j][i];
+      if (im && im.complete && im.naturalWidth) { g.save(); g.clip(); g.drawImage(im, i * c + gap / 2, (n - 1 - j) * c + gap / 2, c - gap, c - gap); g.restore(); }
+    }
     // the axes through "no change"
     g.strokeStyle = 'rgba(243,240,234,.16)'; g.lineWidth = 1; g.setLineDash([2, 4]);
     g.beginPath(); g.moveTo(0, S / 2); g.lineTo(S, S / 2); g.moveTo(S / 2, 0); g.lineTo(S / 2, S); g.stroke(); g.setLineDash([]);
     // where the latents of real tokens lie
     g.fillStyle = 'rgba(255,255,255,.5)';
-    for (const [x, y] of d.cloud[method]) if (Math.abs(x) < span && Math.abs(y) < span) { g.beginPath(); g.arc(px(x), py(y), 1.1, 0, 7); g.fill(); }
+    if (colour !== 'picture') for (const [x, y] of d.cloud[method]) if (Math.abs(x) < span && Math.abs(y) < span) { g.beginPath(); g.arc(px(x), py(y), 1.1, 0, 7); g.fill(); }
     if (colour === 'word') labels(g, c);
     // the prompt's own last token: the centre
     g.strokeStyle = '#f3f0ea'; g.lineWidth = 1.5; g.beginPath(); g.arc(S / 2, S / 2, 5, 0, 7); g.stroke();
     g.fillStyle = '#f3f0ea'; g.beginPath(); g.arc(S / 2, S / 2, 2, 0, 7); g.fill();
     // the steer: an arrow from no change to the shown spot
     const s = spot(), x = (s.i + .5) * c, y = (n - .5 - s.j) * c, len = Math.hypot(x - S / 2, y - S / 2);
-    if (len > 12) {
+    if (len > 12 && colour !== 'picture') {
       const a = Math.atan2(y - S / 2, x - S / 2), end = [x - 9 * Math.cos(a), y - 9 * Math.sin(a)];
       for (const [col, w] of [['rgba(0,0,0,.55)', 4.5], ['#f3f0ea', 2]]) {
         g.strokeStyle = col; g.lineWidth = w; g.lineCap = 'round'; g.beginPath(); g.moveTo(S / 2, S / 2); g.lineTo(...end);
@@ -137,7 +152,9 @@ export function mountPad(host, res, {onMove} = {}) {
 
   function key() {
     const el = root.querySelector('.lp-key');
-    if (colour === 'damage') el.innerHTML = `<span>0</span><i class="lp-ramp"></i><span>${maxKl.toFixed(2)} nats of damage (next-word KL)</span>`;
+    if (colour === 'picture') el.innerHTML = '<span>every cell is the picture at that spot · the ring = no change</span>';
+    else if (colour === 'change') el.innerHTML = `<span>0</span><i class="lp-ramp"></i><span>${maxChange.toFixed(3)} change of the picture (RMS, pixels 0–1)</span>`;
+    else if (colour === 'damage') el.innerHTML = `<span>0</span><i class="lp-ramp"></i><span>${maxKl.toFixed(2)} nats of damage (next-word KL)</span>`;
     else if (colour === 'target') el.innerHTML = `${colorKey(signed(-maxScore), signed(maxScore))}<span>change in ${esc(scoreName())}</span>`;
     else el.innerHTML = [...hue].filter(([w]) => d.methods[method].top.some(r => r.some(c => c[0][0] === w))).map(([w, h]) => `<span class="lp-chip"><i style="background:${h}"></i>${esc(word(d.words[w]))}</span>`).join('')
       + '<span class="lp-chip faint"><i class="lp-dot"></i>real tokens</span>';
@@ -147,7 +164,19 @@ export function mountPad(host, res, {onMove} = {}) {
   /** Is the spot further from every real token than about one and a half cells? */
   const outside = (x, y) => !d.cloud[method].some(([a, b]) => Math.hypot(a - x, b - y) < 1.5 * step);
 
+  function picReadout() {
+    const {i, j} = spot(), x = d.values[i], y = d.values[j], centre = i === mid && j === mid, change = d.methods[method].change[j][i];
+    const other = method === 'latent' ? 'plain' : 'latent', o = d.methods[other];
+    const where = centre ? 'no change' : `x ${signed(x)} · y ${signed(y)}σ`;
+    read.innerHTML = `<div class="lp-spot"><b>${where}</b>${!centre && outside(x, y) ? '<span class="tag ablate" title="no place of the prompts has a latent near this spot">outside real places</span>' : ''}</div>
+      <div class="lp-shot"><img class="lp-big" alt="the picture at ${esc(where)}" src="${d.methods[method].pictures[j][i]}">
+      <div><div class="lp-facts"><div><span>picture changed</span><b>${change.toFixed(3)}</b><i class="lp-meter"><i style="width:${Math.sqrt(change / maxChange) * 100}%"></i></i></div></div>
+      <button type="button" class="lp-other" data-other="${other}" ${centre ? 'disabled' : ''}><img alt="" src="${o.pictures[j][i]}"><span>${METHODS[other]} here</span><span>changed ${o.change[j][i].toFixed(3)}</span></button></div></div>`;
+    moves(i, j);
+  }
+
   function readout() {
+    if (pic) return picReadout();
     const {i, j} = spot(), m = d.methods[method], x = d.values[i], y = d.values[j], top = m.top[j][i], centre = i === mid && j === mid;
     const scale = Math.max(...top.map(t => t[1]), ...top.map(t => d.base_p[t[0]]), .01);
     const bars = top.map(([w, p]) => {
@@ -166,6 +195,8 @@ export function mountPad(host, res, {onMove} = {}) {
   }
 
   function moves(i, j) {
+    const box = strip.parentElement; box.hidden = pic && method === 'plain';       // pictures: the plain edit's move in the latent is not measured
+    if (box.hidden) return;
     const v = moveAt(method, i, j).map(x => Math.max(-1, Math.min(1, x / maxMove)));
     const W = strip.clientWidth, H = strip.clientHeight; if (W && H) {
       const dpr = Math.min(devicePixelRatio || 1, 2); strip.width = W * dpr; strip.height = H * dpr;
@@ -179,15 +210,23 @@ export function mountPad(host, res, {onMove} = {}) {
 
   function pinned() {
     if (!pin) {
-      pinBox.innerHTML = '<p class="lp-hint">Hover to look. Click or drag to pin a spot and write from it. Arrow keys move, Enter writes, Esc goes back.</p>';
+      pinBox.innerHTML = `<p class="lp-hint">Hover to look. Click or drag to pin a spot${pic ? '' : ' and write from it'}. Arrow keys move, Enter ${pic ? 'pins' : 'writes'}, Esc goes back.</p>`;
       return;
     }
     const at = `${method}|${pin.i}|${pin.j}`, got = done.get(at), centre = pin.i === mid && pin.j === mid;
+    const add = `<button type="button" class="primary" data-add ${centre ? 'disabled title="the centre is no change"' : added.has(at) ? 'disabled' : ''}>${added.has(at) ? `In the Stack (#${added.get(at)})` : 'Add to Stack'}</button>`;
+    const head = `<h6>Pinned <span>x ${signed(d.values[pin.i])} · y ${signed(d.values[pin.j])}σ · ${METHODS[method]}</span></h6>`;
+    if (pic) {
+      pinBox.innerHTML = `${head}${!got ? '' : got === 'wait' ? '<p class="lp-hint lp-wait">drawing…</p>' : got.error ? `<p class="err">${esc(got.error)}</p>`
+        : `<figure class="lp-pair"><img alt="unedited, then with this edit" src="${got.src}"><figcaption><span>no edit</span><span>this spot · changed ${got.change.toFixed(3)}</span></figcaption></figure>`}
+        <div class="lp-btns">${add}<button type="button" data-draw ${got && !got.error ? 'disabled' : ''}>Compare with no edit</button><button type="button" data-clear>Clear</button></div>`;
+      return;
+    }
     const text = t => `<p class="lp-text">${esc(d.prompt)}<mark>${esc(t)}</mark></p>`;
-    pinBox.innerHTML = `<h6>Pinned <span>x ${signed(d.values[pin.i])} · y ${signed(d.values[pin.j])}σ · ${METHODS[method]}</span></h6>
+    pinBox.innerHTML = `${head}
       ${!got ? '<p class="lp-hint lp-wait">writing…</p>' : got.error ? `<p class="err">${esc(got.error)}</p>`
         : `<div class="lp-gen"><small>with this edit</small>${text(got.generation)}</div>${centre ? '' : `<div class="lp-gen base"><small>without it</small>${text(got.unedited)}</div>`}`}
-      <div class="lp-btns"><button type="button" class="primary" data-add ${centre ? 'disabled title="the centre is no change"' : added.has(at) ? 'disabled' : ''}>${added.has(at) ? `In the Stack (#${added.get(at)})` : 'Add to Stack'}</button><button type="button" data-clear>Clear</button></div>`;
+      <div class="lp-btns">${add}<button type="button" data-clear>Clear</button></div>`;
   }
 
   const spec = (i, j, what) => ({run: res.run_id, x: d.values[i], y: d.values[j], method, what});
@@ -200,7 +239,16 @@ export function mountPad(host, res, {onMove} = {}) {
     if (root.isConnected) pinned();
     poll();
   }
-  function setPin() { pin = {...handleAt}; hover = null; all(); generate(); }
+  /** Pictures: drawn again at full size only when asked (a picture takes seconds). */
+  async function compare() {
+    const {i, j} = pin, at = `${method}|${i}|${j}`;
+    done.set(at, 'wait'); pinned();
+    try { const r = await runTool('latent_pick', spec(i, j, 'generate')); done.set(at, {src: r.plots[0].data[0].source, change: r.data.change}); }
+    catch (e) { done.set(at, {error: e.message}); }
+    if (root.isConnected) pinned();
+    poll();
+  }
+  function setPin() { pin = {...handleAt}; hover = null; all(); if (!pic) generate(); }
   function clear() { pin = null; hover = null; handleAt.i = handleAt.j = mid; all(); }
 
   function all() { draw(); readout(); pinned(); }
@@ -209,7 +257,7 @@ export function mountPad(host, res, {onMove} = {}) {
     method = m;
     root.querySelectorAll('[data-m]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.m === m)));
     key(); all();
-    if (pin) generate();                               // the same spot, the other way
+    if (pin && !pic) generate();                       // the same spot, the other way
   }
   function setColour(c) {
     colour = c;
@@ -222,6 +270,7 @@ export function mountPad(host, res, {onMove} = {}) {
     if (b.dataset.m) setMethod(b.dataset.m);
     else if (b.dataset.c) setColour(b.dataset.c);
     else if (b.dataset.other) setMethod(b.dataset.other);
+    else if ('draw' in b.dataset) compare();
     else if ('clear' in b.dataset) { added.clear(); clear(); }
     else if ('add' in b.dataset) {
       b.disabled = true;
@@ -264,15 +313,16 @@ export function mountPad(host, res, {onMove} = {}) {
 
   let last = 0;
   new ResizeObserver(() => { if (root.clientWidth && root.clientWidth !== last) { last = root.clientWidth; draw(); readout(); } }).observe(root);
-  setColour('word'); setMethod('latent');
+  setColour(colour); setMethod('latent');
 }
 
 /** The result view of latent_map in a tool window or a run from History. */
 export function padResult(res, el) {
-  el.innerHTML = `<p class="faint rx-meta">run #${esc(res.run_id)}</p><p class="lp-open"><button type="button">Open beside the VAE in 3D</button></p><div></div>
+  const pic = res.data.kind === 'latent_map_picture';                // the VAE's own 3D view is a text layer's
+  el.innerHTML = `<p class="faint rx-meta">run #${esc(res.run_id)}</p>${pic ? '' : '<p class="lp-open"><button type="button">Open beside the VAE in 3D</button></p>'}<div></div>
     <details><summary>summary as text</summary><pre class="rx-text">${esc(res.text)}</pre></details>`;
-  el.querySelector('.lp-open button').onclick = () => store.emit('latentPad', res);
-  mountPad(el.children[2], res);
+  const open = el.querySelector('.lp-open button'); if (open) open.onclick = () => store.emit('latentPad', res);
+  mountPad(el.querySelector(':scope > div'), res);
 }
 
 /** The panel beside the 3D VAE: what to map, then the pad. */
