@@ -1,5 +1,5 @@
-"""What differs between the transformers core/dit.py runs: one object per family (QWEN, MOSS; LTX, video, is in
-core/ltx.py).
+"""What differs between the transformers core/dit.py runs: one object per family (QWEN, MOSS; the video families are in
+core/ltx.py and core/h3.py).
 Whatever a family does inside, the workbench outside sees tokens as [prompt | picture]. diffusers and transformers are
 imported only when used."""
 from __future__ import annotations
@@ -79,7 +79,7 @@ class Qwen:
     name = "Qwen-Image 2.1"
     marks = ("transformer_blocks.0.attn.to_q.weight", "txt_in.in_layer.weight", "img_in.weight")
     blocks, embed, norm, head = "transformer_blocks", "img_in", "norm_out", "proj_out"
-    picture_first = False
+    picture_first, cross = False, False
     video, patch = False, 16                                # pixels per picture token, one side
     steps, guidance = 12, 4.0
     tokenizer = "Qwen/Qwen3-VL-2B-Instruct"                 # the 8B encoder uses the same one
@@ -271,6 +271,7 @@ class Moss:
     marks = ("video_embedder.weight", "layers.0.proj.qkv.weight", "shared_block_modulation.weight")
     blocks, embed, norm, head = "layers", "video_embedder", "final_norm_video", "final_linear_video"
     picture_first = True                                    # the model's own order is [picture | text]
+    cross = False
     video, patch = False, 16
     steps, guidance = moss.STEPS, moss.CFG
     tokenizer = "Qwen/Qwen3.5-9B"

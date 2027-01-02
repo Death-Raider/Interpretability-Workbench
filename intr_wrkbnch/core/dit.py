@@ -1,6 +1,6 @@
-"""Text-to-image and text-to-video transformers (Qwen-Image 2.1, MOSS-Image, LTX 2.5) from single model files: the transformer with compressed
+"""Text-to-image and text-to-video transformers (Qwen-Image 2.1, MOSS-Image, LTX 2.5, MiniMax H3) from single model files: the transformer with compressed
 weights (core/stream.py), its text encoder and VAE, and a seeded sampling loop that runs under the Stack. What differs
-between the models is in core/dit_models.py and core/ltx.py. See docs/PLAN_1.4.md and docs/PLAN_1.5.md. A video is a picture
+between the models is in core/dit_models.py, core/ltx.py and core/h3.py. See docs/PLAN_1.4.md and docs/PLAN_1.5.md. A video is a picture
 with one more axis: grid = (latent frames, h, w). diffusers is imported only when used."""
 from __future__ import annotations
 
@@ -13,16 +13,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+import psutil
 import torch
 
-from . import db, dit_models, ltx, stream
+from . import db, dit_models, h3, ltx, stream
 from .diffusion import png_bytes, to_uint8
 from .dit_models import MOSS, QWEN
 from .hooks import STACK, Intervention
 from .modelfile import EXTS, ModelFile
 from .session import SESSION
 
-FAMILIES = (QWEN, MOSS, ltx.LTX25)
+FAMILIES = (QWEN, MOSS, ltx.LTX25, h3.MINIMAX_H3)
 TOKENIZER, SYSTEM, TEMPLATE = QWEN.tokenizer, QWEN.system, QWEN.template
 PATCH = 16                                              # pixels per picture token, one side
 SIZES = range(256, 513, 32)
@@ -86,11 +87,16 @@ def _candidates(path: str):
 
 
 def find_parts(path) -> dict:
-    """{"text_encoder": path | None, "vae": path | None, "missing": [str]} for an image model file."""
+    """{"text_encoder": path | None, "vae": path | None, "missing": [str]} for an image model file; a family that needs a
+    LoRA (MiniMax H3) also has "lora"."""
     mf = ModelFile(str(path))
     family = family_of(mf)
-    width, channels = family.widths(mf, _names(mf))
-    found = {"text_encoder": None, "vae": None}
+    names = _names(mf)
+    width, channels = family.widths(mf, names)
+    fits = {"text_encoder": lambda other: family.is_encoder(other, width), "vae": lambda other: family.is_vae(other, channels)}
+    if hasattr(family, "is_lora"):
+        fits["lora"] = lambda other: family.is_lora(other, mf, names)
+    found = dict.fromkeys(fits)
     for p in _candidates(str(path)):
         if all(found.values()):
             break
@@ -98,10 +104,9 @@ def find_parts(path) -> dict:
             continue
         try:
             other = ModelFile(p)
-            if found["text_encoder"] is None and family.is_encoder(other, width):
-                found["text_encoder"] = p
-            elif found["vae"] is None and family.is_vae(other, channels):
-                found["vae"] = p
+            role = next((r for r, test in fits.items() if found[r] is None and test(other)), None)
+            if role:
+                found[role] = p
         except Exception:
             continue
     what = family.parts(width, channels)
@@ -110,8 +115,9 @@ def find_parts(path) -> dict:
 
 
 # ---------------------------------------------------------------- the transformer
-def build(path, device: str, dtype: torch.dtype) -> torch.nn.Module:
-    """The model on `device`: Linear weights stay compressed in RAM, the few other parameters are unpacked."""
+def build(path, device: str, dtype: torch.dtype, parts: dict | None = None) -> torch.nn.Module:
+    """The model on `device`: Linear weights stay compressed in RAM (MiniMax H3's blocks: in the file, see _hold), the few
+    other parameters are unpacked. parts: what find_parts gave, for a LoRA."""
     mf = ModelFile(str(path))
     family = family_of(mf)
     names = family.names(mf, _names(mf))
@@ -130,7 +136,12 @@ def build(path, device: str, dtype: torch.dtype) -> torch.nn.Module:
         raise ValueError(f"the tensors do not fit {family.name}: " + "; ".join(
             f"{len(x)} {what}, e.g. {', '.join(x[:3])}" for what, x in
             (("missing", missing), ("unexpected", extra), ("of the wrong shape", wrong)) if x))
-    stream.fill(model, mf, names, device, dtype)
+    on_demand = family.blocks + "." if getattr(family, "from_file", False) else None
+    stream.fill(model, mf, names, device, dtype, on_demand)
+    if hasattr(family, "is_lora"):
+        lora = ModelFile((parts or find_parts(path))["lora"])
+        stream.add_lora(model, names, lora, dtype)
+        lora.close()
     family.finish(model)
     return model.eval()
 
@@ -158,6 +169,24 @@ def _place():
     SESSION._dit["blocks_on_gpu"] = stream.place(blocks, free + held - getattr(family(), "reserve", RESERVE))
 
 
+def _hold():
+    """A family whose blocks stay in the file (MiniMax H3) has three places for one: the GPU (_place did that), RAM while
+    family.ram_spare stays free, else read from the file at every step. Chosen once, at load."""
+    if not getattr(family(), "from_file", False):
+        return
+    on_gpu = in_ram = 0
+    for block in SESSION.layers:
+        parts = stream.linears(block)
+        if all(m.gpu is not None for m in parts):
+            on_gpu += 1
+        elif psutil.virtual_memory().available - sum(m.nbytes for m in parts) >= family().ram_spare:
+            for m in parts:
+                m.hold()
+            in_ram += 1
+    SESSION._dit.update(blocks_in_ram=in_ram, blocks_from_file=SESSION.n_layers - on_gpu - in_ram)
+    stream.Reader(SESSION.layers)
+
+
 def _offload():
     """Give the GPU to the text encoder or the VAE; the weights come back from RAM with the next model call."""
     if _gpu():
@@ -173,8 +202,10 @@ def _text_key(path: str, prompt: str) -> str:
     st = os.stat(path)
     what = (os.path.abspath(path), st.st_size, st.st_mtime_ns, family().template, prompt, str(SESSION.dtype))
     if getattr(family(), "text_uses_model", False):
-        m = os.stat(SESSION.source)
-        what += (os.path.abspath(SESSION.source), m.st_size, m.st_mtime_ns)
+        for source in (SESSION.source, SESSION._dit["parts"].get("lora")):
+            if source:
+                m = os.stat(source)
+                what += (os.path.abspath(source), m.st_size, m.st_mtime_ns)
     what = repr(what)
     return hashlib.sha1(what.encode()).hexdigest()
 
@@ -213,7 +244,7 @@ _VAE: tuple | None = None               # (path, model on the CPU)
 @torch.no_grad()
 def decode(latent: torch.Tensor) -> torch.Tensor:
     """(channels, h, w) of picture tokens -> picture (3, 16h, 16w) in [-1, 1] on the CPU.
-    Video: (channels, F, h, w) -> (frames, 3, 32h, 32w)."""
+    Video: (channels, F, h, w) -> (frames, 3, 32h, 32w); the family says how frames and latent frames go together."""
     global _VAE
     with SESSION.lock:
         _require()
@@ -427,7 +458,7 @@ def _replay(step: int, which: str, use_stack: bool | None, capture=None, watch=N
 @torch.no_grad()
 def features(step: int, pairs: list[tuple[int, str]], which: str = "cond", use_stack: bool | None = None) -> dict:
     """Captured after the edits: {(block, site): (tokens, width)}; the prompt tokens come first, then the picture's
-    (video: picture tokens only, latent frame by latent frame)."""
+    (video: latent frame by latent frame; LTX 2.5's stream holds no prompt tokens)."""
     with SESSION.lock:
         _require()
         pairs = [(int(l), s) for l, s in pairs]
@@ -443,10 +474,10 @@ def features(step: int, pairs: list[tuple[int, str]], which: str = "cond", use_s
 @torch.no_grad()
 def maps(step: int) -> tuple[torch.Tensor, torch.Tensor]:
     """RMS of what each block adds to the stream: (blocks, *grid) for the picture tokens, (blocks, prompt tokens);
-    a video model's stream holds no prompt tokens."""
+    with cross-attention (LTX 2.5) the stream holds no prompt tokens."""
     with SESSION.lock:
         run = current()
-        n, T = SESSION.n_layers, 0 if family().video else len(run.emb)
+        n, T = SESSION.n_layers, 0 if family().cross else len(run.emb)
         before, out = [None] * n, [None] * n
 
         def pre(h, l):
@@ -488,7 +519,7 @@ def attention(step: int, layers: list[int], tokens: list[int] | None = None, per
 
 @torch.no_grad()
 def frame_attention(step: int, layers: list[int]) -> torch.Tensor:
-    """Video: how much each latent frame looks at each latent frame (attn1, mean over heads and the frame's tokens):
+    """Video: how much each latent frame looks at each latent frame (self-attention, mean over heads and the frame's tokens):
     (len(layers), F, F), rows sum to 1. One model call."""
     with SESSION.lock:
         run = current()
@@ -628,15 +659,21 @@ def frame(step: int = -1, which: str = "x", t: int = 0) -> bytes | None:
         return _PNG[key]
 
 
+def _video_rules(f, frames: int) -> dict:
+    """What a front end needs to know about a video family: the frame counts, and the latent frame of every frame."""
+    return {"frame_counts": list(f.frame_counts), "latent_of": [f.latent_of(t) for t in range(frames)], "cross": f.cross}
+
+
 def state() -> dict:
     r = LAST
     if r is None:
         f = SESSION._dit["family"] if SESSION._dit else None
-        video = {"video": True, "frames": f.frames, "fps": f.fps} if f is not None and f.video else {}
+        video = {"video": True, "frames": f.frames, "fps": f.fps, **_video_rules(f, f.frames)} \
+            if f is not None and f.video else {}
         return {"run": None, "version": VERSION, **video}
     keep = ("prompt", "negative", "size", "steps", "guidance", "seed", "tokens", "timesteps", "edits", "seconds", "step_seconds")
     run = {**{k: getattr(r, k) for k in keep}, "grid": list(r.grid)}
     if r.frames is None:
         return {"run": run, "version": VERSION}
-    run.update(video=True, frames=r.frames, fps=r.fps, latent_frames=r.grid[0])
+    run.update(video=True, frames=r.frames, fps=r.fps, latent_frames=r.grid[0], **_video_rules(family(), r.frames))
     return {"run": run, "version": VERSION, "video": True}

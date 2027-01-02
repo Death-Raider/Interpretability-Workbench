@@ -4,8 +4,9 @@ entry and detach on exit, so no reload is ever needed.
 
 Sites: resid_pre | resid_post | attn_out | mlp_out (per decoder layer).
 
-Video transformers (docs/PLAN_1.5.md) hold picture tokens only ("image" = "all", "text" is refused) and have the site
-cross_out, what cross-attention adds.
+Video transformers (docs/PLAN_1.5.md): LTX 2.5 holds picture tokens only ("image" = "all", "text" is refused) and has
+the site cross_out, what cross-attention adds. MiniMax H3 holds [prompt | audio | picture]: the audio rows are taken out
+at the hooks, so nothing outside sees or edits them.
 
 Positions (absolute token indices, so they stay correct with a KV cache):
   "all"    every token, prompt and generated
@@ -93,7 +94,7 @@ DIT_KINDS = ("add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "set_
 SITE_ORDER = {"resid_pre": 0, "attn_out": 2, "cross_out": 2.5, "mlp_in": 3, "mlp_out": 4, "resid_post": 5}
 
 
-NO_TEXT_POSITIONS = ("positions 'text' does not exist on a video transformer: the prompt is not in the stream, it enters "
+NO_TEXT_POSITIONS = ("positions 'text' does not exist on this video transformer: the prompt is not in the stream, it enters "
                      "every block through cross-attention (site cross_out)")
 
 
@@ -158,6 +159,7 @@ class HookManager:
         self._sink = None     # (B,) absolute index of each row's first real token (left padding); None = 0
         self._text = 0        # text-to-image transformers: prompt tokens of the current call
         self._cond_len = None # and, in an uncond call, those of the cond call
+        self._hidden = 0      # rows after the prompt that nothing outside sees (MiniMax H3's audio)
         self._img = None      # (T0,) bool: which tokens of the prompt (first forward call) are image tokens; for positions "image"/"text"
 
     # ---------- stack management ----------
@@ -235,7 +237,7 @@ class HookManager:
 
     def _dit_positions(self, spec, T: int, device) -> torch.Tensor:
         text = self._text
-        if spec == "text" and self.s._dit["family"].video:
+        if spec == "text" and self.s._dit["family"].cross:
             raise ValueError(NO_TEXT_POSITIONS)
         if isinstance(spec, str):
             if spec not in ("all", "text", "image"):
@@ -504,6 +506,8 @@ class HookManager:
             fn = self._batched(fn)
         if self.s.kind == "dit" and self.s._dit["family"].picture_first:
             fn = self._prompt_first(fn)
+        elif self.s.kind == "dit" and getattr(self.s._dit["family"], "audio_inside", False):
+            fn = self._without_hidden(fn)
         if self.s.has_units:
             fn = self._one_frame(fn)
         if site in ("block_in", "res_neurons", "skip_in", "resid_pre", "attn_heads", "mlp_neurons", "mlp_in", "vis_resid_pre", "vis_mlp_in", "vis_mlp_neurons", "vis_attn_heads"):
@@ -515,6 +519,18 @@ class HookManager:
         def wrapped(h):
             new = fn(torch.roll(h, self._text, 1))
             return None if new is None else torch.roll(new, -self._text, 1)
+        return wrapped
+
+    def _without_hidden(self, fn):
+        """A model whose rows are [prompt | audio | picture]: give fn (B, T, d) as [prompt | picture] and put the result
+        back; the audio rows stay as they were."""
+        def wrapped(h):
+            a, b = self._text, self._text + self._hidden
+            shown = torch.cat([h[:, :a], h[:, b:]], 1)
+            new = fn(shown)
+            if new is None or new is shown:
+                return None
+            return torch.cat([new[:, :a], h[:, a:b], new[:, a:]], 1)
         return wrapped
 
     @staticmethod
@@ -679,9 +695,15 @@ class HookManager:
         def hook(module, args, kwargs, out):
             h, rebuild = self._split(out)
             if part == "block":
-                x = args[0] if args else kwargs.get("hidden_states")
-                return rebuild(x) if x is not None else None
-            return rebuild(torch.zeros_like(h))
+                new = args[0] if args else kwargs.get("hidden_states")
+                if new is None:
+                    return None
+            else:
+                new = torch.zeros_like(h)
+            if self._hidden:                              # the audio rows are left as the block made them
+                new, a, b = new.clone(), self._text, self._text + self._hidden
+                new[:, a:b] = h[:, a:b]
+            return rebuild(new)
         return [self._output_hook(mod, hook, with_kwargs=True)]
 
     def _unet_bypass(self, layer: int, part: str) -> list:
@@ -779,7 +801,9 @@ class HookManager:
         if self.s.kind == "dit":                           # hidden_states are picture latents, not token ids
             def dit_hook(module, args, kwargs):
                 self._offset, self._batch, self._img = 0, 1, None
-                self._text = self.s._dit["family"].text_len(args, kwargs)
+                family = self.s._dit["family"]
+                self._text = family.text_len(args, kwargs)
+                self._hidden = family.hidden_len(args, kwargs) if hasattr(family, "hidden_len") else 0
                 return None
             return dit_hook
         if self.s.has_units:                               # args[0] is a picture or latent, not token ids
@@ -840,7 +864,7 @@ class HookManager:
             other = sorted({i.kind for i in ivs if i.kind not in DIT_KINDS})
             if other:
                 raise ValueError(f"{', '.join(other)} does not work on a {self.s.dit_name}")
-        self._cond_len = cond_len
+        self._cond_len, self._hidden = cond_len, 0
         handles = [self.s.model.register_forward_pre_hook(self._offset_hook(), with_kwargs=True)]
         self._prompt_len = prompt_len if prompt_len is not None else 10 ** 9
         self._auto_len = prompt_len is None

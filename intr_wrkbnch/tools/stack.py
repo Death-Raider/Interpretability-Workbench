@@ -308,7 +308,7 @@ def stack_add(inp: AddIn, ctx):
     if inp.site == "cross_out":
         SESSION.module_for(layers[0], inp.site)                  # a clear error on a model without cross-attention
     pos = parse_positions(inp.positions)
-    if dit and pos == "text" and SESSION._dit["family"].video:
+    if dit and pos == "text" and SESSION._dit["family"].cross:
         raise ValueError(NO_TEXT_POSITIONS)
     dims = [int(x) for x in parse_numbers(inp.dims).tolist()] if inp.dims.strip() else None
     coefs = parse_curve(inp.coef, len(layers))

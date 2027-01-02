@@ -1806,7 +1806,7 @@ HELP["dit_step_lens"] = r"""
 """
 
 HELP["word_maps"] = r"""
-**What it does.** For every token of the prompt, shows how much each part of the picture looks at it: the attention weight, mean over heads and over the chosen blocks and steps. On a video model the weight is that of cross-attention, and each map shows the latent frames side by side.
+**What it does.** For every token of the prompt, shows how much each part of the picture looks at it: the attention weight, mean over heads and over the chosen blocks and steps. On a video model each map shows the latent frames side by side; the weight is that of cross-attention (LTX 2.5) or of the joint attention on the prompt's tokens (MiniMax H3).
 
 **When to use it**
 - Seeing which part of the picture can draw on which word.
@@ -1843,9 +1843,9 @@ HELP["text_to_video"] = r"""
 - Seeing what an edit does to the video.
 
 **Inputs that matter**
-- `prompt`: what should happen. This model takes no negative prompt and no guidance.
-- `size`, `frames`: 256 px and 17 frames is the quick setting; more of either is slower.
-- `steps`: the model is made for 8.
+- `prompt`: what should happen. The video models take no negative prompt and no guidance.
+- `size`, `frames`: 256 px and the model's own count (`frames` 0: 17 for LTX 2.5, 22 for MiniMax H3) is the quick setting; more of either is slower.
+- `steps`: both models are made for 8.
 - `seed`: same values = same video.
 - `compare_stack`: also make the plain video.
 
@@ -1855,7 +1855,7 @@ HELP["text_to_video"] = r"""
 """
 
 HELP["frame_maps"] = r"""
-**What it does.** For each block, shows how much each latent frame looks at each latent frame in self-attention (mean over heads, the frame's tokens and the chosen steps). A latent frame holds 8 frames; the first holds frame 0 alone.
+**What it does.** For each block, shows how much each latent frame looks at each latent frame in self-attention (mean over heads, the frame's tokens and the chosen steps). On LTX 2.5 a latent frame holds 8 frames, the first holds frame 0 alone. On MiniMax H3 every 17 frames are 5 latent frames: one frame alone, then four of 4 frames; only video tokens count there.
 
 **When to use it**
 - Seeing which blocks tie the frames together and which work inside one frame.
@@ -1901,7 +1901,10 @@ Load a Qwen-Image 2.1 or MOSS-Image transformer file with its text encoder and V
 
 ## Text-to-video transformers
 
-Load an LTX 2.5 transformer file with its text encoder and video VAE beside it. It works like a text-to-image transformer with one more axis, time: **Text to video**, **Step lens**, **Word maps**, **Frame maps** and **Block scan**. The prompt is not in the stream: it enters every block through cross-attention (Stack site `cross_out`), so positions are `all` or token numbers, counted latent frame by latent frame, row by row.
+Load an LTX 2.5 or MiniMax H3 transformer file with its text encoder and video VAE beside it. Both work like a text-to-image transformer with one more axis, time: **Text to video**, **Step lens**, **Word maps**, **Frame maps** and **Block scan**. Picture tokens are counted latent frame by latent frame, row by row.
+
+- **LTX 2.5**: the prompt is not in the stream, it enters every block through cross-attention (Stack site `cross_out`), so positions are `all` or token numbers.
+- **MiniMax H3**: one stream, prompt tokens first, then the picture's; positions `all`, `text`, `image` or token numbers, and there is no `cross_out`. The sound's rows are never shown or edited. It needs the 8-step turbo LoRA (in a `loras` folder beside the model's, or in `WB_MODEL_DIRS`); the LoRA is part of the model, so weight views, `weight_edit` and `weight_mask` work on the weights with it added. A block sits on the GPU, in RAM or is read from the file at every step; `load_model` says how many are where.
 
 ## One example, end to end
 

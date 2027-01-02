@@ -283,8 +283,8 @@ class ModelSession:
         return self.info()
 
     def _load_dit(self, path: Path, device: str, dtype: str):
-        """A text-to-image or text-to-video model file (Qwen-Image 2.1, MOSS-Image, LTX 2.5); its text encoder and VAE are found
-        beside it (core/dit.py)."""
+        """A text-to-image or text-to-video model file (Qwen-Image 2.1, MOSS-Image, LTX 2.5, MiniMax H3); its text encoder,
+        VAE and (H3) LoRA are found beside it (core/dit.py)."""
         name = "a text-to-image model"
         try:
             from . import dit
@@ -295,7 +295,7 @@ class ModelSession:
             if parts["missing"]:
                 raise ValueError("; ".join(parts["missing"]))
             dt = getattr(torch, dtype)
-            model = dit.build(path, device, dt)             # on the CPU, so a failure keeps the current model
+            model = dit.build(path, device, dt, parts)      # on the CPU, so a failure keeps the current model
         except Exception as e:
             hint = " pip install interpretability-workbench[diffusion]" if isinstance(e, ImportError) else ""
             raise ValueError(f"{path.name!r} could not be loaded as {name} ({type(e).__name__}: {str(e)[:400]}).{hint}") from e
@@ -307,6 +307,7 @@ class ModelSession:
         self.image_version += 1
         self._track_activity()
         dit._place()
+        dit._hold()
         try:
             from .structure import structure
             structure()
@@ -559,7 +560,8 @@ class ModelSession:
         if self._file is not None:
             return self._file["d_model"]
         if self._dit is not None:
-            return self.n_heads * self.head_dim
+            f = self._dit["family"]
+            return f.d_model(self.model) if hasattr(f, "d_model") else self.n_heads * self.head_dim
         if self.kind == "image_vae":
             return max(u.meta["ch_out"] for u in self._units)
         return max(self.model.config.block_out_channels) if self._units is not None else self.cfg.hidden_size
@@ -576,12 +578,14 @@ class ModelSession:
             from .stream import numel
             parts = self._dit["parts"]
             f = self._dit["family"]
-            video = {"video": True, "frames": f.frames, "fps": f.fps} if f.video else {}
+            video = {"video": True, "frames": f.frames, "fps": f.fps, "frame_counts": list(f.frame_counts)} if f.video else {}
             return {**video, "loaded": True, "source": self.source, "class": type(self.model).__name__, "device": self.device,
                     "dtype": str(self.dtype).replace("torch.", ""), "n_layers": self.n_layers, "d_model": self.d_model,
                     "n_heads": self.n_heads, "n_kv_heads": None, "vocab": None, "params_M": round(numel(self.model) / 1e6, 1),
                     "kind": "dit", "text_encoder": Path(parts["text_encoder"]).name, "vae": Path(parts["vae"]).name,
                     "blocks_on_gpu": self._dit["blocks_on_gpu"], "steps": self._dit["family"].steps,
+                    **{k: self._dit[k] for k in ("blocks_in_ram", "blocks_from_file") if k in self._dit},
+                    **({"lora": Path(parts["lora"]).name} if parts.get("lora") else {}),
                     "guidance": self._dit["family"].guidance}
         if self.kind == "image_vae":
             from .image_vae import latent_shape

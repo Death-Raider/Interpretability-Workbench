@@ -37,7 +37,8 @@ _SIZE = Field(256, ge=256, le=512, multiple_of=64, description="side of the squa
 _GUIDANCE = Field(4.0, ge=0, le=20, description="how strongly the prompt steers; above 1 every step calls the model twice")
 _SEED = Field(0, ge=0, le=2**63 - 1, description="seed of the starting noise; the same seed gives the same picture")
 _LAST_PROMPT = Field("", description="blank = use the last picture or video (one is made if there is none); with a prompt, "
-                                     "make a new one first (256 px; pictures 12 steps, videos 8 steps and 17 frames)")
+                                     "make a new one first (256 px; pictures 12 steps, videos 8 steps and the model's "
+                                     "own frame count)")
 
 
 def _active() -> int:
@@ -142,8 +143,8 @@ class TextToVideoIn(BaseModel):
     prompt: str = Field("A red fox walks through fresh snow, daylight", description="what the video should show")
     size: int = Field(256, ge=256, le=512, multiple_of=32, description="side of the square frames in pixels, a multiple of 32; "
                                                                        "larger is slower")
-    frames: int = Field(17, ge=9, le=49, description="frames of the video at 24 per second: 9, 17, 25, 33, 41 or 49; more "
-                                                     "is slower")
+    frames: int = Field(0, ge=0, le=64, description="frames of the video at 24 per second, 0 = the model's own. LTX 2.5: 17, "
+                                                    "or 9, 25, 33, 41, 49; MiniMax H3: 22, or 39, 56. More is slower")
     steps: int = Field(8, ge=1, le=100, description="number of denoising steps (1-100); the model is made for 8")
     seed: int = _SEED
     compare_stack: bool = Field(True, description="with an active Stack, also make the plain video from the same noise and "
@@ -156,7 +157,8 @@ def text_to_video(inp: TextToVideoIn, ctx):
     SESSION.require()
     edits = _active()
     run = dit.sample(inp.prompt, size=inp.size, steps=_own(inp, "steps"), seed=inp.seed, keep=True, plain=inp.compare_stack,
-                     frames=_own(inp, "frames"), progress=ctx.progress)
+                     frames=_own(inp, "frames") or None, progress=ctx.progress)
+    inp.frames, inp.steps = run.frames, run.steps
     final = _video()
     text = (f"{inp.size} px, {run.frames} frames at {run.fps:g} per second, seed {inp.seed}, {run.steps} steps, "
             f"{run.seconds:.1f} s.")
