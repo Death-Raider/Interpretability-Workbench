@@ -1,7 +1,7 @@
 // Floating inspectors: one window per selected object (UI_SPEC "Inspector"). Talks to the rest of the UI only via store.js.
 import {addToQueue} from './queue.js';
 import {api, post, del, runTool, toggleEdit, removeEdit} from './api.js';
-import {store, parseId, editClass, stackWhere, stackSite, loadArtifacts, poll, PLE, layerItems, kindOk, stepsText, hasUnits, isDit, modelSide, pointActions} from './store.js';
+import {store, parseId, editClass, stackWhere, stackSite, loadArtifacts, poll, PLE, layerItems, kindOk, stepsText, hasUnits, isDit, modelSide, pointActions, unitOf} from './store.js';
 import {esc, toast, confirmDialog} from './ui.js';
 import {md, renderResult, toolForm, collectForm, darkLayout} from './render.js';
 import {mountMatrix, mountSphere} from './rotview.js';
@@ -471,7 +471,7 @@ function buildModel(w, p) {
     return actions(w, [...list, ...(KIND_ACTIONS(L)[m.kind] || [])]);
   }
   actions(w, () => atPoint(L, {attn: 'attn_out', mlp: 'mlp_out'}[m.kind], KIND_ACTIONS(L)[s.model?.cross && m.name === 'attn2' ? 'cross' : m.kind] || (m.kind === 'proj' || m.kind === 'norm'
-    ? [{tool: 'weight_direction', inputs: {}}, {tool: 'weight_compare', inputs: {layers: String(L)}}] : [])));
+    ? [{tool: 'weight_direction', inputs: modelSide() === 'picture' ? {layers: String(L)} : {}}, {tool: 'weight_compare', inputs: {layers: String(L)}}] : [])));
 }
 
 /** Vision-language models: a vision-encoder block (or one of its modules) or the projector, by real parameter name. Facts + stored weights; a block's MLP
@@ -682,12 +682,12 @@ const ART_ACTIONS = a => {
                                                                      {tool: 'lora_apply', label: 'Set strength', inputs: {action: 'strength', lora: id}}] : []),
                          {tool: 'lora_apply', label: 'Remove LoRA', inputs: {action: 'remove', lora: id}},
                          {tool: 'lora_compare', inputs: {loras: ref}},
-                         {tool: 'weight_compare', inputs: {directions: `lora:${id}\nrandom:0`}}];
+                         ...(modelSide() === 'picture' ? [] : [{tool: 'weight_compare', inputs: {directions: `lora:${id}\nrandom:0`}}])];       // no LoRA directions on a picture model
     case 'vector': return [{tool: 'direction_tokens', inputs: {direction: `vector:${id}`}}, {tool: 'steer_sweep', inputs: {direction: `vector:${id}`, ...(modelSide() === 'picture' && m.layer !== undefined ? {layers: String(m.layer)} : {})}},
                            {tool: 'stack_add', inputs: {direction: `vector:${id}`, layers: m.layer === undefined ? undefined : String(m.layer)}}];
     case 'acts': return [{tool: 'train_sae', inputs: {acts: id}}, {tool: 'sae_overview', inputs: {acts: id}}];
     case 'stack': return [{tool: 'stack_load', inputs: {stack: id}}];
-    case 'snapshot': return [{tool: 'compare_snapshots', inputs: {snapshot_a: id}}, {tool: 'activation_pca_3d', inputs: {snapshot: id}}];
+    case 'snapshot': return [{tool: 'compare_snapshots', inputs: {snapshot_a: id}}, ...(m.picture ? [] : [{tool: 'activation_pca_3d', inputs: {snapshot: id}}])];
     case 'graph': return [{tool: 'graph_view', inputs: {graph: id}}, {tool: 'graph_edit', inputs: {graph: id}}];
     case 'wdir': return [{tool: 'weight_compare', inputs: {directions: `wdir:${id}\nrandom:0`}}];
     default: return [];
@@ -699,8 +699,8 @@ const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).
 function rotationDetail(w, a) {
   const sec = section(w, 'Rotation detail', 'rot-detail'), layers = (a.meta?.layers || []).map(Number);
   if (!layers.length) { sec.append(el('p', 'muted', 'This rotation has no fitted layers.')); return; }
-  const ui = el('div', 'rot-ui'), out = el('div', 'rot-out');
-  ui.innerHTML = `<label>layer <select class="rot-layer">${layers.map(l => `<option>${l}</option>`).join('')}</select></label>
+  const ui = el('div', 'rot-ui'), out = el('div', 'rot-out'), name = l => (a.model === st().model?.source && unitOf(l)?.label) || l;      // a UNet's layers are named units
+  ui.innerHTML = `<label>layer <select class="rot-layer">${layers.map(l => `<option value="${l}">${esc(name(l))}</option>`).join('')}</select></label>
     <label>show <select class="rot-kind"><option value="abs">|R − I|</option><option value="rmi">R − I (signed)</option><option value="r">R (signed)</option></select></label>
     <label>block <select class="rot-block"><option>16</option><option selected>8</option><option>4</option><option>2</option></select></label>`;
   const ex = el('div', 'rv-ex');
@@ -749,7 +749,7 @@ function rotationDetail(w, a) {
     try { data ??= await api(`/api/artifacts/${a.id}/rotation`); hm = await api(`/api/artifacts/${a.id}/rotation/${l}?kind=${selK.value}&block=${selB.value}`); }
     catch (e) { out.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
     if (mine !== seq) return;
-    const m = data.metrics.layers[l], P = data.metrics.patch?.layers?.[l], row = (n, s) => `<tr><td>${n}</td><td>${pct(s.match)}</td><td>${s.cos.toFixed(3)}</td><td>${(100 * s.rel_err).toFixed(1)}%</td><td>${s.r2.toFixed(3)}</td></tr>`;
+    const picture = data.config?.picture, m = data.metrics.layers[l], P = data.metrics.patch?.layers?.[l], row = (n, s) => `<tr><td>${n}</td><td>${pct(s.match)}</td><td>${s.cos.toFixed(3)}</td><td>${(100 * s.rel_err).toFixed(1)}%</td><td>${s.r2.toFixed(3)}</td></tr>`;
     out.innerHTML = `<table class="rx rot-met"><tr><th>held-out (${m.n_heldout} rows, chance ${pct(m.chance)})</th><th>match</th><th>cosine</th><th>rel. error</th><th>R²</th></tr>
       ${row('fitted rotation', m.map)}${row('identity (no change)', m.identity)}${row('random rotation', m.random)}</table>
       <p>‖R − I‖ (0 = identity, 1 = unrelated) <b>${m.dist_identity.toFixed(3)}</b> · mean rotation angle <b>${m.mean_angle_deg.toFixed(1)}°</b> · scale s <b>${m.scale.toFixed(3)}</b> · fitted on ${m.n} rows (rank ${m.rank})${m.diff_next != null ? ` · distance to the next fitted layer's R: <b>${(+m.diff_next).toFixed(2)}</b>` : ''}</p>`;
@@ -764,12 +764,15 @@ function rotationDetail(w, a) {
        shapes: [{type: 'line', x0: l, x1: l, y0: 0, y1: 1, yref: 'paper', line: {color: css('--accent'), dash: 'dot'}}]});
     grid.append(hd, ad, md_); hgo(); ago(); mgo();
     const dirs = (m.dirs || []).map((d, i) => `<tr><td>${i + 1}</td><td>${d.angle_deg.toFixed(0)}°</td><td>${(d.plus || []).map(t => `<code>${esc(JSON.stringify(t))}</code>`).join(' ')}</td><td>${(d.minus || []).map(t => `<code>${esc(JSON.stringify(t))}</code>`).join(' ')}</td></tr>`).join('');
-    out.insertAdjacentHTML('beforeend', `<h5>Most rotated directions, decoded through the unembedding</h5><div class="rx-scroll"><table class="rx"><tr><th>#</th><th>angle</th><th>+ end tokens</th><th>− end tokens</th></tr>${dirs}</table></div>`);
-    out.insertAdjacentHTML('beforeend', P ? `<h5>Patch test</h5><p>Mapped A's subject-token state into B on a different-subject prompt: B answered with A's answer in <b>${P.mapped_pct.toFixed(1)}%</b> of ${data.metrics.patch.n_pairs} pairs with the fitted map vs <b>${P.identity_pct.toFixed(1)}%</b> with no map (P(answer) ${P.p_mapped.toFixed(3)} vs ${P.p_identity.toFixed(3)}). ${esc(data.metrics.patch_note || '')}</p>` : '<h5>Patch test</h5><p class="muted">not run for this layer.</p>');
-    const cmp = el('div', 'rot-cmp'); cmp.innerHTML = `<h5>Compare two layers</h5><label>R<sub>l</sub>ᵀ R<sub>k</sub>, l = <select class="ca">${layers.map(x => `<option>${x}</option>`).join('')}</select> k = <select class="cb">${layers.map((x, i) => `<option ${i === layers.length - 1 ? 'selected' : ''}>${x}</option>`).join('')}</select></label> <button type="button">Compare</button><div class="cres"></div>`;
+    if (!picture) out.insertAdjacentHTML('beforeend', `<h5>Most rotated directions, decoded through the unembedding</h5><div class="rx-scroll"><table class="rx"><tr><th>#</th><th>angle</th><th>+ end tokens</th><th>− end tokens</th></tr>${dirs}</table></div>`);
+    const pc = m.patch_change;
+    out.insertAdjacentHTML('beforeend', picture ? `<h5>Patch test</h5>` + (pc ? `<p>Change of B's prediction when A's activations replace B's here (0 = none): <b>${(+pc.mapped).toPrecision(3)}</b> with the fitted map, <b>${(+pc.identity).toPrecision(3)}</b> as they are.</p>` : '<p class="muted">not run for this layer.</p>')
+      : P ? `<h5>Patch test</h5><p>Mapped A's subject-token state into B on a different-subject prompt: B answered with A's answer in <b>${P.mapped_pct.toFixed(1)}%</b> of ${data.metrics.patch.n_pairs} pairs with the fitted map vs <b>${P.identity_pct.toFixed(1)}%</b> with no map (P(answer) ${P.p_mapped.toFixed(3)} vs ${P.p_identity.toFixed(3)}). ${esc(data.metrics.patch_note || '')}</p>` : '<h5>Patch test</h5><p class="muted">not run for this layer.</p>');
+    const cmp = el('div', 'rot-cmp'); cmp.innerHTML = `<h5>Compare two layers</h5><label>R<sub>l</sub>ᵀ R<sub>k</sub>, l = <select class="ca">${layers.map(x => `<option value="${x}">${esc(name(x))}</option>`).join('')}</select> k = <select class="cb">${layers.map((x, i) => `<option value="${x}" ${i === layers.length - 1 ? 'selected' : ''}>${esc(name(x))}</option>`).join('')}</select></label> <button type="button">Compare</button><div class="cres"></div>`;
     out.append(cmp);
     cmp.querySelector('button').onclick = async () => {
       const A = cmp.querySelector('.ca').value, B = cmp.querySelector('.cb').value, res = cmp.querySelector('.cres'); res.textContent = 'loading…';
+      if (picture && unitOf(+A)?.ch_out !== unitOf(+B)?.ch_out) return void (res.textContent = 'These two layers differ in width: their rotations cannot be compared.');
       try {
         const c = await api(`/api/artifacts/${a.id}/rotation/compare?a=${A}&b=${B}&block=${selB.value}`);
         res.innerHTML = `<p>‖R<sub>${A}</sub>ᵀR<sub>${B}</sub> − I‖ = <b>${c.dist_identity.toFixed(3)}</b> (0 = the two layers rotate the same way; large = they rotate differently)</p>`;
@@ -808,7 +811,7 @@ function buildArt(w, id) {
   bar.append(dl, rm);
   if (a.type === 'vae') { const solo = el('button', 'primary', 'Open on its own'); solo.type = 'button'; solo.onclick = () => openVae(a.id); bar.prepend(solo); }
   if (a.type === 'vae' && canPad(a.meta)) { const lp = el('button', '', 'Latent pad'); lp.type = 'button'; lp.onclick = () => openVae(a.id, {pad: true}); bar.prepend(lp); }
-  const unitSet = a.type === 'trajectory' && hasUnits(st().structure);      // a UNet's 3D view draws no lines: the plot below does
+  const unitSet = ['trajectory', 'rotation'].includes(a.type) && hasUnits(st().structure);      // a UNet's 3D view draws no lines or tiles: the window does
   if (['transcoder', 'sae', 'vae', 'crosscoder', 'graph', 'trajectory', 'rotation'].includes(a.type) && !unitSet) {       // in the 3D scene or not (same as the library eye)
     const vis = el('button', '', ''); vis.type = 'button';
     const label = () => { if (!vis.isConnected && vis.dataset.done) return off(); vis.dataset.done = '1'; vis.textContent = store.isShown(a) ? 'Hide from scene' : 'Show in scene'; };

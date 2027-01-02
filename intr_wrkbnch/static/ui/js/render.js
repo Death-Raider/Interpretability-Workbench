@@ -94,33 +94,52 @@ function plotTools(div, idx, r) {
   bar.querySelector('.pc').onclick = async () => { if (added) await Plotly.deleteTraces(div, [...Array(added).keys()].map(i => base + i)); added = 0; bar.querySelector('.pc').hidden = true; };
   // the inspector card has a backdrop-filter, which makes it the containing block of position:fixed: the "full" plot was cropped to the card.
   // So while expanded the plot lives on <body>, with a placeholder holding its place in the card.
-  let ph = null;
+  let ph = null, below = null;                              // a picture model's own bottom margin comes back with the small view
   const shut = () => {
     div.classList.remove('rx-full'); document.body.classList.remove('rx-fullbody'); document.removeEventListener('keydown', esc_, true);
     if (ph) { if (ph.isConnected) ph.replaceWith(div); else div.remove(); ph = null; }   // the card was redrawn meanwhile: its plot is gone, drop this one
-    div.style.height = div.dataset.h || ''; setTimeout(() => { if (!div.isConnected || !div.getClientRects().length) return; Plotly.Plots.resize(div); if (!div._fullLayout?.scene) Plotly.relayout(div, {'margin.b': null}); }, 50);
+    div.style.height = div.dataset.h || ''; setTimeout(() => { if (!div.isConnected || !div.getClientRects().length) return; Plotly.Plots.resize(div); if (!div._fullLayout?.scene) Plotly.relayout(div, {'margin.b': below}); }, 50);
   };
   const esc_ = e => { if (e.key === 'Escape' && div.classList.contains('rx-full')) { e.stopImmediatePropagation(); e.preventDefault(); shut(); } };   // capture phase: Esc leaves full view only, the window stays
   bar.querySelector('.px').onclick = () => {
     if (div.classList.contains('rx-full')) return shut();
+    below = modelSide() === 'picture' ? div.layout?.margin?.b ?? null : null;
     ph = document.createElement('div'); ph.style.height = div.dataset.h || '260px'; div.before(ph); document.body.append(div);
     div.classList.add('rx-full'); document.body.classList.add('rx-fullbody'); document.addEventListener('keydown', esc_, true);
     div.style.height = ''; setTimeout(() => { if (!div.isConnected || !div.getClientRects().length) return; Plotly.Plots.resize(div); if (!div._fullLayout?.scene) Plotly.relayout(div, {'margin.b': 84}); }, 50);   // room for the x-axis title
   };
 }
 
-/** A picture model's figures in a narrow window: rows of pictures get a least width (the window scrolls), long titles wrap,
- *  and a grid of pictures is as tall as its pictures. -> {layout, width} */
+const BAR = 22;                                                            // the height of Plotly's toolbar
+/** A strip of pictures as wide as the window: as tall as its pictures are then, with the captions broken into lines that fit. */
+function fitStrip(lay, trace, n, width) {
+  const png = atob(trace.source.split(',')[1].slice(0, 32)), size = at => [0, 1, 2, 3].reduce((v, i) => v * 256 + png.charCodeAt(at + i), 0);
+  const inner = width - 30, room = Math.max(8, Math.floor(inner / n / 6));          // 30: the box's padding and the side margins
+  let most = 1;
+  lay.annotations = lay.annotations.map(a => {
+    const lines = [''];
+    for (const word of String(a.text).split(' ')) { const i = lines.length - 1; if (lines[i] && lines[i].length + word.length >= room) lines.push(word); else lines[i] += (lines[i] ? ' ' : '') + word; }
+    most = Math.max(most, lines.length);
+    return {...a, text: lines.join('<br>')};
+  });
+  lay.margin = {...lay.margin, b: 12 + 15 * most};
+  lay.height = Math.min(lay.height, Math.ceil(lay.margin.t + lay.margin.b + inner * size(20) / size(16)));
+}
+
+/** A picture model's figures in a narrow window: strips of pictures fit it, grids of pictures get a least width (the window
+ *  scrolls) and are as tall as their pictures, long titles wrap. -> {layout, width} */
 function fitFigure(plot, width) {
   const lay = {...plot.layout}, axes = Object.keys(lay).filter(k => /^yaxis\d*$/.test(k)), panels = !!lay.images?.length;
-  const strip = plot.data?.[0]?.type === 'image' ? lay.annotations?.length || 0 : 0;
-  const need = strip ? strip * 125 : panels ? 88 * Math.min(5, axes.length) : 0, w = Math.max(need, width);
+  const strip = plot.data?.[0]?.type === 'image' && plot.data[0].source ? lay.annotations?.length || 0 : 0;
+  const need = !strip && panels ? 88 * Math.min(5, axes.length) : 0, w = Math.max(need, width);
+  if (strip) fitStrip(lay, plot.data[0], strip, width);
   const full = lay.title?.text ?? lay.title;
   if (panels) {
     const rows = new Set(axes.map(k => lay[k].domain?.[1])).size;
     lay.height = 120 + rows * (Math.min(200, w / Math.max(3, Math.min(5, axes.length))) + 60);
     lay.margin = {...lay.margin, b: 40};                                  // the last row's two-line captions
   }
+  if (plot.data?.[0]?.type === 'surface') lay.scene = {...lay.scene, camera: {eye: {x: 1.7, y: 1.7, z: 1.25}}};     // room for the axis names
   if (lay.scene && lay.showlegend !== false && plot.data?.length > 1) { lay.legend = {...lay.legend, orientation: 'h'}; lay.margin = {...lay.margin, r: 0}; }     // beside a 3D plot the names are cut off
   if (typeof full === 'string') {
     const [head, ...rest] = full.split('<br>'), lines = [''], room = Math.max(24, Math.floor(width / 8.5));
@@ -130,6 +149,12 @@ function fitFigure(plot, width) {
       lay.margin = {...lay.margin, t: (lay.margin?.t ?? 40) + 17 * (lines.length - 1)};
       if (lay.height) lay.height += 17 * (lines.length - 1);
     }
+  }
+  if (lay.title) {                                                          // the title sits under Plotly's toolbar, not behind it
+    const t = typeof lay.title === 'string' ? {text: lay.title} : lay.title;
+    lay.title = {...t, yref: 'container', y: 1, yanchor: 'top', pad: {t: BAR}};
+    lay.margin = {...lay.margin, t: (lay.margin?.t ?? 40) + BAR};
+    if (lay.height) lay.height += BAR;
   }
   return {layout: lay, width: need};
 }
@@ -161,7 +186,7 @@ export function renderResult(r, el, labelAt) {
       const h = fit.layout?.height; if (h) { div.style.height = `${h}px`; if (h < 340) div.style.minHeight = '0'; }
       const lay = darkLayout(fit.layout); if (!lay.colorway) lay.colorway = COLORWAY;
       if (fit.width > div.clientWidth) div.style.minWidth = `${fit.width}px`;
-      Plotly.newPlot(div, plots[i].data, lay, {responsive: true, displaylogo: false});
+      Plotly.newPlot(div, plots[i].data, lay, {responsive: true, displaylogo: false, ...(modelSide() === 'picture' && matchMedia('(hover: none)').matches ? {displayModeBar: false} : {})});      // on touch screens: expand
       plotTools(div, i, r);
       if (div.style.minWidth) { const box = document.createElement('div'); box.className = 'rx-wide'; div.before(box); box.append(div); }
     });
@@ -235,6 +260,10 @@ function fitPicture(tool, props) {
   if (out.sources) out.sources = {...out.sources, default: [pair, Math.min(n - 1, pair + 1)].map(l => `${l} ${unet ? 'block_out' : 'resid_post'} base`).join('\n')};
   if (unet && tool.name === 'train_transcoder') for (const k of ['in_site', 'out_site']) if (out[k]?.unet_enum) out[k] = {...out[k], enum: out[k].unet_enum};
   fitCircuits(tool, out, s, unet, mid, pair);
+  if (unet && !store.state.model.text) {                                   // the weight tools on a UNet that takes no prompt
+    if (tool.name === 'perturb_landscape' && out.prompt) out.prompt = {...out.prompt, hidden: true};
+    if (['weight_direction', 'weight_compare'].includes(tool.name) && out.prompts) out.prompts = {...out.prompts, description: 'for grad directions only: this UNet takes no prompt, each line makes one more picture (the next seed)'};
+  }
   const p = out.site;
   if (unet && p?.unet_enum && !['train_vae', 'vae_size_sweep'].includes(tool.name)) {
     const list = p.unet_enum.filter(v => !['cross_out', 'ff_out'].includes(v) || v in (s.sites || {}));

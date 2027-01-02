@@ -137,7 +137,13 @@ export function pointActions(L, site) {
     ...(dirSite ? [{tool: 'make_direction', inputs: {layer: L, site: dirSite}}, {tool: 'steer_sweep', inputs: {layers: String(L)}}, {tool: 'steer_curve', inputs: {layers: String(L)}}] : []),
     ...(sae ? [{tool: 'feature_browser', inputs: {sae: sae.id, acts: sae.meta.acts_artifact}}, {tool: 'feature_search', inputs: {sae: sae.id}},
       {tool: 'stack_add', label: `Stack: clamp a feature of SAE #${sae.id}`, inputs: {kind: 'sae_clamp', sae: sae.id, layers: String(L), site: sae.meta.site, steps: ''}}] : []),
-    ...coderActions(L, site), ...circuitActions(L, site)];
+    ...coderActions(L, site), ...circuitActions(L, site), ...weightActions(L)];
+}
+/** The weight tools and the rotation of one layer of a picture model; landscapes only on a UNet (a compressed transformer's weights are never written). */
+function weightActions(L) {
+  const layers = String(L), act = (tool, inputs, note) => ({tool, group: 'Weights and comparison', inputs, note});
+  return [...(modelKind() === 'unet' ? [act('perturb_landscape', {layers})] : []), act('weight_direction', {layers}), act('weight_compare', {layers, detail_layer: L}),
+    act('fit_rotation', {layers}, 'model_a = base and model_b = current compare the model without and with the Stack: with an empty Stack the two are the same.')];
 }
 /** The circuit tools and views at (L, site) of a picture model, with the layer filled in; only those that can work there. */
 function circuitActions(L, site) {
@@ -232,7 +238,7 @@ export async function loadArtifacts() {
   const gone = store.state.overlays.filter(o => o.kind === 'art' && !knownIds.has(o.id));
   if (gone.length) { store.state.overlays = store.state.overlays.filter(o => !gone.includes(o)); store.emit('overlays', store.state.overlays); }
   fresh.forEach(a => store.state.shown.add(a.id));     // a newly built transcoder/SAE/crosscoder/graph appears in the scene by itself
-  const freshRot = knownIds0 ? all.filter(a => !knownIds0.has(a.id) && a.type === 'rotation') : [];     // so does a new rotation (a saved trajectory set is drawn by the code that saved it)
+  const freshRot = knownIds0 && !hasUnits(store.state.structure) ? all.filter(a => !knownIds0.has(a.id) && a.type === 'rotation') : [];     // so does a new rotation (a saved trajectory set is drawn by the code that saved it)
   freshRot.forEach(a => store.overlayAdd('art', a.id));
   store.set('artifacts', by);
   if (fresh.length || freshRot.length) store.emit('newArtifacts', [...fresh, ...freshRot]);
