@@ -8,10 +8,10 @@
   <a href="https://pypi.org/project/interpretability-workbench/"><img src="https://img.shields.io/pypi/dm/interpretability-workbench?style=flat" alt="Downloads per month"></a>
   <a href="https://pypi.org/project/interpretability-workbench/"><img src="https://img.shields.io/badge/python-3.10%2B-blue?style=flat" alt="Python 3.10+"></a>
   <a href="https://github.com/Death-Raider/Interpretability-Workbench/actions/workflows/tests.yml"><img src="https://github.com/Death-Raider/Interpretability-Workbench/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
-  <a href="https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.0/LICENSE"><img src="https://img.shields.io/badge/license-GPL--2.0-blue?style=flat" alt="License: GPL-2.0"></a>
+  <a href="https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.1/LICENSE"><img src="https://img.shields.io/badge/license-GPL--2.0-blue?style=flat" alt="License: GPL-2.0"></a>
 </p>
 
-![Transcoders, a cross-layer transcoder and a feature graph drawn on the model](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-hero.jpg)
+![Transcoders, a cross-layer transcoder and a feature graph drawn on the model](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-hero.jpg)
 
 *Layers 21–23 of Qwen3-0.6B: one transcoder per layer, a cross-layer transcoder over all three, and the feature graph from layer 21 to layer 23.*
 
@@ -27,7 +27,7 @@ Python 3.10+. For CUDA, install torch from pytorch.org first. The first start do
 
 ## ✨ Latest update: 1.5, text to video
 
-- **Run LTX 2.5 on a 4 GB graphics card** with 32 GB of RAM: 17 frames at 256 px in under two minutes.
+- **Run LTX 2.5 or MiniMax H3 (new in 1.5.1) on a 4 GB graphics card** with 32 GB of RAM: about 20 frames at 256 px in under two minutes.
 - **Every step and every frame**: one slider for the steps, one for the frames, and a play button.
 - **See how time works inside**: which latent frame looks at which, and where each word is looked at, frame by frame.
 - **Edit what the prompt adds** in any block, with the unedited video beside it.
@@ -37,9 +37,9 @@ Python 3.10+. For CUDA, install torch from pytorch.org first. The first start do
 | `text_to_video` | A video from a prompt, with and without the Stack |
 | `frame_maps` | Which latent frame looks at which, block by block |
 
-![LTX 2.5 making a fox video: the words of the prompt, the current frame, 48 blocks with their maps, and sliders for the step and the frame](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-text-to-video.jpg)
+![LTX 2.5 making a fox video: the words of the prompt, the current frame, 48 blocks with their maps, and sliders for the step and the frame](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-text-to-video.jpg)
 
-How to use it: [docs/TEXT_TO_VIDEO.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.0/docs/TEXT_TO_VIDEO.md).
+How to use it: [docs/TEXT_TO_VIDEO.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.1/docs/TEXT_TO_VIDEO.md).
 
 ### New in 1.4: text to image
 
@@ -49,11 +49,11 @@ How to use it: [docs/TEXT_TO_VIDEO.md](https://github.com/Death-Raider/Interpret
 - **Edit it**: skip a block, zero neurons, change weights, in all steps or only some. The same picture without the edit is made too, with the difference.
 - **Four tools**: Text to image, Step lens, Word maps, and Block scan.
 
-![Qwen-Image 2.1 painting a fox: the words of the prompt, the picture, 32 blocks with their maps, and the picture it is heading for](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-text-to-image.jpg)
+![Qwen-Image 2.1 painting a fox: the words of the prompt, the picture, 32 blocks with their maps, and the picture it is heading for](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-text-to-image.jpg)
 
 *The last step of "a red fox sitting in the snow". The gold squares show where the picture looks at the word "fox". Each block shows what it adds.*
 
-How to use it: [docs/TEXT_TO_IMAGE.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.0/docs/TEXT_TO_IMAGE.md).
+How to use it: [docs/TEXT_TO_IMAGE.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.1/docs/TEXT_TO_IMAGE.md).
 
 ### New in 1.3.2
 
@@ -62,11 +62,11 @@ How to use it: [docs/TEXT_TO_IMAGE.md](https://github.com/Death-Raider/Interpret
 - **Steer through the VAE latent** at several strengths: effect against damage, with a short text for each.
 - **Compare VAE, PCA, SAE and transcoder** at one point of the model with the same texts.
 
-![The Latent pad: a coloured map of next words, with an arrow from the centre to the spot under the mouse, and the VAE in 3D beside it](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-latent-pad.jpg)
+![The Latent pad: a coloured map of next words, with an arrow from the centre to the spot under the mouse, and the VAE in 3D beside it](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-latent-pad.jpg)
 
 *Layer 14 of Qwen3-0.6B. Each colour is a next word, white dots are real tokens, and the arrow is the edit under the mouse.*
 
-How to use it: [docs/VAE.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.0/docs/VAE.md).
+How to use it: [docs/VAE.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.1/docs/VAE.md).
 
 ### New in 1.3.1
 
@@ -75,13 +75,13 @@ How to use it: [docs/VAE.md](https://github.com/Death-Raider/Interpretability-Wo
 - **Edit the latent**: scale or blank a channel, blank a region, add noise, and compare the pictures.
 - **Blend two pictures**, rank the latent channels, and find the block that matters most.
 
-![An image VAE: the picture, the encoder, the latent channels, the decoder and the rebuilt picture](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-image-vae.jpg)
+![An image VAE: the picture, the encoder, the latent channels, the decoder and the rebuilt picture](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-image-vae.jpg)
 
 *The small Flux2 VAE: picture, encoder, 32 latent channels, decoder, picture again. One region of the latent is blanked (red boxes), and that part of the fox is gone.*
 
-How to use it: [docs/IMAGE_VAE.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.0/docs/IMAGE_VAE.md).
+How to use it: [docs/IMAGE_VAE.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.1/docs/IMAGE_VAE.md).
 
-**Also new: [the tool reference](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.0/docs/TOOLS.md).** Every tool on one page: what it does, its inputs, its outputs, what it changes in other tools, and how to run it in the app and in code.
+**Also new: [the tool reference](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.1/docs/TOOLS.md).** Every tool on one page: what it does, its inputs, its outputs, what it changes in other tools, and how to run it in the app and in code.
 
 ### New in 1.3.0
 
@@ -92,29 +92,29 @@ How to use it: [docs/IMAGE_VAE.md](https://github.com/Death-Raider/Interpretabil
 - **Replace a point with its VAE**: put it in the Stack and run any tool with it.
 - **Load a saved VAE and open it on its own**: see its layers, latent and weights. No language model needed.
 
-![Layer 14 of Qwen3-0.6B with a trained VAE drawn as a blue hourglass beside it](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-vae.jpg)
+![Layer 14 of Qwen3-0.6B with a trained VAE drawn as a blue hourglass beside it](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-vae.jpg)
 
 *A VAE on layer 14 of Qwen3-0.6B: 1024 numbers in, 32 in the middle.*
 
-The latents of a VAE are not readable features. To find those, train an SAE. How to use it: [docs/VAE.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.0/docs/VAE.md).
+The latents of a VAE are not readable features. To find those, train an SAE. How to use it: [docs/VAE.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.1/docs/VAE.md).
 
 ### New in 1.2
 
 - **Image diffusion, first part**: load a small UNet such as `google/ddpm-cifar10-32`. It is drawn as a U, with the picture it gets on the left and the picture it makes on the right.
 - **Step bar**: play the denoising steps and watch the feature maps change on the blocks.
 - **Four tools**: Denoise, Step lens, Feature maps and Block scan (which block matters at which step?).
-- **Open any model file (1.2.1)**: pick a `.safetensors` or `.gguf` file, for example from a ComfyUI `models` folder, and look at its blocks and real weights. Image and video models, text encoders, VAEs and LoRAs, also quantized ones. Only the parts you look at are read, so a 20 GB file opens in seconds. View only, except image VAEs: [docs/MODEL_FILES.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.0/docs/MODEL_FILES.md).
+- **Open any model file (1.2.1)**: pick a `.safetensors` or `.gguf` file, for example from a ComfyUI `models` folder, and look at its blocks and real weights. Image and video models, text encoders, VAEs and LoRAs, also quantized ones. Only the parts you look at are read, so a 20 GB file opens in seconds. View only, except image VAEs: [docs/MODEL_FILES.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.1/docs/MODEL_FILES.md).
 - **Edits with a time window**: the Stack works on UNet blocks, and an edit can be limited to chosen steps.
 
-![A diffusion UNet drawn as a U at step 14 of 20: the noisy input, feature maps on all 28 units, and the clean picture it already predicts](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-unet.jpg)
+![A diffusion UNet drawn as a U at step 14 of 20: the noisy input, feature maps on all 28 units, and the clean picture it already predicts](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-unet.jpg)
 
 *`google/ddpm-cifar10-32` at step 14 of 20: the input is still noise, but the model already predicts a car.*
 
-![The Flux2 VAE opened from a single file: encoder blocks, the latent, and decoder blocks](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-model-file.jpg)
+![The Flux2 VAE opened from a single file: encoder blocks, the latent, and decoder blocks](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-model-file.jpg)
 
 *The Flux2 VAE, opened straight from its `.safetensors` file: encoder, latent, decoder.*
 
-Diffusion models and GGUF files need one extra: `pip install "interpretability-workbench[diffusion]"`. How to use it: [docs/DIFFUSION.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.0/docs/DIFFUSION.md).
+Diffusion models and GGUF files need one extra: `pip install "interpretability-workbench[diffusion]"`. How to use it: [docs/DIFFUSION.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.1/docs/DIFFUSION.md).
 
 ### New in 1.1
 
@@ -124,7 +124,7 @@ Diffusion models and GGUF files need one extra: `pip install "interpretability-w
 - **Neuron patterns**: drag to select neurons in the Output view, then use **Add to pattern** to give each group its own multiplier.
 - **MoE expert neurons**: see one expert's neurons for each prompt token, and scale chosen ones.
 
-![Patch trajectories: four patches of a picture followed through the 26 vision blocks and the 24 language layers of LLaVA 0.5B](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-patch-trajectories.jpg)
+![Patch trajectories: four patches of a picture followed through the 26 vision blocks and the 24 language layers of LLaVA 0.5B](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-patch-trajectories.jpg)
 
 *Patch trajectories on LLaVA 0.5B: four patches of the picture, followed through the vision encoder and then the language model.*
 
@@ -133,7 +133,7 @@ Two correctness fixes were contributed by [@WillPastor](https://github.com/WillP
 - "Last position" edits now apply while each target token is predicted, in token probabilities and the steering sweep ([#1](https://github.com/Death-Raider/Interpretability-Workbench/pull/1)).
 - Overlapping pruning masks now remove each weight once, and pruning on BF16 and FP16 layers runs before rounding ([#2](https://github.com/Death-Raider/Interpretability-Workbench/pull/2)).
 
-The full list is in the [changelog](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.0/CHANGELOG.md).
+The full list is in the [changelog](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.1/CHANGELOG.md).
 
 ## 🧰 What can it do?
 
@@ -154,7 +154,7 @@ The full list is in the [changelog](https://github.com/Death-Raider/Interpretabi
 
 ## Contents
 
-- [Tool reference: every tool, its inputs and outputs](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.0/docs/TOOLS.md)
+- [Tool reference: every tool, its inputs and outputs](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.1/docs/TOOLS.md)
 - [Install and run](#-install-and-run)
 - [Latest update](#-latest-update-15-text-to-video)
 - [What can it do?](#-what-can-it-do)
@@ -178,12 +178,12 @@ The full list is in the [changelog](https://github.com/Death-Raider/Interpretabi
 | 1.4.0 ✅ | Text to image with Qwen-Image 2.1: transformer, text encoder and VAE |
 | 1.4.1 ✅ | MOSS-Image |
 | 1.5.0 ✅ | Text to video with LTX 2.5 |
-| 1.5.1 | MiniMax H3 |
+| 1.5.1 ✅ | MiniMax H3 |
 | 1.6.x | Text-guided UNets and image LoRAs |
 | 2.0.0 | Full text-to-image in one scene |
 | 2.1 | Text diffusion |
 
-Versions with ✅ are built; the rest are plans. Details are in [ROADMAP.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.0/ROADMAP.md).
+Versions with ✅ are built; the rest are plans. Details are in [ROADMAP.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.1/ROADMAP.md).
 
 ## What it is
 
@@ -197,73 +197,73 @@ There are two front ends on the same backend and the same API: **`/`** (the 3D v
 
 **1. Look at the model.** There are three levels. *Model* shows every layer as one plate on the residual stream. *Layer* shows each layer's parts as plates (pink = attention, green = MLP, with the norms as small collars) and the stream passing through them. Slide through layers, zoom, or double-click to orbit a point. With **Residuals** on, the residual vector after every layer is drawn as a tile above the stream, and an edited block turns red. This is Qwen3-0.6B with a weight-pruning edit on layer 5.
 
-![Layer view with residuals on](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-layer-residuals.jpg)
+![Layer view with residuals on](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-layer-residuals.jpg)
 
 *Component* opens one attention or MLP block. The layer splits apart in place and its parts take the block's place, so you see how the stream is changed inside it: the projections, the norms, the heads or the experts, and the add node where the result rejoins the stream. Click a part for its weights.
 
-![A dense MLP opened: gate_proj, up_proj, act_fn and down_proj; down_proj is red because it is edited](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-dense-bay.jpg)
+![A dense MLP opened: gate_proj, up_proj, act_fn and down_proj; down_proj is red because it is edited](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-dense-bay.jpg)
 
-![Attention opened: q, k and v projections, the norms, a ring of 16 heads and o_proj](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-attention-bay.jpg)
+![Attention opened: q, k and v projections, the norms, a ring of 16 heads and o_proj](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-attention-bay.jpg)
 
 A mixture-of-experts block opens into its router and every expert; the lines are the router's weights for the chosen token, and the card shows the score of each expert for each token of a prompt you choose.
 
-![A mixture-of-experts block opened: router and four experts](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-moe-bay.jpg)
+![A mixture-of-experts block opened: router and four experts](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-moe-bay.jpg)
 
-**2. Pick a tool and run it.** There are over 100 tools, all described in the [tool reference](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.0/docs/TOOLS.md) (logit lens, attention maps, activation patching, head ablation, SAEs, transcoders, crosscoders, steering, LoRA, rotations, mixture-of-experts, and more). Tool runs can also be queued: queued transcoders with the same settings collect their activations in one pass, and queued MoE trainings train jointly. Each has a form with a short "how do I read the result" note. Long ones run as background jobs with progress and cancel.
+**2. Pick a tool and run it.** There are over 100 tools, all described in the [tool reference](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.1/docs/TOOLS.md) (logit lens, attention maps, activation patching, head ablation, SAEs, transcoders, crosscoders, steering, LoRA, rotations, mixture-of-experts, and more). Tool runs can also be queued: queued transcoders with the same settings collect their activations in one pass, and queued MoE trainings train jointly. Each has a form with a short "how do I read the result" note. Long ones run as background jobs with progress and cancel.
 
 **3. Read the result on the model.** Results render as tables and plots in the inspector and, where it makes sense, directly above the model. This is the logit lens: a playhead sweeps the layers, and its card shows what the model would predict at that layer for "The capital of France is". Here the answer is " Paris" at 97% by layer 25; the full table and the probability-and-rank curves are in the inspector. While a tool is running, the layer being computed lights up and a pulse travels along the stream.
 
-![Logit lens playhead at layer 25](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-logit-lens.jpg)
+![Logit lens playhead at layer 25](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-logit-lens.jpg)
 
 **4. Open any weight matrix.** Click a layer's component and open a tensor. Zoom and pan the full matrix, split it by attention head, click a single weight to change it, or drag the threshold slider to see only large weights. "Confirm weight limit" turns the slider into an edit (zero everything below the threshold, or invert to keep only the small weights), for the whole tensor or for one head.
 
 The card of an MLP or attention part also has a **Weights / Output** switch. Output shows what that part produced for a prompt, one cell per MLP neuron or attention-head dimension, for one token or the largest over all tokens. Click to pick one cell, drag a box to pick many, right-drag to unpick, click a head's name for the whole head, or let the slider pick everything above a size, then "Add to Stack" scales the picks (×0 switches them off, as in neuron ablation), or everything except them. To give units different multipliers, "Add to pattern" keeps the picks (filled cells), and "Add to Stack" then adds them all as one item. The picture is read again with the Stack applied, and units the Stack already changes get a blue frame. In a mixture-of-experts model the experts part has the same switch: pick an expert to see its neurons, with the tokens the router really sent to it marked (for the others it shows what the expert would compute), and "Add to Stack" scales that expert's neurons only.
 
-![Weight view: the attention output matrix of layer 5 split by head, only weights with |w| above 0.148 are drawn](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-weight-view.jpg)
+![Weight view: the attention output matrix of layer 5 split by head, only weights with |w| above 0.148 are drawn](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-weight-view.jpg)
 
 **5. Edit the model without touching its weights, then compare.** Edits (weight edits, weight pruning, neuron zeroing, per-head scaling, steering vectors, skipping a whole block or its attention / MLP, MoE router and expert training results) go on a **Stack** in the left panel. In the 3D view the parts an edit touches are highlighted; queued work is outlined. They are applied as forward hooks, so stored weights stay unchanged and every edit can be toggled, paused or removed. Run `generate` with `compare_base` to see the output with and without the stack. "See through" shows neuron activity or weights inside each block, and "Residuals" shows the residual stream after every layer as a matrix, updating token by token while it generates.
 
-![Stack, generate and residuals](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-stack-generate.jpg)
+![Stack, generate and residuals](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-stack-generate.jpg)
 
 The example above prunes `mlp.down_proj` of layer 5 (77% of its weights have |w| < 0.03) and generates with and without that edit. With this threshold the output for this prompt is unchanged.
 
 "See through" cycles the plates between blocks, neurons and weights. Neurons shows the prompt's activations on each box (attention heads, MLP neurons), and weights shows the box's own weights, drawn on the plate.
 
-![See through: weights](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-see-weights.jpg)
+![See through: weights](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-see-weights.jpg)
 
-![See through: neurons](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-see-neurons.jpg)
+![See through: neurons](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-see-neurons.jpg)
 
 **6. Check a judge before you trust it.** A direction (or a second model, or a column of answers) can be used to sort replies into two kinds. `judge_calibration` compares it with your own labels and shows agreement, a calibration and a reliability plot, and the results for each kind of example. With two or three directions from one layer they are fitted together and drawn in 2D or 3D, colour for your label and marker shape for the case, with the cut-off as a line or plane. `judge_pick_vector` compares directions from different layers on a validation file.
 
-![Judge calibration](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-judge-calibration.jpg)
+![Judge calibration](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-judge-calibration.jpg)
 
 Here two layer 14 directions are fitted together on made-up arithmetic replies. Diamonds are trick cases: prose that reasons properly, and numbered lines that lead nowhere. They sit much closer to the cut-off than the plain cases. These replies come from a few templates, so this shows how to use the tool, not how a judge does on real model output.
 
 **7. Look at pictures too.** With a vision-language model loaded, the vision encoder (blue) and the projector are drawn in front of the text layers. Set a picture and put `<image>` in a prompt. Vision blocks open, show weights and neurons, and take Stack edits like the text layers.
 
-![LLaVA-interleave 0.5B: the picture, 26 vision blocks, the projector and 24 text layers](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-vision.jpg)
+![LLaVA-interleave 0.5B: the picture, 26 vision blocks, the projector and 24 text layers](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-vision.jpg)
 
 With **Residuals** on, a strip shows the size of the residual stream at every patch after every vision block. Click a patch to follow it through the encoder.
 
-![Vision residuals: one map per vision block, and the projector output of the chosen patch](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-vision-residuals.jpg)
+![Vision residuals: one map per vision block, and the projector output of the chosen patch](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-vision-residuals.jpg)
 
 ## More views
 
 **Layer trajectories.** How the last token's residual moves through the layers, for several prompts at once. Height and depth are the first two components of a joint PCA. The two "capital of" prompts stay together, and so do "I hate this so much" and "I love this so much".
 
-![Layer trajectories](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-trajectories.jpg)
+![Layer trajectories](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-trajectories.jpg)
 
 **Activation patching.** Run a clean and a corrupted prompt ("The Eiffel Tower is in the city of" / "The Colosseum is in the city of"), copy one clean activation into the corrupted run, and see how much of the answer comes back. Here patching the landmark's name recovers much of it up to about layer 19, and from about layer 20 the last token does.
 
-![Activation patching](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-patching.jpg)
+![Activation patching](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-patching.jpg)
 
 **Feature graph.** Features of cross-layer transcoder 67 at the layer 21 MLP input on the left, and at the layer 23 MLP input on the right, each labelled with its top tokens. A line shows how much the target's activation changes when the source is set to zero, and its thickness is the size of that change.
 
-![Feature graph](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-feature-graph.jpg)
+![Feature graph](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-feature-graph.jpg)
 
 **Rotation between two models.** `fit_rotation` fits a rotation that maps one model's residual states onto another's, here Qwen3-0.6B to its pretrained base. Left: the full 1024 × 1024 matrix for layer 12. Right: its most rotated plane (106°) as a sphere, with held-out tokens moving from their state in one model to the mapped state. These two models are very close: leaving the states unchanged already matches 98.1% of held-out tokens, against 100% with the rotation, and this plane holds only about 2% of the state norm.
 
-![Rotation](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-rotation.jpg)
+![Rotation](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.1/docs/img/ui-rotation.jpg)
 
 ## More tools
 
@@ -301,7 +301,7 @@ After the install above, a fresh workbench has the model and one tiny dataset (`
 | `probe_words` | next-word probes: knowledge, refusal, neutral, reasoning | snapshots, token probabilities, comparing models |
 | `contrast_sentiment` | positive vs negative sentence pairs | steering vectors |
 
-To try judge calibration, run **Data → Add judge demo data** (`judge_demo_data`, no internet needed) and follow lesson 17. Copies of the files it makes are in [`examples/judge_demo/`](https://github.com/Death-Raider/Interpretability-Workbench/tree/v1.5.0/examples/judge_demo/).
+To try judge calibration, run **Data → Add judge demo data** (`judge_demo_data`, no internet needed) and follow lesson 17. Copies of the files it makes are in [`examples/judge_demo/`](https://github.com/Death-Raider/Interpretability-Workbench/tree/v1.5.1/examples/judge_demo/).
 
 You can also import your own text (txt, csv, jsonl, json, parquet) with the other Data tools.
 
@@ -334,7 +334,7 @@ r.df(), r.figures(), r.data            # its table as a DataFrame, its plots as 
 - If a server is running (`python app.py` or `interpretability-workbench`), every call goes to it, and its page shows each push and run within a few seconds.
 - If no server is running, the model loads in your process. `iwb.start_server()` then serves the web app from that same process, so the page and your code share one model, one Stack and one job list: edits made on either side show on the other.
 
-Runs and artifacts go to the same data folder either way. `WB_MODE=local` or `remote`, `iwb.connect(url)` and `iwb.use_local()` choose the mode yourself. A server started from Python stops when Python exits; end a script with `iwb.serve(block=True)` to keep it open. A longer example is in [`examples/pipeline.py`](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.0/examples/pipeline.py).
+Runs and artifacts go to the same data folder either way. `WB_MODE=local` or `remote`, `iwb.connect(url)` and `iwb.use_local()` choose the mode yourself. A server started from Python stops when Python exits; end a script with `iwb.serve(block=True)` to keep it open. A longer example is in [`examples/pipeline.py`](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.1/examples/pipeline.py).
 
 ## Use your own LoRA
 
@@ -366,7 +366,7 @@ Only plain LoRA on the decoder layers is supported. DoRA, bias terms, `modules_t
 
 The workbench loads any Hugging Face **text causal language model** that has a tokenizer and whose decoder layers sit at one of these paths: `model.layers` (Llama, Qwen, Mistral, Gemma, SmolLM), `transformer.h` (GPT-2), `gpt_neox.layers` (Pythia) or `model.decoder.layers` (OPT). Load one with `WB_MODEL`, the `load_model` tool, or a local folder or zip.
 
-Vision-language models of the LLaVA, InternVL, Qwen-VL and Gemma 4 families load too (see [docs/VISION.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.0/docs/VISION.md)).
+Vision-language models of the LLaVA, InternVL, Qwen-VL and Gemma 4 families load too (see [docs/VISION.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.1/docs/VISION.md)).
 
 Not supported: diffusion models, audio and image-only models, plain MLPs or other networks with no tokenizer, encoder-only models, and models that need `trust_remote_code`. If you try one, the error says which requirement failed, and your current model stays loaded.
 
@@ -415,7 +415,7 @@ Everything the app creates (run history database, saved artifacts such as SAEs/L
 
 ## Verification
 
-The numbers from the core tools are compared with [TransformerLens](https://github.com/TransformerLensOrg/TransformerLens), which implements the model separately, on Qwen3-0.6B. Results and how to rerun them: [docs/VERIFICATION.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.0/docs/VERIFICATION.md). Tools not listed there have not been checked against an independent implementation.
+The numbers from the core tools are compared with [TransformerLens](https://github.com/TransformerLensOrg/TransformerLens), which implements the model separately, on Qwen3-0.6B. Results and how to rerun them: [docs/VERIFICATION.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.1/docs/VERIFICATION.md). Tools not listed there have not been checked against an independent implementation.
 
 ## Limitations
 
@@ -428,7 +428,7 @@ The numbers from the core tools are compared with [TransformerLens](https://gith
 
 ## Future directions
 
-The workbench handles text models and four families of vision-language models (LLaVA, InternVL, Qwen-VL, Gemma 4): load the model, set a picture with `set_image`, then put `<image>` in a prompt. [docs/VISION.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.0/docs/VISION.md) says what works on them, and the step-by-step plan is in [ROADMAP.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.0/ROADMAP.md). In short:
+The workbench handles text models and four families of vision-language models (LLaVA, InternVL, Qwen-VL, Gemma 4): load the model, set a picture with `set_image`, then put `<image>` in a prompt. [docs/VISION.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.1/docs/VISION.md) says what works on them, and the step-by-step plan is in [ROADMAP.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.1/ROADMAP.md). In short:
 
 1. **Vision-language models: working, being polished.** The vision encoder has its own column in the 3D scene, hookable blocks and its own SAEs and transcoders. Checked on small checkpoints only (0.5B to 2B); larger ones still need a run on a bigger GPU.
 2. **Image diffusion models** (UNets first, then DiTs), then video models. See [Road to 2.0](#-road-to-20).
@@ -444,4 +444,4 @@ Larger mixture-of-experts models such as Qwen3-30B-A3B already use a supported m
 
 ## License
 
-See [LICENSE](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.0/LICENSE).
+See [LICENSE](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.1/LICENSE).

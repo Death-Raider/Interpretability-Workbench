@@ -193,7 +193,7 @@ Checked and found the same: seeds, sampling (`do_sample`, `temperature`), and th
 
 | Tool | What it does |
 |---|---|
-| [`text_to_video`](#text_to_video-text-to-video) | Encodes the prompt, starts from noise made from the seed and runs the video transformer for the given number of steps under the Stack, then decodes the final latent with the video VAE |
+| [`text_to_video`](#text_to_video-text-to-video) | Encodes the prompt, starts from noise made from the seed and runs the video transformer (LTX 2.5 or MiniMax H3) for the given number of steps under the Stack, then decodes the final latent with the video VAE |
 | [`frame_maps`](#frame_maps-frame-maps) | Takes the kept run, or makes one |
 
 **MoE**
@@ -3155,7 +3155,7 @@ Left to right from noisy to finished; on a video model one strip of frames per s
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
-| `prompt` | text | blank | blank = use the last picture or video (one is made if there is none); with a prompt, make a new one first (256 px; pictures 12 steps, videos 8 steps and 17 frames) |
+| `prompt` | text | blank | blank = use the last picture or video (one is made if there is none); with a prompt, make a new one first (256 px; pictures 12 steps, videos 8 steps and the model's own frame count) |
 | `seed` | whole number, at least 0, at most 9223372036854775807 | `0` | seed of the starting noise; the same seed gives the same picture |
 | `at` | text | blank | steps to show, e.g. 0,3,8-11 (0 = noisiest); blank = 6 spread over the run |
 
@@ -3199,7 +3199,7 @@ One map per token, brighter = more, each with its own scale. The table gives the
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
-| `prompt` | text | blank | blank = use the last picture or video (one is made if there is none); with a prompt, make a new one first (256 px; pictures 12 steps, videos 8 steps and 17 frames) |
+| `prompt` | text | blank | blank = use the last picture or video (one is made if there is none); with a prompt, make a new one first (256 px; pictures 12 steps, videos 8 steps and the model's own frame count) |
 | `seed` | whole number, at least 0, at most 9223372036854775807 | `0` | seed of the starting noise; the same seed gives the same picture |
 | `words` | text | blank | prompt tokens to map: numbers, ranges or the word itself, e.g. apple,3,5-7; blank = all |
 | `blocks` | text | blank | blocks to average over, e.g. 0-31 or 8-20; blank = all |
@@ -3281,7 +3281,7 @@ r = iwb.run("dit_block_scan", part="attn", stride=4, confirm=False)
 
 **In the app:** Text to video > Text to video · **Works on:** text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Encodes the prompt, starts from noise made from the seed and runs the video transformer for the given number of steps under the Stack, then decodes the final latent with the video VAE. The sound stream the model also makes is thrown away. With compare_stack on and an enabled Stack item, it also runs the same noise without the Stack.
+**What it does.** Encodes the prompt, starts from noise made from the seed and runs the video transformer (LTX 2.5 or MiniMax H3) for the given number of steps under the Stack, then decodes the final latent with the video VAE. The sound the model also makes is thrown away. With compare_stack on and an enabled Stack item, it also runs the same noise without the Stack.
 
 **When to use it**
 
@@ -3298,7 +3298,7 @@ A strip of at most 9 frames, each with its number. With a Stack: plain above, ed
 |---|---|---|---|
 | `prompt` | text | `A red fox walks through fresh snow, daylight` | what the video should show |
 | `size` | whole number, at least 256, at most 512 | `256` | side of the square frames in pixels, a multiple of 32; larger is slower |
-| `frames` | whole number, at least 9, at most 49 | `17` | frames of the video at 24 per second: 9, 17, 25, 33, 41 or 49; more is slower |
+| `frames` | whole number, at least 0, at most 64 | `0` | frames of the video at 24 per second, 0 = the model's own. LTX 2.5: 17, or 9, 25, 33, 41, 49; MiniMax H3: 22, or 39, 56. More is slower |
 | `steps` | whole number, at least 1, at most 100 | `8` | number of denoising steps (1-100); the model is made for 8 |
 | `seed` | whole number, at least 0, at most 9223372036854775807 | `0` | seed of the starting noise; the same seed gives the same picture |
 | `compare_stack` | yes/no | yes | with an active Stack, also make the plain video from the same noise and show the difference |
@@ -3314,21 +3314,21 @@ A strip of at most 9 frames, each with its number. With a Stack: plain above, ed
 
 **Stack.** Runs both with and without.
 
-**Run it in the app.** Open Tools > Text to video > Text to video, set `prompt` to `A red fox walks through fresh snow, daylight`, `size` to `256`, `frames` to `17`, `steps` to `8`, `seed` to `0`, then press Run.
+**Run it in the app.** Open Tools > Text to video > Text to video, set `prompt` to `A red fox walks through fresh snow, daylight`, `size` to `256`, `frames` to `0`, `steps` to `8`, `seed` to `0`, then press Run.
 
 **Run it in code.**
 
 ```python
 import interpretability_workbench as iwb
 
-r = iwb.run("text_to_video", prompt="A red fox walks through fresh snow, daylight", size=256, frames=17, steps=8, seed=0)
+r = iwb.run("text_to_video", prompt="A red fox walks through fresh snow, daylight", size=256, frames=0, steps=8, seed=0)
 ```
 
 ### `frame_maps`: Frame maps
 
 **In the app:** Text to video > Frame maps · **Works on:** text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Takes the kept run, or makes one. For each chosen step it replays one model call and reads the self-attention weights of the chosen blocks, summed over the tokens of the looked-at latent frame and averaged over heads, the looking frame's tokens and the steps.
+**What it does.** Takes the kept run, or makes one. For each chosen step it replays one model call and reads the self-attention weights of the chosen blocks, summed over the tokens of the looked-at latent frame and averaged over heads, the looking frame's tokens and the steps. On MiniMax H3, whose stream also holds the prompt and the sound, only video tokens count and each row is scaled to add up to 1.
 
 **When to use it**
 
@@ -3343,7 +3343,7 @@ In a map the row looks at the column, and each row adds up to 1. The second map 
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
-| `prompt` | text | blank | blank = use the last picture or video (one is made if there is none); with a prompt, make a new one first (256 px; pictures 12 steps, videos 8 steps and 17 frames) |
+| `prompt` | text | blank | blank = use the last picture or video (one is made if there is none); with a prompt, make a new one first (256 px; pictures 12 steps, videos 8 steps and the model's own frame count) |
 | `seed` | whole number, at least 0, at most 9223372036854775807 | `0` | seed of the starting noise; the same seed gives the same picture |
 | `blocks` | text | blank | blocks to show, e.g. 0-47 or 8-20; blank = all |
 | `at` | text | blank | steps to average over, e.g. 4 or 2-6; blank = 3 spread over the run. One model call per step |
@@ -4666,7 +4666,7 @@ A one-line confirmation with the source and device. Loading a new model **clears
 | `source` | text | `Qwen/Qwen3-0.6B` | HF repo id, huggingface.co link, local folder, an uploaded .zip name, or a .safetensors / .gguf file (opened view-only) |
 | `device` | one of: auto, cuda, cpu | `auto` |  |
 | `dtype` | one of: bfloat16, float16, float32 | `bfloat16` |  |
-| `run` | yes/no | no | a single image VAE (.safetensors), Qwen-Image 2.1, MOSS-Image or LTX 2.5 file: load it so that it can run (off: open it for viewing only) |
+| `run` | yes/no | no | a single image VAE (.safetensors), Qwen-Image 2.1, MOSS-Image, LTX 2.5 or MiniMax H3 file: load it so that it can run (off: open it for viewing only) |
 | `restore` | yes/no | no | bring back the Stack, image and LoRAs you last had on this model |
 
 **Returns**
