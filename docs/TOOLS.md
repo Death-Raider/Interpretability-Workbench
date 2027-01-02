@@ -1000,6 +1000,7 @@ A list of the interventions that were added (id, kind, layer, site). Viewing, di
 | Name | Type | Default | Meaning |
 |---|---|---|---|
 | `kind` | one of: add, set_proj, ablate_dir, scale, zero, set_dims, patch, sae_clamp, ablate_heads, sae_edge, clt_replace, clt_clamp, expert_scale | `add` |  |
+| `part` | one of: model, text, vae | `model` | model: the UNet or transformer. text: the layers of the text encoder (sites resid_post, attn_out, mlp_out; positions are token numbers of the prompt). vae: the units of the VAE decoder, in running order (positions row * width + col). text and vae: text-to-image models only. |
 | `layers` | text | `14` | '14' \| '20-27' \| '3,10' \| 'all' Only when kind = add or set_proj or ablate_dir or scale or zero or set_dims or patch or sae_clamp or ablate_heads or clt_clamp or expert_scale. |
 | `site` | one of: resid_post, resid_pre, attn_out, mlp_out, attn_heads, mlp_neurons, cross_out, vis_resid_post, vis_resid_pre, vis_attn_out, vis_mlp_in, vis_mlp_out, vis_mlp_neurons, vis_attn_heads, proj_out | `resid_post` | Only when kind = add or set_proj or ablate_dir or scale or zero or set_dims or patch or sae_clamp or ablate_heads. |
 | `positions` | text | `all` | all \| last \| prompt \| gen \| image \| text \| 3,4,-1 (image / text: the image tokens / every other token, vision-language models) |
@@ -1205,8 +1206,9 @@ To test how much a layer matters, or whether a layer range can be skipped. Measu
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
+| `part` | one of: model, text, vae | `model` | model: the UNet or transformer. text: the layers of the text encoder (sites resid_post, attn_out, mlp_out; positions are token numbers of the prompt). vae: the units of the VAE decoder, in running order (positions row * width + col). text and vae: text-to-image models only. |
 | `layers` | text | `0` | layers, e.g. 5 \| 3,7 \| 10-14 |
-| `part` | one of: block, attn, mlp | `block` | block: the whole decoder layer becomes an identity (its output = its input). attn / mlp: that sub-block outputs zeros, so it adds nothing to the residual stream (mlp includes MoE blocks). |
+| `skip` | one of: block, attn, mlp | `block` | block: the whole decoder layer becomes an identity (its output = its input). attn / mlp: that sub-block outputs zeros, so it adds nothing to the residual stream (mlp includes MoE blocks). |
 | `label` | text | blank |  |
 
 **Returns**

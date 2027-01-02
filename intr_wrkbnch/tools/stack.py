@@ -8,8 +8,9 @@ import re
 from typing import Literal, get_args
 
 import torch
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
+from ..core import parts
 from ..core.clt import load_clt
 from ..core.experts import check_dims, expert_unit
 from ..core.gen import forward
@@ -91,6 +92,11 @@ def parse_curve(s: str, n: int) -> list[float]:
     return v
 
 
+PART_HELP = ("model: the UNet or transformer. text: the layers of the text encoder (sites resid_post, attn_out, mlp_out; "
+             "positions are token numbers of the prompt). vae: the units of the VAE decoder, in running order (positions "
+             "row * width + col). text and vae: text-to-image models only.")
+
+
 class AddIn(BaseModel):
     # show_if: the form shows a field only when these inputs match (list = any of; "x*" = prefix); the rest fold away
     kind: Literal["add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "patch", "sae_clamp",
@@ -108,6 +114,7 @@ class AddIn(BaseModel):
         "clt_replace": "replaces every MLP output in the CLT's range by its reconstruction. Fill: clt.",
         "clt_clamp": "sets one CLT feature at the source layer. Fill: clt + feature + value, layers = source layer.",
         "expert_scale": "mixture of experts: multiplies hidden neurons of one expert of one layer. Fill: layers (one), expert, factor (+ dims = neurons), or factors."}})
+    part: Literal["model", "text", "vae"] = Field("model", description=PART_HELP)
     layers: str = Field("14", description="'14' | '20-27' | '3,10' | 'all'",
                         json_schema_extra={"show_if": {"kind": ["add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "patch",
                                                                 "sae_clamp", "ablate_heads", "clt_clamp", "expert_scale"]}})
@@ -285,9 +292,43 @@ def _unet_add(inp: AddIn, ctx) -> dict:
     return {"text": f"added {len(added)} intervention(s)", "data": added}
 
 
+def _part_add(inp: AddIn, ctx) -> dict:
+    """stack_add on the text encoder or the VAE: every layer is checked before the first item is added."""
+    SESSION.require()
+    parts.require()
+    if inp.kind not in parts.KINDS:
+        raise ValueError(f"{inp.kind} does not work on the {parts.NAMES[inp.part]}: use {', '.join(parts.KINDS[:-1])}, "
+                         "or stack_bypass")
+    layers = parse_layers(inp.layers, parts.n_layers(inp.part))
+    site = "block_out" if inp.part == "vae" and inp.site == "resid_post" else inp.site    # the VAE's only site
+    if site not in parts.SITES[inp.part]:
+        raise ValueError(f"the {parts.NAMES[inp.part]} has no site {site!r}: use {', '.join(parts.SITES[inp.part])}")
+    pos, steps = parse_positions(inp.positions), parse_steps(inp.steps)
+    dims = [int(x) for x in parse_numbers(inp.dims).tolist()] if inp.dims.strip() else None
+    coefs = parse_curve(inp.coef, len(layers))
+    ivs = []
+    for i, L in enumerate(layers):
+        if inp.kind == "add":
+            p = {"vector": _unet_direction(inp.direction, inp.pasted, parts.width(inp.part, L)),
+                 "direction": inp.direction, "coef": coefs[i]}
+        elif inp.kind == "scale":
+            p = scale_params(inp.factor, inp.factors, dims)
+        elif inp.kind == "zero":
+            p = {"dims": dims}
+        else:
+            p = {"dims": dims, "values": parse_numbers(inp.dim_values).tolist()}
+        name = f"{'T' if inp.part == 'text' else 'VAE '}{L}"
+        ivs.append(Intervention(inp.kind, L, site, pos, p, inp.label or f"{inp.kind}@{name}", steps=steps, part=inp.part))
+        parts.check(ivs[-1])
+    added = [ctx.stack.add(iv).describe() for iv in ivs]
+    return {"text": f"added {len(added)} intervention(s) to the {parts.NAMES[inp.part]}", "data": added}
+
+
 @tool("stack_add", "Stack", "Add intervention", "Push an edit onto the stack; every later run uses it until removed.", AddIn,
       kinds=("lm", "unet", "image_vae", "dit"))
 def stack_add(inp: AddIn, ctx):
+    if inp.part != "model":
+        return _part_add(inp, ctx)
     if SESSION.has_units:
         return _unet_add(inp, ctx)
     dit = SESSION.kind == "dit"
@@ -478,24 +519,42 @@ def stack_weight_mask(inp: WeightMaskIn, ctx):
 
 
 class BypassIn(BaseModel):
+    part: Literal["model", "text", "vae"] = Field("model", description=PART_HELP)
     layers: str = Field("0", description="layers, e.g. 5 | 3,7 | 10-14")
-    part: Literal["block", "attn", "mlp"] = Field("block", description="block: the whole decoder layer becomes an identity (its output = its input). "
+    skip: Literal["block", "attn", "mlp"] = Field("block", description="block: the whole decoder layer becomes an identity (its output = its input). "
                                                   "attn / mlp: that sub-block outputs zeros, so it adds nothing to the residual stream (mlp includes MoE blocks).")
     label: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _old_part(cls, d):
+        """Before 2.0 `part` said what is skipped."""
+        if isinstance(d, dict) and d.get("part") in ("block", "attn", "mlp"):
+            d = {**d, "skip": d["part"], "part": "model"}
+        return d
 
 
 @tool("stack_bypass", "Stack", "Skip a block (identity)", "Switch a layer (or just its attention / MLP / MoE block) off so it acts as an identity. "
       "Stored as a stack item: toggle, diff and remove it like any other.", BypassIn, kinds=("lm", "unet", "image_vae", "dit"))
 def stack_bypass(inp: BypassIn, ctx):
     SESSION.require()
-    ls = parse_layers(inp.layers)
     sites = {"block": "resid_post", "attn": "attn_out", "mlp": "mlp_out"}
+    if inp.part != "model":
+        parts.require()
+        ivs = [Intervention("bypass", L, "block_out" if inp.part == "vae" else sites[inp.skip], "all", {"part": inp.skip},
+                            inp.label or f"skip {'T' if inp.part == 'text' else 'VAE '}{L}", part=inp.part)
+               for L in parse_layers(inp.layers, parts.n_layers(inp.part))]
+        for iv in ivs:
+            parts.check(iv)
+        out = [ctx.stack.add(iv).describe() for iv in ivs]
+        return {"text": f"added {len(out)} bypass item(s) to the {parts.NAMES[inp.part]}", "data": out}
+    ls = parse_layers(inp.layers)
     if SESSION.has_units:                           # check every unit before the first item is added
         for L in ls:
-            SESSION.module_for(L, "res_out" if inp.part != "attn" else "attn_out")
+            SESSION.module_for(L, "res_out" if inp.skip != "attn" else "attn_out")
     out = []
     for L in ls:
-        what = {"block": "layer", "attn": "attention", "mlp": "MLP"}[inp.part]
-        out.append(ctx.stack.add(Intervention("bypass", L, SESSION.canon_site(sites[inp.part]), "all",
-                                              {"part": inp.part}, inp.label or f"skip {what} L{L}")).describe())
-    return {"text": f"added {len(out)} bypass item(s): {inp.part} of layers {inp.layers} now act as an identity", "data": out}
+        what = {"block": "layer", "attn": "attention", "mlp": "MLP"}[inp.skip]
+        out.append(ctx.stack.add(Intervention("bypass", L, SESSION.canon_site(sites[inp.skip]), "all",
+                                              {"part": inp.skip}, inp.label or f"skip {what} L{L}")).describe())
+    return {"text": f"added {len(out)} bypass item(s): {inp.skip} of layers {inp.layers} now act as an identity", "data": out}

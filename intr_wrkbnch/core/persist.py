@@ -60,7 +60,7 @@ def pack_item(iv: Intervention) -> dict:
             params[k] = v
     return {"kind": iv.kind, "layer": iv.layer, "site": iv.site, "positions": iv.positions,
             "params": params, "label": iv.label, "enabled": iv.enabled,
-            **({} if iv.steps is None else {"steps": list(iv.steps)})}
+            **({} if iv.steps is None else {"steps": list(iv.steps)}), **({"part": iv.part} if iv.part else {})}
 
 
 def unpack_item(it: dict, bufs: dict) -> Intervention:
@@ -81,7 +81,7 @@ def unpack_item(it: dict, bufs: dict) -> Intervention:
     if "buf_group" in p:
         p["buf"] = bufs.setdefault(p.pop("buf_group"), {})
     return Intervention(it["kind"], it["layer"], it["site"], it["positions"], p, it["label"], it.get("enabled", True),
-                        steps=it.get("steps"))
+                        steps=it.get("steps"), part=it.get("part", ""))
 
 
 def _plain(v):

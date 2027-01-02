@@ -25,6 +25,7 @@ from ..core import diffusion as D
 from ..core import dit, text_unet
 from ..core import lora as LR
 from ..core import plots as P
+from ..core import parts
 from ..core.hooks import STACK, Intervention
 from ..core.registry import tool
 from ..core.session import SESSION
@@ -60,10 +61,10 @@ def _unet() -> bool:
     return SESSION.kind == "unet"
 
 
-def _decode(latent: torch.Tensor) -> torch.Tensor:
+def _decode(latent: torch.Tensor, use_stack: bool = True) -> torch.Tensor:
     if _unet():
-        return D.pictures(latent[None])[0]
-    return dit.decode(latent).clamp(-1, 1)
+        return D.pictures(latent[None], use_stack)[0]
+    return dit.decode(latent, use_stack).clamp(-1, 1)
 
 
 def _view(run: D.Run) -> SimpleNamespace:
@@ -144,8 +145,11 @@ def text_to_image(inp: TextToImageIn, ctx):
         inp.steps = _own(inp, "steps") or text_unet.STEPS
         inp.guidance = text_unet.GUIDANCE if _own(inp, "guidance") is None else inp.guidance
         kw = dict(prompt=inp.prompt, negative=inp.negative, size=inp.size, steps=inp.steps, guidance=inp.guidance, seed=inp.seed)
-        other = _sample(ctx, "without the Stack", use_stack=False, **kw) if edits and inp.compare_stack else None
+        same = parts.only_vae([i.describe() for i in STACK.stack if i.enabled])     # then the latents need no second run
+        other = _sample(ctx, "without the Stack", use_stack=False, **kw) if edits and inp.compare_stack and not same else None
         run = _sample(ctx, "denoising", keep=True, **kw)            # last: the kept run is the one with the Stack
+        if other is None and edits and inp.compare_stack:
+            other = run
         run.plain = None if other is None else other.xs[-1]
         latent, plain_latent = run.xs[-1][0], None if other is None else other.xs[-1][0]
         seconds = round(time.time() - t0, 1)
@@ -166,7 +170,7 @@ def text_to_image(inp: TextToImageIn, ctx):
             on = [k for k, _ in LR.effective_key()] if _unet() else []
             text += f" No active Stack item; LoRA(s) {on} on." if on else " No active Stack item: this is the plain model."
     else:
-        plain = _decode(plain_latent)
+        plain = _decode(plain_latent, use_stack=False)
         diff = (final - plain).abs()
         top = float(diff.max())
         plots = [_picture(_strip(torch.stack([plain, final])), f"plain (left) and with the Stack (right, {edits} edit(s))"),

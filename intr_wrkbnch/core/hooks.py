@@ -119,6 +119,7 @@ class Intervention:
     enabled: bool = True
     id: int = field(default_factory=lambda: next(_ids))
     steps: list[int] | None = None        # denoising steps it applies to; None = every run
+    part: str = ""                        # "" = the model itself; "text" / "vae" (core/parts.py)
 
     def describe(self) -> dict:
         """JSON-safe description for the run log and the UI."""
@@ -138,7 +139,8 @@ class Intervention:
                     p[k] = repr(v)[:80]
         return {"id": self.id, "kind": self.kind, "layer": self.layer, "site": self.site,
                 "positions": self.positions, "params": p, "label": self.label, "enabled": self.enabled,
-                **({} if self.steps is None else {"steps": list(self.steps)})}
+                **({} if self.steps is None else {"steps": list(self.steps)}),
+                **({"part": self.part} if self.part else {})}
 
 
 def _unit(v: torch.Tensor) -> torch.Tensor:
@@ -166,6 +168,9 @@ class HookManager:
     def add(self, iv: Intervention) -> Intervention:
         if self.s.kind == "file":
             raise self.s.view_only("A Stack edit")
+        if iv.part:
+            from . import parts
+            parts.check(iv)
         self.stack.append(iv)
         self._changed()
         return iv
@@ -252,20 +257,20 @@ class HookManager:
         return torch.isin(torch.arange(T, device=device), torch.tensor(idx, device=device, dtype=torch.long))
 
     # ---------- the edit itself ----------
-    def _apply(self, iv: Intervention, h: torch.Tensor) -> torch.Tensor:
-        """h: (B, T, d). Returns edited copy."""
+    def _apply(self, iv: Intervention, h: torch.Tensor, where=None) -> torch.Tensor:
+        """h: (B, T, d). Returns edited copy. where(T, device): the positions of a text encoder or VAE edit."""
         if h.dim() == 2:                                  # Qwen-VL's vision blocks are unbatched: (patches, d)
-            return self._apply(iv, h[None])[0]
+            return self._apply(iv, h[None], where)[0]
         if h.dim() == 4:                                  # UNet feature map: every pixel is a "token"
             B, C, H, W = h.shape
             flat = h.permute(0, 2, 3, 1).reshape(B, H * W, C)
-            new = self._apply(iv, flat)
+            new = self._apply(iv, flat, where)
             if new is flat:
                 return h
             # clone keeps h's memory layout (attention outputs are channels-last): another one changes later rounding
             return h.clone().copy_(new.reshape(B, H, W, C).permute(0, 3, 1, 2))
         B, T, d = h.shape
-        mask = self._positions(iv.positions, T, h.device, iv.site)
+        mask = self._positions(iv.positions, T, h.device, iv.site) if where is None else where(T, h.device)
         if not mask.any():
             return h
         h_in, h = h, h.clone()
@@ -861,7 +866,7 @@ class HookManager:
         """
         self.s.require()
         ivs = [i for i in (self.stack if use_stack else []) if i.enabled] + list(extra or [])
-        ivs = [i for i in ivs if i.steps is None or step in i.steps]
+        ivs = [i for i in ivs if not i.part and (i.steps is None or step in i.steps)]    # parts: core/parts.py
         if self.s.has_units:
             other = sorted({i.kind for i in ivs if i.kind not in UNET_KINDS})
             if other:

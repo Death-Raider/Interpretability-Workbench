@@ -517,6 +517,7 @@ HELP["stack_add"] = r"""
 - Applying a single, precisely specified edit: add a vector, project it out, zero some dimensions, ablate heads, clamp an SAE feature, patch in activations from another prompt, or add an SAE edge.
 
 **Inputs that matter**
+- `part` (text-to-image models): `model` is the UNet or transformer, `text` the layers of the text encoder, `vae` the units of the VAE decoder in running order. Text and VAE take `add`, `scale`, `zero` and `set_dims`; layer numbers count inside the part. A text edit changes the embeddings, a VAE edit only how the finished latents are decoded.
 - `kind` and where: `layers` (`14`, `20-27`, `all`), `site` (resid_post is the default), `positions` (`all`, `last`, `prompt`, `gen`, or indices; on vision-language models also `image` = every image-token position and `text` = every other position, resolved against the prompt each time the edit runs; at the vision sites `proj_out` / `vis_*` only `all` and `image` select anything).
 - `add`: `direction` + `coef`. A coefficient of 20 on the unit sentiment vector at L14 gave KL about 0.3 vs the base model on this model; coefficients are in residual units, so check the residual size at your layer with `layer_stats`. One coefficient per layer gives a curve.
 - `set_proj` sets the projection onto the vector to `value`; `ablate_dir` removes it.
@@ -1537,7 +1538,7 @@ HELP["stack_head_curve"] = r"""
 """
 
 HELP["stack_bypass"] = r"""
-**What it does.** Makes part of a layer act as an identity: the residual stream passes through unchanged. `part` is `block` (the whole layer), `attn` or `mlp`. Nothing is deleted; it is a stack item you can switch off.
+**What it does.** Makes part of a layer act as an identity: the residual stream passes through unchanged. `skip` is `block` (the whole layer), `attn` or `mlp`. Nothing is deleted; it is a stack item you can switch off.
 
 **When to use it.** To test how much a layer matters, or whether a layer range can be skipped. Measured on Qwen3-0.6B, prompt "The capital of France is" (KL against the unedited model):
 - `mlp` of layers 20-27: KL 16.0, answer ' Paris' becomes ' '. The late MLPs carry the answer.
@@ -1545,7 +1546,7 @@ HELP["stack_bypass"] = r"""
 - `block` of layer 27: KL 0.47, still ' Paris'.
 - `block` of layer 5: KL 2.07, answer lost. Early layers cannot be skipped.
 
-**Inputs that matter.** `layers` (`5`, `10-13`, `all`), `part`.
+**Inputs that matter.** `layers` (`5`, `10-13`, `all`), `skip`, and on text-to-image models `part`: `model` (the UNet or transformer, the default), `text` (a layer of the text encoder) or `vae` (a unit of the VAE decoder, only one that keeps the shape).
 
 **Next step.** `edit_effect`, `generate`. For a real size reduction, bake the result into a smaller model.
 """

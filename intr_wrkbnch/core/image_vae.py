@@ -241,6 +241,14 @@ def roundtrip(model, size: int):
 
 
 def _measure(model, units: list[Unit]):
+    p = next(model.parameters())
+    if p.device.type == "cpu" and p.dtype != torch.float32:       # half precision on the CPU takes minutes: an empty twin has the same shapes
+        with torch.device("meta"):
+            twin = type(model).from_config(model.config)
+        for u, t in zip(units, build_units(twin)):
+            u.meta.update(ch_in=t.meta["ch_in"], ch_out=t.meta["ch_out"])
+            u.base_in, u.base = t.base_in, t.base
+        return
     handles = []
     for u in units:
         def pre(mod, args, u=u):

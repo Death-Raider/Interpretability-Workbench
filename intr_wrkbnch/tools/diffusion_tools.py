@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from ..core import diffusion as D
 from ..core import plots as P
+from ..core import parts
 from ..core.hooks import STACK, Intervention
 from ..core.registry import tool
 from ..core.session import SESSION
@@ -95,11 +96,14 @@ def denoise(inp: DenoiseIn, ctx):
     t0 = time.time()
     edits = _active()
     kw = dict(seed=inp.seed, steps=inp.steps, n=inp.n_images, scheduler=inp.scheduler)
-    plain = _sample(ctx, "denoise (plain)", use_stack=False, **kw) if edits and inp.compare_stack else None
+    same = parts.only_vae([i.describe() for i in STACK.stack if i.enabled])     # then the latents need no second run
+    plain = _sample(ctx, "denoise (plain)", use_stack=False, **kw) if edits and inp.compare_stack and not same else None
     run = _sample(ctx, "denoise", use_stack=True, keep=True, **kw)      # last: the kept run is the one with the Stack
+    if plain is None and edits and inp.compare_stack:
+        plain = run
     run.plain = None if plain is None else plain.xs[-1]
     final = D.pictures(run.xs[-1])
-    base = None if plain is None else D.pictures(plain.xs[-1])
+    base = None if plain is None else D.pictures(plain.xs[-1], use_stack=False)
     plots = [_picture(_strip(final), f"with the Stack ({edits} edit{'s' * (edits != 1)})" if edits else "result")]
     text = f"{inp.n_images} picture(s), seed {inp.seed}, {inp.steps} {inp.scheduler} steps, {time.time() - t0:.1f} s."
     data = {"seed": inp.seed, "steps": inp.steps, "scheduler": inp.scheduler, "n_images": inp.n_images,
@@ -148,8 +152,8 @@ def step_lens(inp: StepLensIn, ctx):
     plots, curves = [], {}
     for name, r in runs.items():
         tag = f", {name}" if edits else ""
-        plots.append(_picture(_strip(D.pictures(r.xs[picks, 0]), len(picks)), f"x: noisy picture going into each step{tag}"))
-        plots.append(_picture(_strip(D.pictures(r.x0s[picks, 0]), len(picks)), f"x0: predicted clean picture{tag}"))
+        plots.append(_picture(_strip(D.pictures(r.xs[picks, 0], r.use_stack), len(picks)), f"x: noisy picture going into each step{tag}"))
+        plots.append(_picture(_strip(D.pictures(r.x0s[picks, 0], r.use_stack), len(picks)), f"x0: predicted clean picture{tag}"))
         curves[name] = [_rms(r.x0s[s] - r.xs[-1]) for s in range(S)]
     line = P.lines(curves, x=list(range(S)), title="How far each prediction is from the final picture",
                    xlabel="step", ylabel="rms difference")

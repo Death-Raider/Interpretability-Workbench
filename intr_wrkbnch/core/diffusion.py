@@ -17,7 +17,7 @@ import numpy as np
 import torch
 
 from . import lora as LR
-from . import text_unet
+from . import parts, text_unet
 from .hooks import STACK, Intervention
 from .session import SESSION
 
@@ -203,11 +203,13 @@ class Run:                      # everything on CPU, float32
     edits: list = field(default_factory=list)       # the Stack items it was made with
     plain: torch.Tensor | None = None               # (n, C, H, W): the final latents without the Stack, when also made
     loras: tuple = ()                               # lora.effective_key() it was made with
+    text_key: str = ""                              # parts.key("text") its embeddings were made with
+    text_added: tuple | None = None                 # (tokens, (layers, tokens) RMS of what each encoder layer added)
 
 
 LAST: Run | None = None
 VERSION = 0                     # bumped whenever LAST changes (clients key their image caches on it)
-_LORAS: tuple = ()              # the LoRAs on when state() was last asked
+_LORAS: tuple = ((), "")        # the LoRAs and VAE edits on when state() was last asked
 
 
 def reset():
@@ -215,10 +217,12 @@ def reset():
     global LAST, VERSION
     LAST = None
     VERSION += 1
+    parts.reset()
 
 
 def _stack_key() -> str:
-    return str([i.describe() for i in STACK.stack if i.enabled])
+    """What the latents depend on: VAE edits do not."""
+    return str([i.describe() for i in STACK.stack if i.enabled and i.part != "vae"])
 
 
 def _require():
@@ -250,12 +254,12 @@ def call(run: Run, x: torch.Tensor, t, uncond: bool = False) -> torch.Tensor:
     return SESSION.model(x, t, encoder_hidden_states=emb.expand(len(x), -1, -1)).sample
 
 
-def pictures(x: torch.Tensor) -> torch.Tensor:
+def pictures(x: torch.Tensor, use_stack: bool = True) -> torch.Tensor:
     """(n, C, H, W) of a run -> (n, 3 or 1, H, W) pictures in [-1, 1]: a text UNet's latents go through the VAE."""
-    return text_unet.decode(x) if SESSION.is_text else x
+    return text_unet.decode(x, use_stack=use_stack) if SESSION.is_text else x
 
 
-def _conditioning(prompt, negative, guidance, size) -> dict:
+def _conditioning(prompt, negative, guidance, size, use_stack=True, extra=None) -> dict:
     """The text fields of a new run. Without a prompt, everything not given is the last run's."""
     last = LAST if prompt is None and LAST is not None else None
     if last is not None:
@@ -269,10 +273,11 @@ def _conditioning(prompt, negative, guidance, size) -> dict:
     factor = SESSION._pipe.factor
     if size < factor or size % factor:
         raise ValueError(f"size must be a multiple of {factor}, got {size}")
-    got = text_unet.encode([prompt] + ([negative] if guidance > 1 else []))
+    got = text_unet.encode([prompt] + ([negative] if guidance > 1 else []), use_stack, extra)
     emb, words, spans = got[0]
     return {"prompt": prompt, "negative": negative, "guidance": guidance, "size": size, "words": words, "spans": spans,
-            "emb": emb, "neg": got[1][0] if guidance > 1 else None}
+            "emb": emb, "neg": got[1][0] if guidance > 1 else None,
+            "text_key": parts.key("text", use_stack, extra), "text_added": text_unet.added(prompt, use_stack, extra)}
 
 
 @torch.no_grad()
@@ -293,7 +298,7 @@ def sample(seed: int = 0, steps: int = 20, n: int = 1, scheduler: str = "ddim", 
         gen = torch.Generator("cpu").manual_seed(int(seed))
         text, hw = {}, sample_hw(unet)
         if SESSION.is_text:
-            text = _conditioning(prompt, negative, guidance, size)
+            text = _conditioning(prompt, negative, guidance, size, use_stack, extra)
             hw = (text["size"] // SESSION._pipe.factor,) * 2
         elif prompt is not None:
             raise ValueError("the loaded UNet takes no prompt")
@@ -335,11 +340,11 @@ def sample(seed: int = 0, steps: int = 20, n: int = 1, scheduler: str = "ddim", 
         return run
 
 
-def _current(run: Run) -> Run:
-    """The run with its prompts encoded by the model as it is now: a LoRA may have changed the text encoder since."""
-    if run.prompt is None or run.loras == LR.effective_key():
+def _current(run: Run, use_stack: bool) -> Run:
+    """The run with its prompts encoded as things are now: a LoRA or a text edit may have changed the encoder since."""
+    if run.prompt is None or (run.loras == LR.effective_key() and run.text_key == parts.key("text", use_stack)):
         return run
-    got = text_unet.encode([run.prompt] + ([run.negative] if run.neg is not None else []))
+    got = text_unet.encode([run.prompt] + ([run.negative] if run.neg is not None else []), use_stack)
     return replace(run, emb=got[0][0], neg=None if run.neg is None else got[1][0])
 
 
@@ -356,7 +361,7 @@ def features(step: int, pairs: list[tuple[int, str]], use_stack: bool = True, i:
         pairs = [(int(l), s) for l, s in pairs]
         for l, s in pairs:
             SESSION.module_for(l, s)                    # a clear error before anything runs
-        run = _current(run)
+        run = _current(run, use_stack)
         x = run.xs[step][i:i + 1].to(SESSION.device, SESSION.dtype)
         with STACK.run(use_stack=use_stack, step=step, capture=pairs) as cap:
             call(run, x, run.timesteps[step])
@@ -378,7 +383,7 @@ def word_attention(step: int, layers: list[int], words: list[int]) -> torch.Tens
     (the sum over its tokens), mean over heads and the unit's cross-attentions: (len(layers), len(words), h, w) on the
     largest grid among the units. One model call."""
     with SESSION.lock:
-        run = _current(LAST)
+        run = _current(LAST, LAST.use_stack)
         seen: dict = {l: [] for l in layers}
 
         def watch(l):
@@ -415,15 +420,16 @@ def word_attention(step: int, layers: list[int], words: list[int]) -> torch.Tens
 
 def state() -> dict:
     global VERSION, _LORAS
-    if LR.effective_key() != _LORAS:            # cached maps and features of the run are no longer the model's
-        _LORAS = LR.effective_key()
+    seen = LR.effective_key(), parts.key("vae")
+    if seen != _LORAS:                          # cached pictures, maps and features of the run are no longer the model's
+        _LORAS = seen
         VERSION += 1
     r = LAST
     if r is None:
         return {"has_run": False, "seed": None, "n": 0, "scheduler": None, "n_steps": 0, "timesteps": [], "use_stack": True,
                 "stale": False, "version": VERSION}
     text = {} if r.prompt is None else {"prompt": r.prompt, "negative": r.negative, "guidance": r.guidance, "size": r.size,
-                                        "words": r.words, "edits": len(r.edits), "plain": r.plain is not None}
+                                        "words": r.words, "edits": len(r.edits), "plain": r.plain is not None or bool(parts.key("vae")) and parts.plain_latents(r) is not None}
     return {**text, "has_run": True, "seed": r.seed, "n": r.n, "scheduler": r.scheduler, "n_steps": len(r.timesteps),
             "timesteps": r.timesteps, "use_stack": r.use_stack, "stale": r.use_stack and r.stack_key != _stack_key() or r.loras != LR.effective_key(),
             "version": VERSION}

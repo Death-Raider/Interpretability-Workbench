@@ -70,7 +70,8 @@ def _load_stack_ivs(aid: int) -> list[Intervention]:
         if "buf_group" in p:
             p["buf"] = bufs.setdefault(p.pop("buf_group"), {})
         if it.get("enabled", True):
-            ivs.append(Intervention(it["kind"], it["layer"], it["site"], it["positions"], p, it["label"]))
+            ivs.append(Intervention(it["kind"], it["layer"], it["site"], it["positions"], p, it["label"],
+                                    part=it.get("part", "")))
     return ivs
 
 

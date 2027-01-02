@@ -35,7 +35,7 @@ Routes (404 with a plain sentence when the model has no parts):
   a prompt taken from the disk cache has none yet: `{tokens, layers: null, note}`.
 - `GET /api/parts/vae?which=x|plain` → `{units: [{index, h, w, lo, hi, data}]}`: RMS over channels of each unit's output for the finished picture,
   at most 64 × 64, 8-bit base64 as in `/api/diffusion/maps`. Made on request by decoding once, then cached.
-- `GET /api/parts/weight?part=&layer=&name=` → the same JSON as `/api/model/tensor` for the whole matrix.
+- Weights: the existing `/api/model/tensor*` routes, with names like `part:text:5:mlp.fc1.weight`.
 
 Tools: `stack_add` and `stack_bypass` get `part` (select: model, text, vae; default model). Help text says what it means. No new tools.
 

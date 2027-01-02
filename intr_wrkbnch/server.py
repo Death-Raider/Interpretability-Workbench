@@ -252,7 +252,12 @@ def _pid(p):
 
 def _param(name: str):
     """A parameter by name. The 3D views name layer weights 'model.layers.N...'; other layouts (LLaVA's
-    model.language_model.layers, GPT-2's transformer.h, ...) are mapped onto the loaded model's real layer path."""
+    model.language_model.layers, GPT-2's transformer.h, ...) are mapped onto the loaded model's real layer path.
+    part:text:5:mlp.fc1.weight = a weight of the text encoder or VAE beside the model."""
+    if name.startswith("part:"):
+        from intr_wrkbnch.core import parts
+        _, part, layer, rest = name.split(":", 3)
+        return parts.weight(part, int(layer), rest)
     params = dict(SESSION.model.named_parameters(remove_duplicate=False))
     p = params.get(name)
     if p is None:
@@ -286,7 +291,7 @@ def model_tensor(name: str, r0: int = 0, c0: int = 0, rows: int = 16, cols: int 
         return _file_slice(name, r0, c0, max(1, min(rows, 64)), max(1, min(cols, 64)))
     p = _param(name)
     t = p.detach()
-    t2 = t if t.dim() == 2 else t.reshape(t.shape[0], -1) if t.dim() == 4 and SESSION.has_units else t.reshape(1, -1)
+    t2 = t if t.dim() == 2 else t.reshape(t.shape[0], -1) if t.dim() > 2 and (SESSION.has_units or name.startswith("part:")) else t.reshape(1, -1)
     rows, cols = max(1, min(rows, 64)), max(1, min(cols, 64))
     sl = t2[r0:r0 + rows, c0:c0 + cols].float().cpu()
     f = t.float()
@@ -420,6 +425,8 @@ def _view2d(name: str, expert: int):
         return v, v, v
     p = _param(name)
     t = p.detach()
+    if t.dim() > 2 and name.startswith("part:"):    # a convolution of the VAE, also the 3-D kind
+        return p, t, t.reshape(t.shape[0], -1)
     if t.dim() == 3:                                # fused expert weights (E, out, in): one expert's matrix
         e = max(0, min(expert if expert >= 0 else 0, t.shape[0] - 1))
         t = t[e]
@@ -1234,6 +1241,34 @@ def _u8(a, lo: float, hi: float) -> str:
     return _b64(((a - lo) / max(hi - lo, 1e-12) * 255).round().clamp(0, 255).byte(), "uint8")
 
 
+# ---------- the text encoder and the VAE beside the model (core/parts.py) ----------
+def _parts(read):
+    """A model without parts, or nothing to show yet: 404 with the sentence."""
+    from intr_wrkbnch.core import parts
+    try:
+        return read(parts)
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from None
+
+
+@app.get("/api/parts")
+@_locked
+def parts_structure():
+    return _parts(lambda p: p.structure())
+
+
+@app.get("/api/parts/text")
+@_locked
+def parts_text(which: str = "x"):
+    return _parts(lambda p: p.text_added(which))
+
+
+@app.get("/api/parts/vae")
+@_locked
+def parts_vae(which: str = "x"):
+    return _parts(lambda p: p.vae_maps(which))
+
+
 @app.get("/api/diffusion/state")
 @_needs_run
 def diffusion_state():
@@ -1246,17 +1281,19 @@ def diffusion_state():
 @_needs_run
 def diffusion_frame(step: int = 0, which: str = "x", i: int = 0):
     from fastapi.responses import Response
+    from intr_wrkbnch.core import parts
     diffusion, run = _need_run()
     if which not in ("x", "x0", "plain"):
         raise HTTPException(400, "which must be x, x0 or plain")
     frames = run.xs if which == "x" else run.x0s
     if which == "plain":                          # the final picture without the Stack (there is only that one)
-        if run.plain is None:
+        plain = parts.plain_latents(run) if parts.key("vae") else run.plain    # VAE edits only: the same latents
+        if plain is None:
             raise HTTPException(404, "no picture without the Stack was made for this run")
-        frames, step = run.plain[None], 0
+        frames, step = plain[None], 0
     if not (0 <= step < len(frames) and 0 <= i < run.n):
         raise HTTPException(400, f"step must be 0..{len(frames) - 1} and i 0..{run.n - 1}")
-    picture = diffusion.pictures(frames[step, i:i + 1])[0]
+    picture = diffusion.pictures(frames[step, i:i + 1], use_stack=run.use_stack and which != "plain")[0]
     return Response(diffusion.png_bytes(diffusion.to_uint8(picture)), media_type="image/png",
                     headers={"Cache-Control": "no-store"})
 

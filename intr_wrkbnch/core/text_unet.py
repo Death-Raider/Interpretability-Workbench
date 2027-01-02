@@ -3,11 +3,13 @@ latents into pictures. Both stay on the CPU and visit the GPU only while they wo
 sampling loop is core/diffusion.py's. diffusers and transformers are imported only when used."""
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, field
 
 import torch
 
 from . import lora as LR
+from . import parts
 from .session import SESSION
 
 PROMPT = "a red apple on a wooden table"
@@ -37,7 +39,8 @@ class Pipe:
     tokenizer: object
     text_encoder: torch.nn.Module       # on the CPU between calls
     vae: torch.nn.Module                # on the CPU between calls
-    cache: dict = field(default_factory=dict)           # (prompt, LoRAs on) -> encode()'s entry, the last few
+    cache: dict = field(default_factory=dict)           # _key() -> encode()'s entry, the last few
+    added: dict = field(default_factory=dict)           # _key() -> (tokens, (layers, tokens) RMS of what each adds)
 
     @property
     def factor(self) -> int:
@@ -66,40 +69,60 @@ def _words(tok, ids: list[int]) -> tuple[list[str], list[list[int]]]:
     return words, spans
 
 
+def _key(prompt: str, use_stack: bool, extra, negative: bool) -> tuple:
+    edits = parts.key("text", use_stack, extra, negative)
+    return (prompt, LR.effective_key(), *([edits] if edits else []))     # a LoRA may change the text encoder
+
+
+def added(prompt: str, use_stack: bool = True, extra=None) -> tuple[list[str], torch.Tensor]:
+    """What each encoder layer added to the tokens of a prompt encode() has just seen."""
+    return SESSION._pipe.added[_key(prompt, use_stack, extra, False)]
+
+
 @torch.no_grad()
-def encode(prompts: list[str]) -> list[tuple[torch.Tensor, list[str], list[list[int]]]]:
-    """[(embeddings (1, T, width) on the CPU, words, token positions of each word)], as StableDiffusionPipeline encodes."""
+def encode(prompts: list[str], use_stack: bool = True, extra=None) -> list[tuple[torch.Tensor, list[str], list[list[int]]]]:
+    """[(embeddings (1, T, width) on the CPU, words, token positions of each word)], as StableDiffusionPipeline encodes, under
+    the Stack's text edits. prompts[0] is the prompt; any others are negative prompts."""
     pipe = SESSION._pipe
-    loras = LR.effective_key()                        # a LoRA may change the text encoder
-    todo = [p for p in dict.fromkeys(prompts) if (p, loras) not in pipe.cache]
+    keys = [_key(p, use_stack, extra, i > 0) for i, p in enumerate(prompts)]
+    todo = {k: (p, i > 0) for i, (k, p) in enumerate(zip(keys, prompts)) if k not in pipe.cache}
     if todo:
         te, tok = pipe.text_encoder, pipe.tokenizer
+        layers = getattr(te, "text_model", te).encoder.layers
         try:
             te.to(SESSION.device)
-            for p in todo:
+            for k, (p, negative) in todo.items():
                 got = tok(p, padding="max_length", max_length=tok.model_max_length, truncation=True, return_tensors="pt")
                 mask = got.attention_mask.to(SESSION.device) if getattr(te.config, "use_attention_mask", False) else None
-                emb = te(got.input_ids.to(SESSION.device), attention_mask=mask)[0].cpu()
                 ids = tok(p, truncation=True, max_length=tok.model_max_length).input_ids
-                pipe.cache[p, loras] = (emb, *_words(tok, ids))
+                ivs, rows = parts.active("text", use_stack, extra, negative), []
+                with contextlib.ExitStack() as hooked:
+                    for n, layer in enumerate(layers):
+                        hooked.enter_context(parts.text_layer(layer, n, ivs, count=len(ids), added=rows))
+                    emb = te(got.input_ids.to(SESSION.device), attention_mask=mask)[0].cpu()
+                pipe.cache[k] = (emb, *_words(tok, ids))
+                pipe.added[k] = [t.removesuffix("</w>") for t in tok.convert_ids_to_tokens(ids)], torch.stack(rows)
         finally:
             te.to("cpu")
             _free()
-    out = [pipe.cache[p, loras] for p in prompts]
+    out = [pipe.cache[k] for k in keys]
     while len(pipe.cache) > 8:
-        pipe.cache.pop(next(iter(pipe.cache)))
+        old = next(iter(pipe.cache))
+        pipe.cache.pop(old)
+        pipe.added.pop(old, None)
     return out
 
 
 @torch.no_grad()
-def decode(latents: torch.Tensor) -> torch.Tensor:
-    """(n, 4, h, w) latents -> (n, 3, H, W) pictures in [-1, 1] on the CPU, one at a time."""
+def decode(latents: torch.Tensor, use_stack: bool = True, extra=None, maps: list | None = None) -> torch.Tensor:
+    """(n, 4, h, w) latents -> (n, 3, H, W) pictures in [-1, 1] on the CPU, one at a time, under the Stack's VAE edits."""
     with SESSION.lock:
         vae = SESSION._pipe.vae
         try:
             vae.to(SESSION.device)
-            out = [vae.decode(z[None].to(SESSION.device, SESSION.dtype) / vae.config.scaling_factor).sample.float().cpu()
-                   for z in latents]
+            with parts.vae_hooks(vae, use_stack, extra, maps):
+                out = [vae.decode(z[None].to(SESSION.device, SESSION.dtype) / vae.config.scaling_factor).sample.float().cpu()
+                       for z in latents]
         except RuntimeError as e:
             if "out of memory" not in str(e).lower():
                 raise
