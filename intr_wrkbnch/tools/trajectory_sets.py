@@ -11,6 +11,7 @@ import time
 from pydantic import BaseModel, Field
 
 from ..core import db
+from ..core.picture_form import KINDS
 from ..core.registry import get_run, tool
 from ..core.session import SESSION
 
@@ -53,7 +54,8 @@ class SaveTrajIn(BaseModel):
 
 
 @tool("save_trajectories", "Inspect", "Save trajectory set",
-      "Copy the lines drawn above the model (trajectory, patch-trajectory and logit-lens runs) into a saved 'trajectory' artifact.", SaveTrajIn)
+      "Copy the lines drawn above the model (trajectory, patch-trajectory and logit-lens runs) into a saved 'trajectory' artifact.", SaveTrajIn,
+      kinds=KINDS)
 def save_trajectories(inp: SaveTrajIn, ctx):
     ids = _ids(inp.run_ids)
     items = [pack_run(i) for i in ids]

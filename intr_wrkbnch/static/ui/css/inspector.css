@@ -119,7 +119,9 @@ input.draft { border-color: var(--modified); background: var(--modified-soft); }
 .tf-heads button { font-size: var(--fs-xs); padding: 0 6px; margin-left: 4px; }
 .rx-ptools { display: flex; gap: var(--sp-2); align-items: center; font-size: var(--fs-xs); margin-top: var(--sp-2); }
 .rx-ptools button, .rx-ptools select { font-size: var(--fs-xs); padding: 0 6px; }
-.rx-plot.rx-full { position: fixed !important; inset: 4vh 4vw; z-index: 9000; height: 92vh !important; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-l); padding: var(--sp-2); }
+.rx-ptools select { min-width: 0; }
+.rx-wide { overflow-x: auto; }
+.rx-plot.rx-full { min-width: 0 !important; position: fixed !important; inset: 4vh 4vw; z-index: 9000; height: 92vh !important; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-l); padding: var(--sp-2); }
 #queue-pop { position: fixed; top: 50px; right: 180px; width: 420px; max-height: 70vh; overflow: auto; z-index: 8000; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-l); box-shadow: var(--shadow); padding: var(--sp-3); font-size: var(--fs-s); }
 #queue-pop ul { list-style: none; margin: var(--sp-2) 0; padding: 0; }
 #queue-pop li { display: flex; gap: var(--sp-2); align-items: baseline; padding: 2px 0; border-bottom: 1px solid var(--border); }
@@ -159,7 +161,7 @@ table.mm tr.sel th { color: var(--text); font-weight: 700; }
 .insp-sec[hidden] { display: none; }
 
 /* vision dictionaries: text-only fields of a feature form fold away */
-.tf-row.tf-novis { display: none !important; }
+.tf-row.tf-novis, .tf-row.tf-noside { display: none !important; }
 
 /* "show" box in tables that name a picture + patch, and its popup (patchview.js) */
 .rx-showh, .rx-showc { width: 1%; white-space: nowrap; text-align: center; }
@@ -239,3 +241,10 @@ table.mm tr.sel th { color: var(--text); font-weight: 700; }
 .wv-ax { gap: 6px; height: 16px; padding-left: 14px; }
 .wv-ax .wv-aname { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wv-zero label { display: block; margin-top: var(--sp-1); }
+
+/* rarer actions of a picture model's layer, folded */
+.insp-fold { flex: 1 1 100%; }
+.insp-fold summary { cursor: pointer; color: var(--text-2); font-size: var(--fs-xs); padding: 4px 0; }
+.insp-fold button { margin: 0 var(--sp-1) var(--sp-1) 0; }
+.rx-answer { font-size: var(--fs-m, 14px); margin: var(--sp-2) 0; }
+.wm-pick { flex-wrap: wrap; }

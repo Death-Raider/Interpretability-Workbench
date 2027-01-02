@@ -18,6 +18,7 @@ import psutil
 import torch
 
 from . import db, dit_models, h3, ltx, parts, stream
+from . import lora as LR
 from .diffusion import png_bytes, to_uint8
 from .dit_models import MOSS, QWEN
 from .hooks import STACK, Intervention
@@ -240,15 +241,20 @@ def encode(prompts: list[str], use_stack: bool = True, extra=None) -> list[tuple
         for i, (k, p) in enumerate(zip(keys, prompts)):
             if k not in _TEXT and "+" not in k and (folder / f"{k}.pt").exists():
                 d = torch.load(folder / f"{k}.pt", weights_only=True)
-                _TEXT[k] = d["emb"], d["tokens"]
+                if "added" in d:
+                    _ADDED[k] = d["added"]
+                    _ADDED[k].resid = d["resid"].float()
+                if "added" in d or not getattr(family(), "has_parts", False):    # an older file lacks what each layer did: encode once more
+                    _TEXT[k] = d["emb"], d["tokens"]
             if k not in _TEXT:
                 todo[k] = p, parts.active("text", use_stack, extra, i > 0)
         if todo:
             _offload()
             folder.mkdir(parents=True, exist_ok=True)
-            rows = [[] for _ in todo]
+            rows, states = [[] for _ in todo], [[] for _ in todo]
             ivs = [v for _, v in todo.values()]
-            more = {"watch": lambda layer, n, i, drop: parts.text_layer(layer, n, ivs[i], offset=drop, added=rows[i])} \
+            more = {"watch": lambda layer, n, i, drop: parts.text_layer(layer, n, ivs[i], offset=drop, added=rows[i],
+                                                                       states=states[i])} \
                 if getattr(family(), "has_parts", False) else {}
             outs = family().run_encoder(path, [p for p, _ in todo.values()], SESSION.model, SESSION.device, SESSION.dtype, **more)
             dit_models.free()
@@ -256,8 +262,10 @@ def encode(prompts: list[str], use_stack: bool = True, extra=None) -> list[tuple
                 _TEXT[k] = out
                 if r:
                     _ADDED[k] = torch.stack(r)
+                    _ADDED[k].resid = torch.stack(states[list(todo).index(k)])
                 if "+" not in k:
-                    torch.save({"emb": out[0], "tokens": out[1]}, folder / f"{k}.pt")
+                    seen = {"added": _ADDED[k].clone(), "resid": _ADDED[k].resid.half()} if r else {}
+                    torch.save({"emb": out[0], "tokens": out[1], **seen}, folder / f"{k}.pt")
         return [_TEXT[k] for k in keys]
 
 
@@ -339,6 +347,8 @@ VERSION = 0                     # bumped whenever LAST changes (clients key thei
 _SEEN = ""                      # the VAE edits when state() was last asked
 _PNG: dict = {}
 _VIEWS: dict = {}               # (version, step, the Stack) -> views()
+_RESID: dict = {}               # (version, step, the Stack) -> resid()'s stream of every token, float16
+RESID_BYTES = 200e6             # the most _RESID holds
 _VIDEO: dict = {}               # (version, step, which) -> (frames, H, W, 3) uint8: decoding a video takes seconds
 
 
@@ -349,6 +359,7 @@ def reset():
     _PNG.clear()
     _VIDEO.clear()
     _VIEWS.clear()
+    _RESID.clear()
     _TEXT.clear()
     _ADDED.clear()
     parts.reset()
@@ -366,7 +377,7 @@ def _call(x: torch.Tensor, t: torch.Tensor, emb: torch.Tensor, grid: tuple, unco
     return family().call(SESSION.model, x, t, emb, grid, uncond, SESSION.device, SESSION.dtype)
 
 
-def _loop(noise, emb, neg, grid, steps, guidance, use_stack, extra, todo):
+def _loop(noise, emb, neg, grid, steps, guidance, use_stack, extra, todo, tap=None, live=None):
     n = math.prod(grid)                                     # picture tokens; what follows them is the audio stream
     sched = family().scheduler(steps, n)
     x = noise.to(SESSION.device)
@@ -376,8 +387,12 @@ def _loop(noise, emb, neg, grid, steps, guidance, use_stack, extra, todo):
         for s in todo(range(len(sched.timesteps))):
             act.update(step=s, n_steps=steps)
             t = sched.timesteps[s]
-            with STACK.run(use_stack=use_stack, extra=extra, step=s):
+            read = tap is not None and s in tap[1]
+            with STACK.run(use_stack=use_stack, extra=list(extra or []) + (live(s, x) if live else []), step=s,
+                           capture=tap[0] if read else None) as cap:
                 v = _call(x, t, emb, grid)
+            if read:
+                tap[2](s, cap)
             if neg is not None:
                 with STACK.run(use_stack=use_stack, extra=extra, step=s, cond_len=len(emb)):
                     u = _call(x, t, neg, grid, uncond=True)
@@ -400,11 +415,13 @@ def _loop(noise, emb, neg, grid, steps, guidance, use_stack, extra, todo):
 @torch.no_grad()
 def sample(prompt: str, negative: str = "", size: int = 256, steps: int | None = None, guidance: float | None = None, seed: int = 0,
            use_stack: bool = True, extra: list[Intervention] | None = None, progress=None, keep: bool = False,
-           plain: bool = False, frames: int | None = None) -> Run:
+           plain: bool = False, frames: int | None = None, tap: tuple | None = None, live=None) -> Run:
     """A seeded run. With an empty Stack it equals the model's official pipeline at the same seed and settings (Qwen-Image:
     diffusers' QwenImage21Pipeline). steps, guidance: None = the model's own defaults.
     progress(iterable, total=, desc=) as in core/diffusion.py. plain: also run without the Stack, into Run.plain.
-    frames: video models only, one of the family's frame_counts."""
+    frames: video models only, one of the family's frame_counts.
+    tap = (pairs, steps, fn): at those steps fn(step, captured) is given what the call with the prompt held at pairs.
+    live = fn(step, x): further edits of the call with the prompt, made from the latent that step starts from."""
     global LAST, VERSION
     with SESSION.lock:
         _require()
@@ -447,7 +464,7 @@ def sample(prompt: str, negative: str = "", size: int = 256, steps: int | None =
                     yield s
             return go
 
-        xs, x0s, timesteps, aux = _loop(noise, emb, neg, grid, steps, guidance, use_stack, extra, todo("denoising"))
+        xs, x0s, timesteps, aux = _loop(noise, emb, neg, grid, steps, guidance, use_stack, extra, todo("denoising"), tap, live)
         run = Run(prompt, negative, size, steps, float(guidance), int(seed), bool(use_stack), timesteps, xs, x0s, tokens,
                   grid, emb, neg, edits, frames=frames, fps=family().fps if video else None, aux=aux,
                   text_key=text_key, text_added=text_added)
@@ -536,7 +553,7 @@ def views(step: int) -> dict:
     blocks}. A video asks for it once per latent frame."""
     with SESSION.lock:
         current()
-        key = (VERSION, step, repr(STACK.describe()))
+        key = (VERSION, step, repr(STACK.describe()), LR.state_key())
         if key not in _VIEWS:
             words: dict = {}
             added = maps(step, words)
@@ -577,6 +594,49 @@ def maps(step: int, words: dict | None = None) -> tuple[torch.Tensor, torch.Tens
                          maps=(total[0] / n).T.reshape(len(run.tokens), *run.grid))
         rms = torch.stack(out)
         return rms[:, T:].reshape(n, *run.grid), rms[:, :T]
+
+
+@torch.no_grad()
+def resid(step: int, row: int | None = None, col: int | None = None, word: int | None = None) -> dict:
+    """The stream after every block (resid_post) at one token: prompt word `word`, else picture square (row, col), default the
+    centre. -> {row, col, word, token, vectors: one float16 (width,) per block, None where a block is skipped}. One model call;
+    the whole stream is kept for the next token when it is small."""
+    with SESSION.lock:
+        run = current()
+        if family().video:
+            raise ValueError("pictures only: this is not made for video models yet")
+        h, w = run.grid
+        T = 0 if family().cross else len(run.emb)
+        if word is not None:
+            if not 0 <= word < min(T, len(run.tokens)):
+                raise ValueError(f"word must be 0..{min(T, len(run.tokens)) - 1}" if T else "this model keeps no prompt words in its stream")
+            pos, row, col = word, None, None
+        else:
+            row, col = h // 2 if row is None else row, w // 2 if col is None else col
+            if not (0 <= row < h and 0 <= col < w):
+                raise ValueError(f"row must be 0..{h - 1} and col 0..{w - 1}")
+            pos = T + row * w + col
+        n = SESSION.n_layers
+        key = (VERSION, step, repr(STACK.describe()), LR.state_key())
+        got = _RESID.get(key)
+        if got is None:
+            got, whole = {}, []
+
+            def take(x, l):
+                x = x[0]
+                whole.append(n * x.numel() * 2 <= RESID_BYTES)
+                got[l] = (x if whole[-1] else x[pos:pos + 1]).half().cpu()
+
+            _replay(step, "cond", None, capture=[(l, "resid_post", lambda x, l=l: take(x, l)) for l in range(n)])
+            if all(whole):
+                size = lambda d: sum(v.numel() * 2 for v in d.values())
+                while _RESID and size(got) + sum(map(size, _RESID.values())) > RESID_BYTES:
+                    _RESID.pop(next(iter(_RESID)))
+                _RESID[key] = got
+            else:
+                pos = 0                                     # only the asked token was kept
+        return {"row": row, "col": col, "word": word, "token": None if word is None else run.tokens[word],
+                "vectors": [got[l][pos] if l in got else None for l in range(n)]}
 
 
 @torch.no_grad()

@@ -1,7 +1,7 @@
 // Rendering helpers for the inspector: markdown, tool-result rendering (text/tables/Plotly), schema-driven tool forms.
 // Ported from the classic UI (md, field, collect, render, datalist choices) and restyled to tokens.css.
 import {api, runTool} from './api.js';
-import {store, poll, modelKind} from './store.js';
+import {store, poll, modelKind, modelSide, otherSide, unitOf} from './store.js';
 import {esc, toast, confirmDialog} from './ui.js';
 import {labelPanel} from './label.js';
 import {patchSpec, showPatch} from './patchview.js';
@@ -89,33 +89,100 @@ function plotTools(div, idx, r) {
         .filter(t => !['heatmap', 'surface', 'image'].includes(t.type));
       if (!tr.length) return toast('that plot type cannot be overlaid', 'err');
       await Plotly.addTraces(div, tr); added += tr.length; bar.querySelector('.pc').hidden = false;
+      const line = lensLine(d.result?.data, `Run #${esc(id)}: `), first = div.closest('.rx-plot')?.parentElement?.querySelector('.rx-answer');
+      if (line && first) first.insertAdjacentHTML('afterend', line);
     } catch (e) { toast(e.message, 'err'); }
   };
   bar.querySelector('.pc').onclick = async () => { if (added) await Plotly.deleteTraces(div, [...Array(added).keys()].map(i => base + i)); added = 0; bar.querySelector('.pc').hidden = true; };
   // the inspector card has a backdrop-filter, which makes it the containing block of position:fixed: the "full" plot was cropped to the card.
   // So while expanded the plot lives on <body>, with a placeholder holding its place in the card.
-  let ph = null;
+  let ph = null, below = null;                              // a picture model's own bottom margin comes back with the small view
   const shut = () => {
     div.classList.remove('rx-full'); document.body.classList.remove('rx-fullbody'); document.removeEventListener('keydown', esc_, true);
     if (ph) { if (ph.isConnected) ph.replaceWith(div); else div.remove(); ph = null; }   // the card was redrawn meanwhile: its plot is gone, drop this one
-    div.style.height = div.dataset.h || ''; setTimeout(() => { if (!div.isConnected || !div.getClientRects().length) return; Plotly.Plots.resize(div); if (!div._fullLayout?.scene) Plotly.relayout(div, {'margin.b': null}); }, 50);
+    div.style.height = div.dataset.h || ''; setTimeout(() => { if (!div.isConnected || !div.getClientRects().length) return; Plotly.Plots.resize(div); if (!div._fullLayout?.scene) Plotly.relayout(div, {'margin.b': below}); }, 50);
   };
   const esc_ = e => { if (e.key === 'Escape' && div.classList.contains('rx-full')) { e.stopImmediatePropagation(); e.preventDefault(); shut(); } };   // capture phase: Esc leaves full view only, the window stays
   bar.querySelector('.px').onclick = () => {
     if (div.classList.contains('rx-full')) return shut();
+    below = modelSide() === 'picture' ? div.layout?.margin?.b ?? null : null;
     ph = document.createElement('div'); ph.style.height = div.dataset.h || '260px'; div.before(ph); document.body.append(div);
     div.classList.add('rx-full'); document.body.classList.add('rx-fullbody'); document.addEventListener('keydown', esc_, true);
     div.style.height = ''; setTimeout(() => { if (!div.isConnected || !div.getClientRects().length) return; Plotly.Plots.resize(div); if (!div._fullLayout?.scene) Plotly.relayout(div, {'margin.b': 84}); }, 50);   // room for the x-axis title
   };
 }
 
+const BAR = 34;                                                            // the height of Plotly's toolbar
+/** A strip of pictures as wide as the window: as tall as its pictures are then, with the captions broken into lines that fit. */
+function fitStrip(lay, trace, n, width) {
+  const png = atob(trace.source.split(',')[1].slice(0, 32)), size = at => [0, 1, 2, 3].reduce((v, i) => v * 256 + png.charCodeAt(at + i), 0);
+  const inner = width - 30, room = Math.max(8, Math.floor(inner / n / 6));          // 30: the box's padding and the side margins
+  let most = 1;
+  lay.annotations = lay.annotations.map(a => {
+    const lines = [''];
+    for (const word of String(a.text).split(' ')) { const i = lines.length - 1; if (lines[i] && lines[i].length + word.length >= room) lines.push(word); else lines[i] += (lines[i] ? ' ' : '') + word; }
+    most = Math.max(most, lines.length);
+    return {...a, text: lines.join('<br>')};
+  });
+  lay.margin = {...lay.margin, b: 12 + 15 * most};
+  lay.height = Math.min(lay.height, Math.ceil(lay.margin.t + lay.margin.b + inner * size(20) / size(16)));
+}
+
+/** A title longer than the window goes on more lines (it used to be cut off). */
+function wrapTitle(lay, width) {
+  const full = lay.title?.text ?? lay.title;
+  if (typeof full === 'string') {
+    const [head, ...rest] = full.split('<br>'), lines = [''], room = Math.max(24, Math.floor(width / 8.5));
+    for (const word of head.split(' ')) { const i = lines.length - 1; if (lines[i] && lines[i].length + word.length >= room) lines.push(word); else lines[i] += (lines[i] ? ' ' : '') + word; }
+    if (lines.length > 1) {
+      lay.title = {...(lay.title?.text ? lay.title : {}), text: [...lines, ...rest].join('<br>'), font: {size: 13}};
+      lay.margin = {...lay.margin, t: (lay.margin?.t ?? 40) + 17 * (lines.length - 1)};
+      if (lay.height) lay.height += 17 * (lines.length - 1);
+    }
+  }
+}
+
+/** A picture model's figures in a narrow window: strips of pictures fit it, grids of pictures get a least width (the window
+ *  scrolls) and are as tall as their pictures, long titles wrap. -> {layout, width} */
+function fitFigure(plot, width) {
+  const lay = {...plot.layout}, axes = Object.keys(lay).filter(k => /^yaxis\d*$/.test(k)), panels = !!lay.images?.length;
+  const strip = plot.data?.[0]?.type === 'image' && plot.data[0].source ? lay.annotations?.length || 0 : 0;
+  const need = !strip && panels ? 88 * Math.min(5, axes.length) : 0, w = Math.max(need, width);
+  if (strip) fitStrip(lay, plot.data[0], strip, width);
+  const full = lay.title?.text ?? lay.title;
+  if (panels) {
+    const rows = new Set(axes.map(k => lay[k].domain?.[1])).size;
+    lay.height = 120 + rows * (Math.min(200, w / Math.max(3, Math.min(5, axes.length))) + 60);
+    lay.margin = {...lay.margin, b: 40};                                  // the last row's two-line captions
+  }
+  if (plot.data?.[0]?.type === 'surface') lay.scene = {...lay.scene, camera: {eye: {x: 1.7, y: 1.7, z: 1.25}}};     // room for the axis names
+  if (lay.scene && lay.showlegend !== false && plot.data?.length > 1) { lay.legend = {...lay.legend, orientation: 'h', y: 0, yanchor: 'top'}; lay.margin = {...lay.margin, r: 0, b: Math.max(36, lay.margin?.b ?? 0)}; }     // beside a 3D plot the names are cut off
+  wrapTitle(lay, width);
+  if (lay.title) {                                                          // the title sits under Plotly's toolbar, not behind it
+    const t = typeof lay.title === 'string' ? {text: lay.title} : lay.title;
+    lay.title = {...t, yref: 'container', y: 1, yanchor: 'top', pad: {t: BAR}};
+    lay.margin = {...lay.margin, t: (lay.margin?.t ?? 40) + BAR};
+    if (lay.height) lay.height += BAR;
+  }
+  return {layout: lay, width: need};
+}
+
+/** Logit lens in one plain line: the answer, since which layer it stays on top, and when it was first there. `who` names the run when runs are compared. */
+function lensLine(d, who = '') {
+  const ans = d?.last_layer_top1; if (typeof ans !== 'string' || !d.last_top?.length) return '';
+  const top = d.last_top.map(l => l[0][0]); top[top.length - 1] = ans;        // the last layer is the model's own answer (ties included)
+  let from = top.length - 1; while (from && top[from - 1] === ans) from--;
+  return `<p class="rx-answer">${who}Next word: <b>${esc(`"${ans.replace(/\n/g, '\\n')}"`)}</b>. It is the top guess from layer ${from} on (first time at layer ${top.indexOf(ans)}).</p>`;
+}
+
 /** Render a tool result ({text, table, table2, tables[], plots[], data, artifacts[], run_id, error, trace}) into el. */
 export function renderResult(r, el, labelAt) {
-  if (r.data?.kind === 'latent_map' && !r.error) return padResult(r, el);
+  if (['latent_map', 'latent_map_picture'].includes(r.data?.kind) && !r.error) return padResult(r, el);
   let h = '';
   if (r.run_id) h += `<p class="faint rx-meta">run #${esc(r.run_id)}${r.status ? ` · ${esc(r.status)}` : ''}</p>`;
   if (r.error) h += `<p class="err">${esc(r.error)}</p>` + (r.trace ? `<details><summary>trace</summary><pre>${esc(r.trace)}</pre></details>` : '');
-  if (r.text) h += `<pre class="rx-text">${esc(r.text)}</pre>`;
+  if (!r.error) h += lensLine(r.data);
+  if (r.text) h += `<pre class="rx-text">${esc(r.text).replace(/max\|diff\| = [\d.]+(e[+-]\d+)?/, '<span class="hint" title="Self-check: the largest gap between the last layer read this way and the real output of the model (0 = they agree)">$&</span>')}</pre>`;
   const tabs = [r.table, r.table2, ...(r.tables || [])].filter(t => t?.columns), specs = tabs.map(t => patchSpec(t, r));
   tabs.forEach((t, ti) => { h += tableHtml(t, specs[ti], ti); });
   const plots = r.plots || [];
@@ -131,11 +198,21 @@ export function renderResult(r, el, labelAt) {
   el.querySelectorAll('[data-showimg]').forEach(b => { b.onclick = () => { try { window.dispatchEvent(new CustomEvent('wb:toolresult', {detail: {tool: r.tool || 'result', res: r}})); } catch { /* never block a result */ } }; });
   if (typeof Plotly !== 'undefined') {
     el.querySelectorAll('.rx-plot').forEach((div, i) => {
+      const fit = modelSide() === 'picture' ? fitFigure(plots[i], div.clientWidth || 320) : {layout: {...plots[i].layout}};
+      if (modelSide() !== 'picture') {
+        const one = fit.layout.title; wrapTitle(fit.layout, div.clientWidth || 320);
+        if (fit.layout.title !== one) {                                 // wrapped: keep it below Plotly's toolbar
+          fit.layout.title = {...fit.layout.title, yref: 'container', y: 1, yanchor: 'top', pad: {t: BAR}};
+          fit.layout.margin = {...fit.layout.margin, t: fit.layout.margin.t + BAR}; if (fit.layout.height) fit.layout.height += BAR;
+        }
+      }
       // a plot that asks for a fixed height gets a box that tall, otherwise it spills over the plot below it
-      const h = plots[i].layout?.height; if (h) { div.style.height = `${h}px`; if (h < 340) div.style.minHeight = '0'; }
-      const lay = darkLayout(plots[i].layout); if (!lay.colorway) lay.colorway = COLORWAY;
-      Plotly.newPlot(div, plots[i].data, lay, {responsive: true, displaylogo: false});
+      const h = fit.layout?.height; if (h) { div.style.height = `${h}px`; if (h < 340) div.style.minHeight = '0'; }
+      const lay = darkLayout(fit.layout); if (!lay.colorway) lay.colorway = COLORWAY;
+      if (fit.width > div.clientWidth) div.style.minWidth = `${fit.width}px`;
+      Plotly.newPlot(div, plots[i].data, lay, {responsive: true, displaylogo: false, ...(modelSide() === 'picture' && matchMedia('(hover: none)').matches ? {displayModeBar: false} : {})});      // on touch screens: expand
       plotTools(div, i, r);
+      if (div.style.minWidth) { const box = document.createElement('div'); box.className = 'rx-wide'; div.before(box); box.append(div); }
     });
   }
 }
@@ -145,13 +222,15 @@ let formSeq = 0;
 
 function field(name, p, dlId) {
   if (p.hidden || (p.only_kind && p.only_kind !== modelKind())) return '';                                     // filled by code, not by a person
-  const help = p.description ? `<span class="tf-help">${esc(p.description)}</span>` : '';
+  const desc = p.description || (name === 'use_stack' ? 'run with the edits on the Stack (off = the plain model)' : '');
+  const help = desc ? `<span class="tf-help">${esc(desc)}</span>` : '';
+  const row = `tf-row${otherSide(p) ? ' tf-noside' : ''}`;                  // "on": a field of text or of picture models only
   const def = p.default ?? '';
   const enumVals = p.enum || p.anyOf?.find(a => a.enum)?.enum;
   const list = p.choices ? ` data-pick autocomplete="off"` : '';
   let input;
   if (p.type === 'boolean') {
-    return `<div class="tf-row tf-bool" data-tour="field:${esc(name)}"><label><input type="checkbox" name="${esc(name)}" ${def ? 'checked' : ''}> <span class="tf-name">${esc(name)}</span></label>${help}</div>`;
+    return `<div class="${row} tf-bool" data-tour="field:${esc(name)}"><label><input type="checkbox" name="${esc(name)}" ${def ? 'checked' : ''}> <span class="tf-name${name === 'use_stack' ? ' hint' : ''}"${name === 'use_stack' ? ` title="${esc(desc)}"` : ''}>${esc(name)}</span></label>${help}</div>`;
   }
   if (enumVals) input = `<select name="${esc(name)}">${enumVals.filter(v => store.state.model?.vlm || typeof v !== 'string' || !(v.startsWith('vis_') || v === 'proj_out')).map(v => `<option ${v === def ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
   else if (p.multiline) input = `<textarea name="${esc(name)}" rows="3">${esc(def)}</textarea>`;
@@ -161,7 +240,7 @@ function field(name, p, dlId) {
   if (p.upload) input += `<span class="tf-upload-row"><button type="button" class="tf-upload" data-for="${esc(name)}"${p.multi_upload ? ' data-multi="1"' : ''}>${p.multi_upload ? 'Upload files…' : 'Upload file…'}</button><input type="file" class="tf-file" hidden${p.multi_upload ? ' multiple' : ''}><span class="tf-upmsg faint"></span></span>`;
   if (p.curve_editor) input += `<div class="tf-curve" data-for="${esc(name)}"></div>`;
   const oh = p.option_help ? `<span class="tf-opthelp" data-for="${esc(name)}"></span>` : '';
-  return `<div class="tf-row" data-tour="field:${esc(name)}"><label><span class="tf-name">${esc(name)}</span>${help}${input}</label>${oh}</div>`;
+  return `<div class="${row}" data-tour="field:${esc(name)}"><label><span class="tf-name">${esc(name)}</span>${help}${input}</label>${oh}</div>`;
 }
 
 function setValue(el, v) {
@@ -184,11 +263,62 @@ function carried(name, value, cls) {
 
 /** `part` (model / text / vae) is offered only where the model has them. */
 function forKind(tool) {
-  const props = forModel(tool), s = store.state.structure;
+  const props = fitPicture(tool, forModel(tool)), s = store.state.structure;
   if (!['stack_add', 'stack_bypass'].includes(tool.name) || !props.part) return props;
   if ((modelKind() === 'dit' && !s?.model?.video) || (modelKind() === 'unet' && store.state.model?.text)) return props;
   const {part, ...rest} = props;
   return rest;
+}
+
+/** On a UNet or an image transformer: a UNet's own sites, and layer defaults (14, "10-17": a deep text model's) that exist here.
+ *  A UNet's units differ in width, so its default is one unit, the middle one. */
+function fitPicture(tool, props) {
+  const s = store.state.structure, kind = modelKind(), n = s?.layers?.length;
+  if (modelSide() !== 'picture' || !n || tool.name === 'stack_add') return props;
+  const out = Object.fromEntries(Object.entries(props).map(([k, p]) => [k, p.picture_default == null ? p : {...p, default: p.picture_default}])), unet = kind === 'unet', m = unet ? s.layers.findIndex(l => l.unit?.stage === 'mid') : -1, mid = m < 0 ? n >> 1 : m;
+  for (const k of ['layer', 'layers']) {
+    const nums = String(out[k]?.default ?? '').match(/^\d[\d\s,-]*$/)?.[0].match(/\d+/g)?.map(Number);
+    if (nums && (unet ? nums.some(v => v > 0) : Math.max(...nums) >= n)) out[k] = {...out[k], default: k === 'layer' ? mid : String(mid)};
+  }
+  const L = mid ?? 0, pair = [...Array(n - 1).keys()].sort((a, b) => Math.abs(a - L) - Math.abs(b - L)).find(a => !unet || ['res', 'ch_in', 'ch_out'].every(k => s.layers[a].unit?.[k] === s.layers[a + 1].unit?.[k])) ?? L;
+  if (out.layers && tool.name === 'train_clt') out.layers = {...out.layers, default: n > 1 ? `${pair}-${pair + 1}` : '0'};     // neighbours on one grid
+  if (out.sources) out.sources = {...out.sources, default: [pair, Math.min(n - 1, pair + 1)].map(l => `${l} ${unet ? 'block_out' : 'resid_post'} base`).join('\n')};
+  if (unet && tool.name === 'train_transcoder') for (const k of ['in_site', 'out_site']) if (out[k]?.unet_enum) out[k] = {...out[k], enum: out[k].unet_enum};
+  fitCircuits(tool, out, s, unet, mid, pair);
+  if (unet && !store.state.model.text) {                                   // the weight tools on a UNet that takes no prompt
+    if (tool.name === 'perturb_landscape' && out.prompt) out.prompt = {...out.prompt, hidden: true};
+    if (['weight_direction', 'weight_compare'].includes(tool.name) && out.prompts) out.prompts = {...out.prompts, description: 'for grad directions only: this UNet takes no prompt, each line makes one more picture (the next seed)'};
+  }
+  const p = out.site;
+  if (unet && p?.unet_enum && !['train_vae', 'vae_size_sweep'].includes(tool.name)) {
+    const list = p.unet_enum.filter(v => !['cross_out', 'ff_out'].includes(v) || v in (s.sites || {}));
+    out.site = {...p, enum: list, default: list.includes(p.default) ? p.default : 'block_out'};
+  }
+  return out;
+}
+
+// the circuit tools and views on a picture model (their other fields come with the schema)
+const CIRCUITS = ['activation_patching', 'attribution_patching', 'head_ablation_scan', 'neuron_attribution', 'circuit_graph', 'circuit_diff', 'feature_graph', 'clt_graph',
+  'graph_edit', 'attention', 'layer_stats', 'activation_pca_3d', 'layer_trajectory_3d', 'stack_head_curve'];
+const headsAt = (s, l) => s.layers[l]?.unit ? (s.layers[l].unit.sites.includes('attn_out') ? s.layers[l].unit.heads : 0) : s.model.n_heads;
+function fitCircuits(tool, out, s, unet, mid, pair) {
+  if (!CIRCUITS.includes(tool.name)) return;
+  const set = (k, v) => { if (out[k]) out[k] = {...out[k], ...v}; }, text = !unet || !!store.state.model.text, n = s.layers.length;
+  set('src_layer', {default: pair}); set('dst_layer', {default: Math.min(n - 1, pair + 1)});
+  set('along', {enum: ['layers', 'steps']});
+  if (unet && ['activation_patching', 'attribution_patching', 'circuit_diff'].includes(tool.name))
+    set('site', {enum: ['block_out', 'res_out', 'attn_out', 'cross_out', 'ff_out'].filter(v => !['cross_out', 'ff_out'].includes(v) || v in (s.sites || {})), default: 'block_out', description: 'where in the unit'});
+  if (out.analysis) {
+    const list = out.analysis.enum.filter(v => v !== 'logit_metric' && (unet || v !== 'neuron_attribution') && (text || v !== 'activation_patching'));
+    set('analysis', {enum: list, default: list[0]});
+  }
+  if (tool.name === 'stack_head_curve') {
+    const able = [...Array(n).keys()].filter(l => headsAt(s, l)).sort((a, b) => Math.abs(a - (mid ?? 0)) - Math.abs(b - (mid ?? 0)));
+    set('layer', {default: able[0]});
+  }
+  if (text) return;                                           // a UNet without a prompt: no prompt fields
+  for (const k of ['prompt', 'clean', 'corrupt', ...(tool.name.endsWith('_graph') ? ['prompts', 'dataset'] : [])]) set(k, {hidden: true});
+  if (!tool.name.endsWith('_graph')) set('prompts', {description: 'this UNet takes no prompt: each line makes one more picture (the next seed)'});
 }
 
 const PART_SITES = {text: ['resid_post', 'attn_out', 'mlp_out'], vae: ['block_out']};
@@ -242,7 +372,7 @@ function forModel(tool) {
     return out;
   }
   if (tool.name !== 'stack_add') return props;
-  const kinds = ['add', 'set_proj', 'ablate_dir', 'scale', 'zero', 'set_dims', 'ablate_heads'], out = {...props};
+  const kinds = ['add', 'set_proj', 'ablate_dir', 'scale', 'zero', 'set_dims', 'ablate_heads', ...(s.kind === 'unet' ? ['sae_clamp', 'tc_replace', 'clt_replace', 'clt_clamp'] : [])], out = {...props};
   const has = v => !['cross_out', 'ff_out'].includes(v) || v in (s.sites || {});       // a text-guided UNet's own
   if (out.site) out.site = {...out.site, enum: (out.site.unet_enum || Object.keys(s.sites || {})).filter(has), default: 'block_out', description: 'where in the unit'};
   if (out.kind?.enum) out.kind = {...out.kind, enum: out.kind.enum.filter(k => kinds.includes(k))};
@@ -268,7 +398,8 @@ export function toolForm(tool, prefill = {}) {
   wireVisLayerHelp(f, props);
   wireUpload(f, tool);
   wireCurve(f);
-  wireImageBar(f, tool, props);
+  wireImageBar(f, tool, Object.fromEntries(Object.entries(props).filter(([, p]) => !otherSide(p))));
+  wireSide(f, tool);
   if (tool.name === 'stack_add') wireCoefScale(f, prefill || {});
   f.ready = Promise.all([...f.querySelectorAll('datalist')].map(async dl => {
     const k = dl.dataset.for, inp = f.elements.namedItem(k), kind = dl.dataset.kind;
@@ -281,6 +412,24 @@ export function toolForm(tool, prefill = {}) {
     if (first && (!inp.value || (kind.startsWith('artifacts:') && !ids.has(inp.value)))) inp.value = first.value;
   })).then(() => wireLinked(tool, f, prefill || {}));
   return f;
+}
+
+// Another kind of model (or another picture model) while the form is open: show that side's fields and take its layer and site defaults.
+function wireSide(f, tool) {
+  const key = () => modelSide() === 'picture' ? store.state.model.source : modelSide();
+  let was = key(), seen = false;
+  const off = store.on('structure', () => {
+    if (f.isConnected) seen = true; else if (seen) return off();
+    if (was === (was = key())) return;
+    setTimeout(() => f.showIfUpdate?.());
+    for (const [k, p] of Object.entries(forKind(tool))) {
+      const el = f.elements.namedItem(k); if (!el) continue;
+      el.closest('.tf-row')?.classList.toggle('tf-noside', otherSide(p));
+      if (!['layer', 'layers', 'site', 'sources', 'in_site', 'out_site', 'src_layer', 'dst_layer'].includes(k) && p.picture_default == null) continue;
+      if (el.tagName === 'SELECT' && p.enum) el.innerHTML = p.enum.filter(v => store.state.model?.vlm || !(v.startsWith('vis_') || v === 'proj_out')).map(v => `<option>${esc(v)}</option>`).join('');
+      el.value = p.default ?? ''; el.dispatchEvent(new Event('input', {bubbles: true}));
+    }
+  });
 }
 
 async function loadOptions(dl) {
@@ -392,6 +541,14 @@ function wireLinked(tool, f, prefill) {
     for (const k of ['sae', 'transcoder', 'acts']) { const x = el(k); if (x) { x.addEventListener('change', upd); x.addEventListener('input', upd); } }
     upd();
   }
+  if (tool.name === 'stack_head_curve' && modelSide() === 'picture' && store.state.structure) follow('layer', () => {     // all ones, one per head of that layer
+    const l = el('layer').value, h = l === '' ? 0 : headsAt(store.state.structure, +l);
+    set('factors', Array(h || 0).fill(1).join(','));
+  });
+  if (tool.name === 'graph_edit' && modelKind() === 'unet') follow('graph', () => {     // an edge edit needs one grid on both layers
+    const m = byId('graph', 'graph')?.meta;
+    if (m && unitOf(m.src_layer)?.res !== unitOf(m.dst_layer)?.res) set('action', 'clamp_src');
+  });
   if (tool.name === 'clt_graph') follow('clt', () => {
     const L = byId('clt', 'clt')?.meta?.layers; if (L?.length > 1) { set('src_layer', L[0]); set('dst_layer', L[L.length - 1]); }
   });
@@ -642,8 +799,9 @@ function wireShowIf(f, props) {
       const now = on_.map(r => r.dataset.tour).join('|');
       if (now !== sig) { sig = now; on_.forEach(r => f.insertBefore(r, foot)); f.append(foot, ...off); }
       const why = Object.keys(cond[0][1].show_if).map(k => `${k} = ${val(k)}`).join(', ');
-      foot.hidden = !off.length;
-      foot.textContent = open ? `▾ hide the ${off.length} field(s) not used for ${why}` : `▸ ${off.length} field(s) not used for ${why} (hidden)`;
+      const count = off.filter(r => !r.classList.contains('tf-noside')).length;
+      foot.hidden = !count;
+      foot.textContent = open ? `▾ hide the ${count} field(s) not used for ${why}` : `▸ ${count} field(s) not used for ${why} (hidden)`;
     }
     for (const [k, p] of helps) { const h = f.querySelector(`.tf-opthelp[data-for="${CSS.escape(k)}"]`); if (h) h.textContent = p.option_help[val(k)] || ''; }
   }
@@ -664,7 +822,7 @@ async function typicalNorm(layer, site) {
 function wireCoefScale(f, prefill) {
   const el = k => f.elements.namedItem(k);
   const coef = el('coef'), layers = el('layers'), site = el('site'), dir = el('direction'), kind = el('kind');
-  if (!coef || !layers || !dir) return;
+  if (!coef || !layers || !dir || ['unet', 'image_vae'].includes(modelKind())) return;                // no typical size for a UNet's units
   let coefTyped = 'coef' in prefill, layersTyped = 'layers' in prefill, lastDir = null, seq = 0;
   const note = document.createElement('span'); note.className = 'tf-opthelp tf-coefnote';
   coef.closest('label').after(note);
@@ -699,7 +857,7 @@ function wireCoefScale(f, prefill) {
 export function collectForm(f, tool) {
   const out = {};
   for (const [k, p] of Object.entries(tool.schema?.properties || {})) {
-    const el = f.elements.namedItem(k); if (!el) continue;
+    const el = f.elements.namedItem(k); if (!el || el.closest('.tf-noside')) continue;     // the other side's: not sent
     if (p.type === 'boolean') out[k] = el.checked;
     else if (p.type === 'integer') { const v = parseInt(el.value); if (el.value !== '' && !Number.isNaN(v)) out[k] = v; }
     else if (p.type === 'number') { const v = parseFloat(el.value); if (el.value !== '' && !Number.isNaN(v)) out[k] = v; }

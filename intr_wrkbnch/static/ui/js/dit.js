@@ -6,6 +6,7 @@ import {store, isDit} from './store.js';
 import {api, runTool, cancelJob} from './api.js';
 import {esc, toast} from './ui.js';
 import {createParts, partLook} from './parts.js';
+import {buildParts, lineOf} from './unet.js';
 
 const SIZES = [256, 320, 384, 448, 512], PX = 512;
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -35,6 +36,9 @@ export function difference(a, b) {
   g.putImageData(x, 0, 0); return c;
 }
 
+/** A chat template's marker, role or white space: not a word of the user's. */
+const templated = (tokens, i) => { const t = String(tokens[i]).trim(); return !t || /^<\|.*\|>$|^<\/?(think|s|bos|eos|pad)>$/.test(t) || (/^(system|user|assistant)$/.test(t) && /im_start/.test(tokens[i - 1] || '')); };
+
 /** The prompt's words as buttons in `el`: hover shows one, a click keeps it. -> {set(tokens, title), shown (index or null)}; changed() after each change. */
 export function wordList(el, changed) {
   let kept = null, hovered = null, key = '';
@@ -58,6 +62,7 @@ export function wordList(el, changed) {
   });
   return {
     get shown() { return hovered ?? kept; },
+    get kept() { return kept; },
     set(tokens, title) {
       const next = JSON.stringify(tokens);
       el.hidden = !tokens.length;
@@ -71,12 +76,18 @@ export function wordList(el, changed) {
 export function initDit(el) {
   let view = null, sig = '';
   const resid = document.getElementById('btn-resid');
-  let residWas = null;
+  let residWas = null, residTitle = '';
   store.on('structure', s => {
     const next = isDit(s) ? `${s.model?.source}|${s.layers.length}` : '';
     if (next && resid && !residWas) residWas = {title: resid.title};
-    if (next && resid) { resid.disabled = true; resid.title = `Needs a text model: ${s.model?.video ? 'a video' : 'an image'} transformer has no words to read its stream with`; }
-    else if (residWas) { resid.disabled = false; resid.title = residWas.title; residWas = null; }
+    if (next && resid) {
+      resid.disabled = !!s.model?.video;
+      resid.title = residTitle = s.model?.video ? 'Not for video models yet: one step holds too many tokens to read again for this'
+        : 'Residual stream after every block at one square of the picture (click one) or one picked prompt word';
+    } else if (residWas) {
+      if (resid.title === residTitle) { resid.disabled = false; resid.title = residWas.title; }      // not if a UNet or VAE view has just taken the button
+      residWas = null;
+    }
     const trace = el.querySelector('[data-act=trace]'); if (trace) trace.hidden = !!next;
     if (next === sig) return;
     sig = next; view?.destroy(); view = next ? createView(el) : null;
@@ -95,6 +106,12 @@ function createView(el) {
   const lastT = () => (run?.frames ?? 1) - 1;
   const nSteps = () => run?.steps ?? 0, done = () => step >= nSteps(), mapStep = () => Math.max(0, Math.min(step, nSteps() - 1));
   const edited = () => !!(Array.isArray(run?.edits) ? run.edits.length : run?.edits);
+  let wasGone = false;                  // the Stack no longer holds the edits this run was compared with
+  const gone = () => {
+    if (!edited() || !Array.isArray(run.edits)) return false;
+    const on = st.stack.filter(i => i.enabled), ids = a => a.filter(i => i.part !== 'vae').map(i => i.id).sort().join();
+    return !run.edits.some(e => on.some(i => i.id === e.id)) || ids(run.edits) !== ids(on);
+  };
 
   // the two pictures, drawn once on canvases: the 3D billboards and the phone card both show them
   const now = canvas(PX, PX), ahead = canvas(PX, PX);
@@ -140,6 +157,7 @@ function createView(el) {
         <input type="range" class="dt-slider" min="0" max="0" aria-label="Step">
         <span class="dt-read num" aria-live="polite"></span>
         <span class="ov-seg dt-which" role="group" aria-label="Finished picture" hidden><button type="button" data-w="x">with edits</button><button type="button" data-w="plain">plain</button><button type="button" data-w="diff" title="Where the two differ, 4 times stronger">difference</button></span>
+        <span class="dt-gone faint" hidden>The edit this was compared with is gone: plain picture.</span>
       </div>
       ${video ? `<div class="dt-row dt-frames" hidden>
         <span class="dt-lab" aria-hidden="true">frame</span>
@@ -151,10 +169,13 @@ function createView(el) {
       </div>` : ''}
     </form>`;
   const words = document.createElement('div');
-  words.className = 'dt-words scroll'; words.hidden = true; words.setAttribute('role', 'group'); words.setAttribute('aria-label', 'Words of the prompt: where the picture looks at each');
+  words.className = 'dt-words dit scroll'; words.hidden = true; words.setAttribute('role', 'group'); words.setAttribute('aria-label', 'Words of the prompt: where the picture looks at each');
+  words.innerHTML = `<div class="dt-wh"><span>Your prompt: hover a word to see where the ${video ? 'video' : 'picture'} looks at it</span><button type="button" class="dt-all" aria-pressed="false" title="Also show the chat template's own tokens">show all</button></div><div class="dt-wl"></div>`;
+  const wordBox = words.querySelector('.dt-wl'), all = words.querySelector('.dt-all');
+  all.addEventListener('click', () => { all.setAttribute('aria-pressed', String(words.classList.toggle('all'))); scene3d?.requestRender(); });
   el.append(root, words); el.classList.add('dit-on');
   const form = root.querySelector('form'), card = root.querySelector('.dt-card'), go = root.querySelector('.dt-go'), est = root.querySelector('.dt-est');
-  const jobEl = root.querySelector('.dt-job'), stepsRow = root.querySelector('.dt-steps'), slider = root.querySelector('.dt-slider'), read = root.querySelector('.dt-read'), seg = root.querySelector('.dt-which');
+  const jobEl = root.querySelector('.dt-job'), stepsRow = root.querySelector('.dt-steps'), slider = root.querySelector('.dt-slider'), read = root.querySelector('.dt-read'), seg = root.querySelector('.dt-which'), goneNote = root.querySelector('.dt-gone');
   const more = root.querySelector('.dt-more'), framesRow = root.querySelector('.dt-frames'), fslider = root.querySelector('.dt-fslider'), fread = root.querySelector('.dt-fread'), save = root.querySelector('.dt-save');
   save?.addEventListener('click', () => saveClip());
   const keys = [...Object.keys(DEFAULTS), 'frames'].filter(k => form.elements[k]);
@@ -167,6 +188,7 @@ function createView(el) {
   const inCard = () => phone.matches || deep || !!parts?.open;
   function placeWords() {
     card.hidden = !inCard() || !run;
+    card.classList.toggle('words', !!parts?.open);                          // a part takes the stage: only the words
     card.classList.toggle('float', !phone.matches);
     if (inCard()) { if (words.parentNode !== card) card.append(words); words.style.cssText = ''; } else if (words.parentNode !== el) el.append(words);
     scene3d?.requestRender();
@@ -175,28 +197,74 @@ function createView(el) {
 
   // ---------- the text encoder and the VAE decoder (js/parts.js): built inside scene.js's build, beside the ends of the model
   let sc = null, plates = [];                                          // what the last build gave: scene.js's helpers and where things are
+  const BOX = 18;                                                      // a folded part: about a block plate
+  /** Room between each end of the model and its picture: the part's folded box stands there. */
+  const gapOf = xEnd => Math.max(60, xEnd * .2);
+  function slabBox(x, y, z, t, s, colour, oid) {
+    const m = sc.box(x, y - s / 2, z, t, s, s, new THREE.Color(colour).multiplyScalar(.3), {oid, glass: true, tint: new THREE.Color(colour)});
+    m.userData.fill = colour;
+    return m;
+  }
+  /** Where a part is: folded, a box on the line beside an end of the model; unfolded, a row along that line. */
+  function spotOf(name) {
+    const y = sc.STREAM.y, G = gapOf(sc.xEnd), text = name === 'text', x = text ? -6 - G / 2 : sc.xEnd + 7 + G / 2;
+    // its name goes below and to the right: the model climbs to the right on screen, so that side of a box is empty
+    if (parts.open !== name) return {x, y, z: 0, s: BOX, labelAt: new THREE.Vector3(x + (text ? 7 : 13), y - BOX / 2 - 3, 0)};
+    const base = {y, z: 0, s: BOX, rowY: y, grow: 'up', short: true, gapY: phone.matches ? 18 : 13, rowNames: phone.matches};
+    if (text) return {...base, x: -10, dir: -1, stub: 18, cols: n => phone.matches ? 6 : Math.ceil(Math.sqrt(n * 2.3)), to: new THREE.Vector3(-5.8, y, 0)};
+    const spot = {...base, x: sc.xEnd + 21, dir: 1, from: new THREE.Vector3(sc.xEnd + 6.3, y, 0), ...(phone.matches && {cols: () => 5})};
+    if (!phone.matches) {                                              // the finished picture ends the row
+      const e = parts.exit('vae', spot), at = new THREE.Vector3(e.x + e.half + 7 + PICTURE / 2, e.y, 0);
+      spot.end = at; spot.to = at.clone().setX(at.x - PICTURE / 2);
+      spot.extent = [spot.from, ...[-1, 1].map(b => new THREE.Vector3(at.x + PICTURE / 2, at.y + b * PICTURE / 2, 0))];
+    }
+    return spot;
+  }
+  const PICTURE = 22;                                                  // the picture's size at the end of the decoder's row
   const parts = createParts({key: st.structure.model?.source, video, host: {
-    plate({x, y, z, w, h, d, part, oid, cls, off}) {
-      const look = partLook(part), colour = cls && !off ? css(cls === 'mixed' ? '--text-2' : `--${cls}`) : look.edge;
+    plate({x, y, z, w, h, d, part, oid, cls, off, slab}) {
+      if (slab) { w = slab.t; h = d = Math.max(slab.sIn, slab.sOut); }
+      const look = partLook(part), colour = cls && !off ? css(cls === 'mixed' ? '--text-2' : `--${cls}`) : slab?.edge ?? look.edge;
       const m = sc.box(x, y - h / 2, z, w, h, d, new THREE.Color(colour).multiplyScalar(cls && !off ? .5 : .3), {oid, glass: true, tint: new THREE.Color(colour)});
       if (cls) { m.userData.hl = new THREE.Color(css(cls === 'mixed' ? '--text-2' : `--${cls}`)).multiplyScalar(1.6); m.userData.edges.material.color.copy(m.userData.hl); }
+      if (slab) m.rotation.y = slab.turn;
       m.userData.partClick = point => parts.click(oid, point);
       plates.push(m); return m;
     },
+    openUnit(i, l) {                                                   // a decoder unit's real parts, as on a UNet (unet.js buildParts)
+      const o = buildParts({i, u: {type: l.type, skip_ch: 0}, layer: {modules: l.modules.map(m => ({name: m.name, params: {weight: m.shape}}))},
+        plate: (t, sIn, sOut, fill, edge) => slabBox(0, 0, 0, t, sOut, edge), scene: sc.world, pick: sc.pick});
+      for (const q of o.parts) {
+        const oid = `part:vae:${i}:${q.m.name}`;
+        Object.assign(q.mesh.userData, {oid, partClick: () => parts.click(oid)}); plates.push(q.mesh);
+      }
+      return {w: o.w, group: o.group, marks: o.marks, items: o.parts.map(q => ({mesh: q.mesh, name: q.m.name, x: q.x, y: q.y}))};
+    },
     add: o => sc.world.add(o),
-    label: (pos, text, o) => sc.label(pos, text, {oid: o.oid, cls: o.cls, aria: o.title, under: o.under, clamp: o.fixed, prio: o.fixed ? undefined : 1}),      // fixed: never moved out of the way of another
-    // closed: beside the ends of the model; opened: a row above the pictures and the blocks, where nothing else is
-    spot: name => ({x: name === 'text' ? -9.5 : sc.xEnd + 10, y: sc.STREAM.y - 5.5, z: 0, s: 4, dir: 0, grow: 'up', rowY: sc.high + 12}),
+    // every label gives way to those before it (title, then parts, then numbers): one with no free spot is left out, never drawn on another
+    label: (pos, text, o) => sc.label(pos, text, {oid: o.oid, cls: o.cls, aria: o.title, under: o.under, ks: /child/.test(o.cls) ? [0, 1.3] : [0],
+      prio: /head|ext/.test(o.cls) ? 0 : /child|badge/.test(o.cls) ? 1 : 2, clamp: /head|ext/.test(o.cls)}),
+    spot: spotOf,
     rebuild: () => store.emit('sceneExtra'),
     render: () => sc?.requestRender(),
-    frame: pts => { placeWords(); sc.frame(new THREE.Box3().setFromPoints(pts), new THREE.Vector3(-.12, .16, 1).normalize()); },
+    frame: pts => { placeWords(); const b = new THREE.Box3().setFromPoints(pts); if (phone.matches) b.max.y += (b.max.y - b.min.y) * .22;   // the toolbar lies over the stage's top
+      sc.frame(b, new THREE.Vector3(-.28, .2, 1).normalize()); },
     pose: () => sc.pose(),
     fly: q => { placeWords(); sc.fly(q); },
     ran: () => !!run, which: () => done() && which === 'plain' ? 'plain' : 'x', word: () => list.shown == null ? null : run?.tokens?.[list.shown],
   }});
+  /** The wires of the folded boxes: words' encoder -> the model's input, last block -> decoder -> picture. */
+  function wireBoxes(pictureX) {
+    const y = sc.STREAM.y, wire = (a, b) => sc.world.add(lineOf([new THREE.Vector3(a, y, 0), new THREE.Vector3(b, y, 0)], '#cfc9bd', .6));
+    const text = spotOf('text'), vae = spotOf('vae'), half = BOX * .23;
+    if (parts.open !== 'text') wire(text.x + BOX / 2, -5.8);
+    if (parts.open !== 'vae') { wire(sc.xEnd + 6.3, vae.x - BOX / 2); if (pictureX != null) wire(vae.x + BOX / 2, pictureX); }
+  }
   store.partAnchor = id => sc?.rect(id) ?? null;
   store.partsEscape = () => parts.escape();
   store.partsFold = () => parts.fold(false);
+
+  on('selection', id => { if (deep && parts.open && /^(mod|resid):/.test(id || '')) parts.fold(false); });    // a block picked: the part folds
 
   // ---------- the pictures
   const load = url => {
@@ -226,6 +294,10 @@ function createView(el) {
   }
   function paintPictures() {
     draw(now, nowImg, wordMap()); draw(ahead, aheadImg);
+    if (residWanted && run && residPick?.word == null) {              // the square "Residuals" follows: a thin frame
+      const [h, w] = run.grid.slice(-2), r = Math.min(h - 1, residPick?.row ?? h >> 1), c = Math.min(w - 1, residPick?.col ?? w >> 1), g = now.getContext('2d');
+      for (const [width, colour] of [[8, '#111'], [4, '#fff']]) { g.lineWidth = width; g.strokeStyle = colour; g.strokeRect(c * PX / w, r * PX / h, PX / w, PX / h); }
+    }
     for (const [sel, src] of [['.dt-now', now], ['.dt-ahead', ahead]]) root.querySelector(sel).getContext('2d').drawImage(src, 0, 0);
     scene3d?.paintPictures();
   }
@@ -305,6 +377,7 @@ function createView(el) {
   };
   async function loadMaps() {
     if (!run) return;
+    fetchResid();
     if (mapsBusy) { mapsAgain = true; return; }                       // video: one request at a time, else a playing clip asks faster than the model answers
     mapsBusy = video;
     const k = mapStep(), n = st.structure?.layers?.length || 1, v = version, f = video ? `&f=${latentOf(t)}` : '';
@@ -316,14 +389,46 @@ function createView(el) {
   }
 
   // ---------- the words
-  list = wordList(words, () => { paintPictures(); parts.paintFaces(); scene3d?.requestRender(); });
-  const buildWords = () => list.set(run?.tokens || [], 'where the picture looks at it');
+  list = wordList(wordBox, () => {
+    paintPictures(); parts.paintFaces(); scene3d?.requestRender();
+    if (list.kept !== keptWord) { keptWord = list.kept; residPick = keptWord == null ? null : {word: keptWord}; fetchResid(); paintPictures(); }
+  });
+  const buildWords = () => {
+    const tokens = run?.tokens || [];
+    list.set(tokens, 'where the picture looks at it');
+    words.hidden = !tokens.length;
+    [...wordBox.children].forEach((b, i) => b.classList.toggle('tpl', templated(tokens, i)));
+    all.hidden = !wordBox.querySelector('.tpl');
+  };
+
+  // ---------- "Residuals": the stream after every block at one token (scene.js draws the tiles)
+  let residWanted = false, residPick = null, keptWord = null, residData = null, residKey = '', residBusy = false;
+  function residAsk() {
+    const [h, w] = run.grid.slice(-2), k = mapStep();
+    const p = residPick?.word != null && residPick.word < run.tokens.length && !own.cross ? {word: residPick.word} : {row: Math.min(h - 1, residPick?.row ?? h >> 1), col: Math.min(w - 1, residPick?.col ?? w >> 1)};
+    const at = p.word != null ? `word “${String(run.tokens[p.word]).trim() || '␣'}”` : `square (${p.row}, ${p.col})`;
+    return {url: `/api/dit/resid?step=${k}&${new URLSearchParams(p)}`, note: `residual stream at ${at} · step ${k + 1}`};
+  }
+  async function fetchResid() {
+    if (!residWanted || !run || video || busy || residBusy) return;
+    const {url, note} = residAsk(), key = `${version}|${url}|${JSON.stringify([st.stack, st.loraState])}`;
+    if (key === residKey) return;
+    residBusy = true;
+    let d;
+    try { d = {...await api(url), note}; }
+    catch (e) { d = {note: /^not found$/i.test(e.message) ? 'Residuals: restart the server first' : `Residuals: ${e.message}`}; }
+    residBusy = false;
+    if (dead) return;
+    residData = d; residKey = key;
+    if (residWanted) store.emit('sceneExtra');                          // scene.js draws them; if another token was picked meanwhile, it is asked next
+  }
 
   // ---------- a picture token -> the position number a Stack edit uses
   document.addEventListener('focusin', e => { if (e.target.name === 'positions') positions = e.target; }, {signal: abort.signal});
   function pickToken(u, v) {                                          // u, v in 0..1 from the top left of the picture
     if (!run?.grid) return;
     const [h, w] = run.grid.slice(-2), r = Math.max(0, Math.min(h - 1, Math.floor(v * h))), c = Math.max(0, Math.min(w - 1, Math.floor(u * w)));
+    residPick = {row: r, col: c}; fetchResid(); paintPictures();
     const pos = (own.cross ? 0 : run.tokens.length) + (video ? latentOf(t) * h * w : 0) + r * w + c, at = video ? ` of latent frame ${latentOf(t) + 1}` : '';     // with cross-attention the stream holds no prompt tokens
     if (positions?.isConnected && !positions.disabled) {
       const have = positions.value.split(',').map(s => s.trim()).filter(s => /^-?\d+$/.test(s));
@@ -353,7 +458,11 @@ function createView(el) {
     read.textContent = done() ? 'finished' : `step ${step + 1} of ${nSteps()}`;
     slider.setAttribute('aria-valuetext', read.textContent);
     const p = root.querySelector('[data-b=play]'); p.textContent = playTimer ? '⏸' : '▶';
-    seg.hidden = !edited();
+    const g = gone();
+    if (g) which = 'plain'; else if (wasGone) which = 'x';
+    if (g !== wasGone) { wasGone = g; queueMicrotask(() => { showStep(); parts?.reload(); }); }
+    seg.hidden = !edited() || g;
+    goneNote.hidden = !g;
     seg.querySelectorAll('button').forEach(b => { const onIt = done() && b.dataset.w === which; b.classList.toggle('on', onIt); b.setAttribute('aria-pressed', String(onIt)); });
     frameRead(); named();
   }
@@ -432,7 +541,7 @@ function createView(el) {
   store.sceneExtra = {
     build(helpers) {
       const {world, label, pick, modelOnly, detail, xEnd, layout, SLAB, STREAM, requestRender, legend} = helpers;
-      const S = Math.max(18, Math.min(56, xEnd * .13)), front = -12 - S / 2, back = xEnd + 13 + S / 2;
+      const S = Math.max(18, Math.min(56, xEnd * .13)), G = gapOf(xEnd), front = -6 - G - S / 2, back = xEnd + 7 + G + S / 2;
       const board = (c, x, oid) => {
         const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
         const s = new THREE.Sprite(new THREE.SpriteMaterial({map: tex, toneMapped: false, fog: false}));
@@ -443,8 +552,17 @@ function createView(el) {
       const pics = small ? [] : [board(now, front, {aria: 'The picture at this step: click a square for its position number', click: uv => pickToken(uv.x, 1 - uv.y)}),
         board(ahead, back, {aria: 'The picture the model is heading for (its prediction of the finished picture)'})];
       modelOnly.push(...pics);                                          // closer in they would fill the screen: the card shows them there
-      const name = small ? null : label(new THREE.Vector3(front, 0, 0), narrow(), {cls: 'dt-name', under: true, when: l => l === 'model'});
-      if (!small) label(new THREE.Vector3(back, S + 2, 0), 'heading for', {cls: 'dt-name', when: l => l === 'model'});
+      sc = {...helpers, high: Math.max(SLAB.h, S + 2)}; plates = [];
+      // an unfolded part takes the line: its picture gives way (the card has both); the decoder's row ends at the finished picture
+      const opened = parts.ready ? parts.open : null;
+      if (opened === 'text') pics[0]?.scale.set(0, 0, 0);
+      if (opened === 'vae') {
+        pics[1]?.scale.set(0, 0, 0);
+        const end = spotOf('vae').end;
+        if (pics[0] && end) { pics[0].position.copy(end); pics[0].scale.set(PICTURE, PICTURE, 1); }
+      }
+      const name = small ? null : label(new THREE.Vector3(front, 0, 0), narrow(), {cls: 'dt-name', under: true, when: l => l === 'model' && !parts.open});
+      if (!small) label(new THREE.Vector3(back, S + 2, 0), 'heading for', {cls: 'dt-name', when: l => l === 'model' && !parts.open});
       const faces = [], face = (i, w, h, pos, turn) => {
         const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({side: THREE.DoubleSide, toneMapped: false, transparent: true, opacity: .94}));
         m.position.copy(pos); m.rotation.y = turn; m.raycast = () => {}; m.visible = false; m.userData.block = i; world.add(m); faces.push(m);
@@ -453,7 +571,9 @@ function createView(el) {
       for (const [i, lay] of Object.entries(layout)) {
         const x = (lay.x0 + lay.x1) / 2;
         modelOnly.push(face(+i, 13.4, 13.4, new THREE.Vector3(x - SLAB.w / 2 - .06, STREAM.y, 0), -Math.PI / 2));        // on the plate, seen from the front end
-        detail.push(face(+i, 7, 7, new THREE.Vector3(x, STREAM.y + 12, 0), 0));                                          // Layer view: a tile above the block
+        const up = face(+i, 7, 7, new THREE.Vector3(x, STREAM.y + 17, 0), 0);                                            // Layer view: a tile above the block
+        delete up.raycast; pick.push(up); detail.push(up);                                                               // its squares can be picked, as on the front picture
+        Object.assign(up.userData, {up: true, click: uv => pickToken(uv.x, 1 - uv.y), aria: 'What this block adds to each square · click a square to follow it'});
       }
       const paintMaps = () => {
         for (const m of faces) {
@@ -481,17 +601,33 @@ function createView(el) {
         ...(own.cross ? [['#43303a', 'Pink plate attn2', 'what the prompt adds (site cross_out); attn1 is the video looking at itself']] : []),
         ...(video ? [['#8b867c', 'Latent frame', 'the model works on a few frames together: one map serves them all']] : []),
         ['#8b867c', 'Front picture', video ? 'the shown frame at this step, with the prompt\'s words beside it: hover a word to see where the video looks at it, click to keep it' : 'the picture at this step, with the prompt\'s words beside it: hover a word to see where the picture looks at it, click to keep it'],
+        ['linear-gradient(90deg,#5aa9e6,#222,#f28c38)', 'Residual tile', video ? 'language and image models only for now' : 'with “Residuals: on”, the row above: the stream after each block at one square (click one on the front picture or on a map) or at one picked prompt word; orange and blue are the two signs'],
         ['#8b867c', 'Back picture', video ? 'the same frame of what the model is heading for: its guess at the finished video' : 'what the model is heading for: its guess at the finished picture']]});
-      sc = {...helpers, high: Math.max(SLAB.h, S + 2)}; plates = [];
-      parts.build();
+      parts.build(); placeWords();
+      if (parts.ready) wireBoxes(small ? null : back - S / 2);
       legend.push(...parts.legend());
+      const mapNote = new THREE.Vector3(-1, STREAM.y + 16, 0);       // scene.js keeps it at the left end of the maps
+      label(mapNote, 'what each block\nchanges', {cls: 'wire dt-cap', end: true, prio: 2, ks: [0], when: l => l !== 'model' && !!mapData});
       paintMaps(); requestAnimationFrame(() => { if (!dead) paintPictures(); });
-      return {top: STREAM.y + 16, boxes: [...scene3d.boxes, ...(small ? plates.map(m => new THREE.Box3().setFromObject(m)) : [])]};
+      return {top: STREAM.y + 16, mapNote, boxes: [...scene3d.boxes, ...(small ? plates.map(m => new THREE.Box3().setFromObject(m)) : [])]};
     },
     /** After the level of detail was applied: a face with no map stays hidden. */
-    level(model) {
-      if (deep === model) { deep = !model; placeWords(); }
-      for (const m of scene3d?.faces || []) { m.userData.on = m.visible; if (m.userData.empty) m.visible = false; }
+    level(model, opened) {
+      if (deep === model) {
+        deep = !model; placeWords();
+        if (deep && parts.open) setTimeout(() => !dead && parts.fold(false));       // a block was opened: the unfolded part gives the line back
+      }
+      if (opened != null && parts.open) setTimeout(() => !dead && parts.fold(false));
+      // the opened block's own map would lie behind its heads
+      for (const m of scene3d?.faces || []) { m.userData.on = m.visible; if (m.userData.empty || (m.userData.up && m.userData.block === opened)) m.visible = false; }
+    },
+    /** scene.js, at each build: whether "Residuals" is on -> what to draw ({layers, note}), fetching it if needed. */
+    resid(on) {
+      if (on !== residWanted) { residWanted = on; requestAnimationFrame(() => { if (!dead) paintPictures(); }); }
+      if (!on || video) return null;
+      if (!run) return {note: 'Residuals need a picture: generate one first'};
+      fetchResid();
+      return residData ?? {note: 'reading the residual stream…'};
     },
     /** Every drawn frame: the words stay beside the front picture (desktop). */
     frame(camera, W, H) {

@@ -15,9 +15,10 @@ Version 1.0.0 (PyPI) released text causal language models (decoder-only, Hugging
 | 1.4.1 | MOSS-Image, next to Qwen-Image 2.1 | done |
 | 1.5.0 | Text to video: LTX 2.5 with its text encoder and VAE, on 4 GB of GPU memory ([docs/TEXT_TO_VIDEO.md](docs/TEXT_TO_VIDEO.md)) | done |
 | 1.5.1 | MiniMax H3, next to LTX 2.5 | done |
-| 2.0.0 | Full text-to-image in one scene: prompt, text encoder, transformer or UNet over steps, VAE, picture; text-guided UNets; image LoRAs ([docs/ONE_SCENE.md](docs/ONE_SCENE.md)) | this release |
-| 2.0.x | The existing tools on every model type they can work on: SAEs and steering, trained blocks, circuits and views, weights and comparison | in progress |
-| 2.1 | Text diffusion ([docs/DIFFUSION_PLAN.md](docs/DIFFUSION_PLAN.md)) | planned |
+| 2.0.0 | Full text-to-image in one scene: prompt, text encoder, transformer or UNet over steps, VAE, picture; text-guided UNets; image LoRAs ([docs/ONE_SCENE.md](docs/ONE_SCENE.md)) | done |
+| 2.1.0 | The tools for language models on UNets and image transformers: SAEs and steering, trained blocks and LoRAs, circuits and views, weights and comparison ([docs/IMAGE_TOOLS.md](docs/IMAGE_TOOLS.md)) | this release |
+| 2.1.x | The same tools on video models, where they make sense | planned |
+| 2.2 | Text diffusion ([docs/DIFFUSION_PLAN.md](docs/DIFFUSION_PLAN.md)) | planned |
 
 ## Checks per model family
 
@@ -108,7 +109,7 @@ edits that can target image tokens.
 
 Harder than VLMs: UNet or DiT blocks, timestep conditioning, a denoising trajectory, spatial latents.
 Image diffusion comes first, starting with UNets in 1.2.0, and 2.0.0 puts the whole text-to-image path in one scene.
-Text diffusion (`diffusion_gemma`) reuses the token view plus a step axis. It is planned for 2.1.
+Text diffusion (`diffusion_gemma`) reuses the token view plus a step axis. It is planned for 2.2.
 
 ## Risks
 

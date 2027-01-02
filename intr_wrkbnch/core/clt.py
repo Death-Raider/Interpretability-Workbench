@@ -37,6 +37,10 @@ class CLT(torch.nn.Module):
     def layers(self) -> list[int]:
         return self.cfg["layers"]
 
+    def sites(self, layer: int) -> tuple[str, str]:
+        """(input site, output site) of a layer: the MLP's, unless the CLT of an image UNet names others."""
+        return tuple(self.cfg.get("sites", {}).get(str(layer), ("mlp_in", "mlp_out")))
+
     def _i(self, layer: int) -> int:
         try:
             return self.layers.index(int(layer))
@@ -121,10 +125,11 @@ def clt_step_flops(R: int, d: int, n: int, batch: int) -> float:
 def train_clt(Xin: torch.Tensor, Yout: torch.Tensor, n_feat: int, k: int, steps: int, lr: float = 1e-3,
               batch: int = 1024, device: str = "cuda", ctx=None, val_frac: float = 0.05, layers: list[int] | None = None,
               seed: int = 0):
-    """Xin, Yout (N, R, d): MLP inputs / outputs of R consecutive layers (CPU fp16, streamed to the GPU per batch).
+    """Xin (N, R, d), Yout (N, R, d_out): MLP inputs / outputs of R consecutive layers (CPU fp16, streamed to the GPU per batch).
     Returns (CLT, history, metrics)."""
     N, R, d = Xin.shape
-    scale = lambda x: float(d ** 0.5 / x[:2048].float().norm(dim=-1).mean())
+    d_out = Yout.shape[2]
+    scale = lambda x: float(x.shape[-1] ** 0.5 / x[:2048].float().norm(dim=-1).mean())
     s_in = [scale(Xin[:, i]) for i in range(R)]
     s_out = [scale(Yout[:, i]) for i in range(R)]
     sin_t = torch.tensor(s_in, device=device)[None, :, None]
@@ -135,7 +140,7 @@ def train_clt(Xin: torch.Tensor, Yout: torch.Tensor, n_feat: int, k: int, steps:
     vi, ti = perm[:n_val], perm[n_val:]
     W_dec = []
     for i in range(R):
-        w = torch.randn(n_feat, R - i, d, generator=g)
+        w = torch.randn(n_feat, R - i, d_out, generator=g)
         W_dec.append(w / w.flatten(1).norm(dim=1)[:, None, None])
     sample = ti[:4096]
     mk = lambda t: t.to(device).requires_grad_()
@@ -157,7 +162,7 @@ def train_clt(Xin: torch.Tensor, Yout: torch.Tensor, n_feat: int, k: int, steps:
             v, idx = pre.topk(k, -1)
             z = torch.zeros_like(pre).scatter_(-1, idx, torch.relu(v))
             zs.append(z)
-            out[:, i:] = out[:, i:] + (z @ P["W_dec"][i].view(n_feat, -1)).view(-1, R - i, d)
+            out[:, i:] = out[:, i:] + (z @ P["W_dec"][i].view(n_feat, -1)).view(-1, R - i, d_out)
         return out, zs
 
     def batch_of(idx):
@@ -165,7 +170,7 @@ def train_clt(Xin: torch.Tensor, Yout: torch.Tensor, n_feat: int, k: int, steps:
 
     @torch.no_grad()
     def val_fvu():
-        num, den, tot = torch.zeros(R, device=device), torch.zeros(R, device=device), torch.zeros(R, d, device=device)
+        num, den, tot = torch.zeros(R, device=device), torch.zeros(R, device=device), torch.zeros(R, d_out, device=device)
         for j in range(0, len(vi), 1024):                   # two passes: mean, then squared errors
             tot += batch_of(vi[j:j + 1024])[1].sum(0)
         mu = tot / len(vi)

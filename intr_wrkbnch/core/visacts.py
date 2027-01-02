@@ -452,10 +452,12 @@ _HEAT = [[0, "rgba(255,255,255,0.06)"], [0.02, "rgba(120,20,160,0.35)"], [0.35, 
          [0.7, "rgba(255,140,50,0.75)"], [1, "rgba(255,235,120,0.85)"]]
 
 
-def panel_figure(items: list[dict], grid: tuple[int, int], title: str, per_row: int = 5, site: str = "") -> dict:
+def panel_figure(items: list[dict], grid: tuple[int, int], title: str, per_row: int = 5, site: str = "",
+                 sub: str | None = None) -> dict:
     """items = [{img (PIL), name, r, c, act, heat (rows x cols nested list, None where unknown) | None, grid (own grid) | absent}] -> a Plotly figure with
     one panel per example: the picture at its own aspect ratio, the feature's activation on the patches that were collected (nothing
-    is drawn on patches that were not), a faint patch grid, and the strongest patch outlined. The subtitle gives the patch size."""
+    is drawn on patches that were not), a faint patch grid, and the strongest patch outlined. The subtitle gives the patch size.
+    sub: the subtitle of a figure over generated pictures, whose grid covers the whole picture."""
     n = len(items)
     pr = min(per_row, max(n, 1))
     nrow = math.ceil(n / pr)
@@ -463,7 +465,7 @@ def panel_figure(items: list[dict], grid: tuple[int, int], title: str, per_row: 
     w, h = (1 - gap * (pr - 1)) / pr, (1 - 0.12 * (nrow - 1)) / nrow
     data, shapes, images, notes, lay = [], [], [], [], {}
     hi = max([it["act"] for it in items] + [1e-9])
-    crop = _crops()
+    crop = sub is None and _crops()
     for i, it in enumerate(items):
         rows_n, cols_n = it.get("grid") or grid
         gx, gy = [], []                                          # faint patch-boundary lines, one trace per panel
@@ -498,7 +500,9 @@ def panel_figure(items: list[dict], grid: tuple[int, int], title: str, per_row: 
         notes.append({"xref": f"x{ax} domain", "yref": f"y{ax} domain", "x": .5, "y": -.02, "yanchor": "top", "showarrow": False,
                       "text": f"{it['name'][:24]}<br>({it['r']},{it['c']}) act {it['act']:.2f}", "font": {"size": 10}})
     own = sorted({tuple(it["grid"]) for it in items if it.get("grid")})
-    if own:
+    if sub is not None:
+        pass
+    elif own:
         px = _own_patch_px(site)
         sub = (f"patch = {px} px of the resized picture, " if px else "") + \
               (f"grid {own[0][0]}\u00d7{own[0][1]}" if len(own) == 1 else "grid differs per picture")

@@ -431,7 +431,7 @@ class ModelSession:
     def _unet_module(self, layer: int, site: str) -> torch.nn.Module:
         u = self.layers[layer]
         site = self.canon_site(site)
-        if site not in u.meta["sites"]:
+        if ("ff_out" if site == "ff_in" else site) not in u.meta["sites"]:      # ff_in: what the unit's MLP reads
             raise ValueError(f"unit {layer} ({u.meta['label']}) has no site {site!r}: it has {', '.join(u.meta['sites'])}")
         if site in ("block_in", "skip_in"):
             return u.first
@@ -441,7 +441,7 @@ class ModelSession:
             return u.resnet.conv2
         if site == "cross_out":
             return u.block.attn2.to_out[0]
-        if site == "ff_out":
+        if site in ("ff_in", "ff_out"):
             return u.block.ff
         return u.attn_proj
 
@@ -1032,7 +1032,7 @@ class ModelSession:
                 return m.out_channels
             if site == "res_neurons":
                 return m.in_channels
-            if site == "ff_out":
+            if site in ("ff_in", "ff_out"):
                 return m.net[-1].out_features
             if site in ("attn_out", "cross_out"):               # a Linear, or a 1x1 convolution
                 return getattr(m, "out_features", None) or m.out_channels

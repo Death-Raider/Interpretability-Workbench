@@ -336,7 +336,7 @@ def test_stack_tool_and_saving(loaded):
 
 
 def test_text_tools_refuse_it(loaded):
-    for name in ("generate", "logit_lens", "attention"):
+    for name in ("generate", "logit_lens", "token_probs"):
         with pytest.raises(ValueError, match="text-to-image transformer"):
             registry.TOOLS[name].check_kind()
     assert tool("model_info")["table"]["rows"]
@@ -430,6 +430,36 @@ def test_routes(loaded):
     assert web.get("/api/choices/layers").json()[-1]["value"] == BLOCKS - 1
     assert web.get("/api/diffusion/state").status_code == 404
     assert web.get("/api/modelfile/can_run").json() == {"kind": None, "missing": [], "parts": {}}
+
+
+def test_resid_route(loaded):
+    """One token's stream after every block, as the scene's matrix tiles read it."""
+    import base64
+
+    from fastapi.testclient import TestClient
+
+    from intr_wrkbnch.server import app
+    web = TestClient(app, raise_server_exceptions=False)
+    make(steps=2)
+    run = dit.current()
+    h, w, T = *run.grid, len(run.emb)
+    got = web.get("/api/dit/resid?step=1").json()
+    assert (got["row"], got["col"]) == (h // 2, w // 2) and len(got["layers"]) == BLOCKS
+    last = dit.features(1, [(BLOCKS - 1, "resid_post")])[(BLOCKS - 1, "resid_post")]
+    e = got["layers"][-1]
+    assert e["n"] == last.shape[1] and np.isclose(e["norm"], float(last[T + (h // 2) * w + w // 2].float().norm()), rtol=1e-2)
+    assert len(np.frombuffer(base64.b64decode(e["b64"]), np.float16)) == e["n"] and e["p99"] > 0
+    word = web.get("/api/dit/resid?step=1&word=1").json()              # the same replay, another token
+    assert word["token"] == run.tokens[1] and np.isclose(word["layers"][-1]["norm"], float(last[1].float().norm()), rtol=1e-2)
+    for bad in (f"row={h}&col=0", "row=0&col=-1", f"word={T}", "word=-1", "step=9"):
+        assert web.get(f"/api/dit/resid?{bad}").status_code == 400, bad
+    keep, dit.RESID_BYTES = dit.RESID_BYTES, 0                          # too big to keep: only the asked token
+    try:
+        dit._RESID.clear()
+        small = web.get("/api/dit/resid?step=1&word=1").json()
+        assert small["layers"][-1]["norm"] == word["layers"][-1]["norm"] and not dit._RESID
+    finally:
+        dit.RESID_BYTES = keep
 
 
 def test_can_run_and_view_only(loaded):

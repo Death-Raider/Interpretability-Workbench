@@ -25,7 +25,7 @@ On a laptop RTX 2050 (4 GB), `segmind/tiny-sd` loads in 8 s. A 512 px picture wi
 
 ## The two parts beside the model
 
-Two boxes, **Text encoder** and **VAE decoder**. Click one to unfold it into a row, one plate per layer. Click its heading or press Esc to fold it again.
+Two boxes, **Text encoder** and **VAE decoder**. Click one to unfold it into a row of 3D plates, one per layer, joined in running order (a snake of rows when there are many). The text encoder is drawn like a language model: an attention plate, an MLP plate and the residual stream at one word. Click its heading or press Esc to fold it again.
 
 | Part | A plate shows | Names |
 |---|---|---|
@@ -68,4 +68,4 @@ iwb.run("text_to_image", prompt="a red apple on a wooden table", seed=0)    # wi
 ## Not yet
 
 - Unfolding the parts of video models.
-- SAEs, steering tools and patching on image models. These are next; see the [roadmap](../ROADMAP.md).
+- Patching on image models; see the [roadmap](../ROADMAP.md). SAEs and steering work since 2.0.1: [IMAGE_TOOLS.md](IMAGE_TOOLS.md).

@@ -83,7 +83,8 @@ export function weightView(name, shape, w) {
   else { const n = shape.reduce((a, b) => a * b, 1); let A = Math.floor(Math.sqrt(n)); while (n % A) A--; R = A; C = n / A; }   // a vector is shown as the squarest A x B grid
   const asGrid = file ? dims.length < 2 : shape.length !== 2;
   const editable = !file && shape.length === 2 && name.endsWith('.weight') && !E && !name.startsWith('part:');      // no weight edits on the parts
-  const heads = headLayout(name, shape);
+  const heads = headLayout(name, shape), trio = !!heads && /\.proj\.qkv\.weight$/.test(name), nHead = heads && (trio ? heads.count / 3 : heads.count);
+  const headName = h => (trio ? `${'qkv'[Math.floor(h / nHead)]} H${h % nHead}` : `H${h}`);       // one matrix for q, k and v: all heads of q, then of k, then of v
   const [yName, xName, yWord, xWord] = file && !asGrid ? ['row (output)', 'column (input)', 'row', 'column'] : axisNames(name, asGrid), zname = `wvz${++uid}`;
   const box = el('div', 'insp-tensor wv');
   box.innerHTML = `
@@ -91,7 +92,7 @@ export function weightView(name, shape, w) {
       <div class="vk-main">
         <div class="wv-ctl">
           ${E ? `<label>${E} experts <select class="exp">${[...Array(E).keys()].map(i => `<option value="${i}"${i === expert ? ' selected' : ''}>E${i}</option>`).join('')}</select></label>` : ''}
-          ${heads ? `<label>${heads.count} heads <select class="head"><option value="">all</option>${[...Array(heads.count).keys()].map(i => `<option value="${i}">H${i}</option>`).join('')}</select></label>` : ''}
+          ${heads ? `<label>${nHead} heads${trio ? ' each for q, k, v' : ''} <select class="head"><option value="">all</option>${[...Array(heads.count).keys()].map(i => `<option value="${i}">${headName(i)}</option>`).join('')}</select></label>` : ''}
           <button type="button" class="zin" aria-label="Zoom in">zoom in</button><button type="button" class="zout" aria-label="Zoom out">zoom out</button><button type="button" class="reset">whole matrix</button>
         </div>
         <div class="wv-ctl"><label class="wv-thr">show only |w| ≥ <input type="range" class="thr" min="0" max="100" step="0.5" value="0"> <b class="thrv">off</b></label></div>
@@ -234,11 +235,11 @@ export function weightView(name, shape, w) {
         if (heads.axis === 'rows') {
           const y = (start - reg.r0) * wy;
           if (h && y > 0 && y < PH) { ctx.beginPath(); ctx.moveTo(0, y + .5); ctx.lineTo(PW, y + .5); ctx.stroke(); }
-          const yc = ((start + end) / 2 - reg.r0) * wy; if (yc > 6 && yc < PH - 4) ctx.fillText(`H${h}`, 3, yc + 3);
+          const yc = ((start + end) / 2 - reg.r0) * wy; if (yc > 6 && yc < PH - 4 && h % Math.ceil(11 / (heads.size * wy)) === 0) ctx.fillText(headName(h), 3, yc + 3);
         } else {
           const x = (start - reg.c0) * wx;
           if (h && x > 0 && x < PW) { ctx.beginPath(); ctx.moveTo(x + .5, 0); ctx.lineTo(x + .5, PH); ctx.stroke(); }
-          const xc = ((start + end) / 2 - reg.c0) * wx; if (xc > 8 && xc < PW - 8) ctx.fillText(`H${h}`, xc - 6, 11);
+          const xc = ((start + end) / 2 - reg.c0) * wx; if (xc > 8 && xc < PW - 8) ctx.fillText(headName(h), xc - 6, 11);
         }
       }
     }
@@ -351,7 +352,7 @@ export function weightView(name, shape, w) {
   }
 
   // ---- where to look: the largest weights, rows and columns of the whole tensor
-  const axisLabel = (axis, i) => (heads && heads.axis === axis ? `H${Math.floor(i / heads.size)}·${i % heads.size}` : `${axis === 'rows' ? yWord : xWord} ${i}`);
+  const axisLabel = (axis, i) => (heads && heads.axis === axis ? `${headName(Math.floor(i / heads.size))}·${i % heads.size}` : `${axis === 'rows' ? yWord : xWord} ${i}`);
   const cellName = (r, c) => (asGrid ? `dim ${r * C + c}` : `${axisLabel('rows', r)}, ${axisLabel('cols', c)}`);      // a vector folded into a grid: its own index, not the grid's row / column
   let topReq = 0;
   async function fetchTop() {
@@ -447,8 +448,8 @@ export function weightView(name, shape, w) {
       const h = hs && hs.value !== '' ? +hs.value : null;
       if (h === null || !heads) return {rows: '', cols: '', text: 'whole tensor', reg: whole()};
       const a = h * heads.size, b = a + heads.size;
-      return heads.axis === 'rows' ? {rows: `${a}-${b}`, cols: '', text: `head H${h} only (rows ${a}-${b})`, reg: {r0: a, c0: 0, rows: heads.size, cols: C}}
-        : {rows: '', cols: `${a}-${b}`, text: `head H${h} only (columns ${a}-${b})`, reg: {r0: 0, c0: a, rows: R, cols: heads.size}};
+      return heads.axis === 'rows' ? {rows: `${a}-${b}`, cols: '', text: `head ${headName(h)} only (rows ${a}-${b})`, reg: {r0: a, c0: 0, rows: heads.size, cols: C}}
+        : {rows: '', cols: `${a}-${b}`, text: `head ${headName(h)} only (columns ${a}-${b})`, reg: {r0: 0, c0: a, rows: R, cols: heads.size}};
     };
     let ct = 0, cn = 0;
     refreshScope = () => {

@@ -4,8 +4,9 @@
 // the model, wired to the exact sites they read/write; a crosscoder over another model/condition brings that model
 // in as a ghosted second architecture behind the first. Text + keyboard targets are DOM labels projected each frame.
 import * as THREE from '../vendor/three.module.js';
+import {unb64, imgCanvas} from './viewkit.js';
 import {OrbitControls} from '../vendor/OrbitControls.js';
-import {hasUnits, isDit, store, parseId, editClass, OVERLAY_TYPES, PLE, layerItems, addPoints, normName, weightKey} from './store.js';
+import {unitsText, hasUnits, isDit, store, parseId, editClass, OVERLAY_TYPES, PLE, layerItems, addPoints, normName, weightKey} from './store.js';
 import {isFile, blockTag, groupName, inGroup, planFile, fileWeight, fileName} from './modelfile.js';
 import {pendingItems} from './queue.js';
 import {api} from './api.js';
@@ -160,11 +161,13 @@ export function initScene(el) {
       <button data-act="trace" aria-pressed="false" title="Playhead: sweep through the layers, with the logit-lens predictions of each layer (shown on its own when a logit-lens run is drawn)">Trace</button>
       <button data-act="legend" aria-pressed="false" title="What the colours, dots and lines mean, and the mouse and keys (?)">Legend</button>
       <button data-act="back" hidden aria-label="Back to layer view" title="Back (Escape)">← Back</button>
+      <span class="sc-lbl" aria-hidden="true">layer</span>
       <input type="range" min="0" max="0" value="0" aria-label="First layer in view" title="Slide along the layers">
       <span class="sc-read" aria-live="polite"></span>
     </div>
     <div class="sc-play" hidden>
       <div class="sp-card" aria-live="polite"></div>
+      <div class="sp-lens" hidden><span></span> <button type="button" data-p="lens" title="Open the Logit lens tool with this prompt">Open Logit lens</button></div>
       <div class="sp-bar">
         <button class="icon" data-p="toggle" aria-label="Play: sweep a light through the layers" title="Play / pause (Space)">▶</button>
         <button class="icon" data-p="prev" aria-label="Previous layer" title="Previous layer ([)">‹</button>
@@ -220,7 +223,7 @@ export function initScene(el) {
   readColours();
 
   // ---------- render on demand + camera tween
-  let need = false, tween = null, camTouch = -1e9, animOn = !reduced.matches, animReq = false, lastDraw = 0;
+  let need = false, tween = null, camTouch = -1e9, framedAt = 0, animOn = !reduced.matches, animReq = false, lastDraw = 0;
   const requestRender = () => { if (!need) { need = true; requestAnimationFrame(frame); } };
   const draw = () => { if (glow) { try { glow.render(scene, camera); return; } catch (e) { glow.dispose(); glow = null; renderer.setRenderTarget(null); } } renderer.render(scene, camera); };
   function frame(now) {
@@ -233,6 +236,7 @@ export function initScene(el) {
       if (k < 1) requestRender(); else tween = null;
     }
     if (animOn) { FLOW.uTime.value = now / 1000; tickJobs(now / 1000); } lastDraw = now;
+    if (!tween && st.view.level === 'layer' && camTouch > framedAt) updateCtl();
     draw();
     placeLabels();
     startAnim();
@@ -262,7 +266,7 @@ export function initScene(el) {
   // earlier (a timer, a tool result arriving) is dropped if the user has touched the camera since
   const userCam = () => { tween = null; camTouch = performance.now(); };
   const autoFly = fn => { if (performance.now() - camTouch > 2500) fn(); };
-  canvas.addEventListener('pointerdown', userCam, {capture: true});
+  canvas.addEventListener('pointerdown', () => { if (performance.now() - enteredAt > 450) userCam(); }, {capture: true});      // not the second press of a double-click into a layer: it would stop the flight half way
   el.sceneDebug = () => ({cam: camera.position.toArray(), target: controls.target.toArray(), frontZ, ghostZ, view: {...st.view}, bay: bay && {L: bay.L, mod: bay.mod, s: bay.s, W: bay.W, extra: bay.extra}, split: SPLIT.value.toArray(), open: OPEN.value,
     wide: world.children.map((o, i) => { const b = new THREE.Box3().setFromObject(o), z = b.getSize(new THREE.Vector3()); return {i, t: o.type, vis: o.visible, trough: o === trough, x0: +b.min.x.toFixed(1), x1: +b.max.x.toFixed(1), y: +((b.min.y + b.max.y) / 2).toFixed(1), z: +((b.min.z + b.max.z) / 2).toFixed(1), w: +z.x.toFixed(1), h: +z.y.toFixed(1), d: +z.z.toFixed(1), oid: o.userData?.oid}; }).filter(o => o.w > 30)});
 
@@ -356,7 +360,7 @@ export function initScene(el) {
       for (const p of posts) {
         const src = projs.find(q => pre(q) === pre(p)) ?? (p.kind === 'act' ? projs.find(q => /gate|w1|fc1|c_fc|h_to_4h/.test(leaf(q))) ?? projs[0] : null);
         const ok = !!src && lastOf[src.name] === src.name, at = ok ? by[src.name] : null, y = at ? at.y : -(BAY.lift + 2.4 * ++free);
-        add({key: p.name, c: p, role: 'post', u, y, z: at ? at.z : 0, w: .4, h: BAY.nw, d: BAY.nw, col: 1, under: y < 0});
+        add({key: p.name, c: p, role: 'post', u, y: !ok && dit() ? -(BAY.lift + 2.4) : y, z: at ? at.z : dit() ? (free % 2 ? -1.3 : 1.3) : 0, w: .4, h: BAY.nw, d: BAY.nw, col: 1, under: y < 0});
         if (ok) { edges.push({a: src.name, b: p.name, stage: 1, str: .6}); lastOf[src.name] = p.name; }
       }
     }
@@ -383,6 +387,7 @@ export function initScene(el) {
     const rows = {};                                                   // parts side by side (q / k / v ...): every other name sits a step further out, so the labels never collide
     for (const n of nodes) if (n.c) (rows[`${n.u}|${n.y}`] ||= []).push(n);
     for (const g of Object.values(rows)) if (g.length > 1) g.sort((a, b) => a.z - b.z).forEach((n, i) => { n.lo = (i % 2) * 1.1; });
+    if (dit()) for (const n of nodes) if (n.role === 'post' && n.under) n.lo = (n.lo || 0) + 1.2;      // q_norm / k_norm: names clear of their small plates
     return {nodes, edges, heads, W: u + BAY.th / 2 + BAY.padR + (outs.length ? 0 : 1.6), cols: 3, stages: heads ? 4 : 3, ...extent(nodes)};
   }
   function planMoE(mm) {
@@ -503,12 +508,12 @@ export function initScene(el) {
    *  prio: takes part in the screen-space dodge (0 = always placed, then 1, 2 ...; a label that finds no free spot hides, its box keeps the tooltip)
    *  over: world segments [a, b] (the top edges of a row) the whole width of the label stays above
    *  clamp: the label is kept inside the stage (a wide title near the edge slides in instead of being cut off) */
-  function label(p, text, {oid, cls = '', aria, when = () => true, dy = 0, x, under = false, prio, clamp = false, ks, over} = {}) {
+  function label(p, text, {oid, cls = '', aria, when = () => true, dy = 0, x, under = false, prio, clamp = false, ks, over, end} = {}) {
     const node = document.createElement(oid ? 'button' : 'span');
     node.className = `sl ${cls}`; node.textContent = text; node.hidden = true;
     if (oid) { node.dataset.oid = oid; node.tabIndex = -1; node.setAttribute('aria-label', aria || text); node.title = aria || text; }
     labelsEl.appendChild(node);
-    labels.push({node, p, when, dy, x: x ?? p.x, under, prio, clamp, ks, over});
+    labels.push({node, p, when, dy, x: x ?? p.x, under, prio, clamp, ks, over, end});
     return node;
   }
   function ring(x, zc, ghost) {
@@ -520,7 +525,8 @@ export function initScene(el) {
   /** One full architecture (main, or a ghost column for another model/condition). */
   function buildArch(zc, ghost, name) {
     const n = nL(), x0 = -7, x1 = xEnd() + 8;
-    const tb = box((x0 + x1) / 2, 0, zc, x1 - x0, .7, STREAM.z * 2, C.stream, {ghost}); if (!ghost) trough = tb;
+    // the stream's floor under a text model's blocks (a measured tube replaces it); on an image transformer it was a bare slab with nothing to say
+    const tb = dit() ? null : box((x0 + x1) / 2, 0, zc, x1 - x0, .7, STREAM.z * 2, C.stream, {ghost}); if (!ghost) trough = tb;
     const s = st.structure;
     const file = isFile();                                            // a view-only file has no embedding, final norm or output head
     const embedName = dit() ? s.embed?.name ?? 'img_in' : 'embed_tokens', headName = dit() ? s.unembed?.name ?? 'proj_out' : 'lm_head';
@@ -557,7 +563,8 @@ export function initScene(el) {
     const every = Math.ceil(n / 10), wide = file ? Math.max(3, ...layers().map(l => blockTag(l.index).length)) / 3 : 1;
     for (const l of layers()) {
       const L = l.index, lay = layout[L];
-      label(new THREE.Vector3((lay.x0 + lay.x1) / 2, 0, STREAM.z + 1.4), Ln(L), {oid: `resid:${L}`, aria: `${Ln(L)}${file ? '' : ' residual stream'} (${l.modules.map(m => m.name).join(', ')})${edits[L] ? (edits[L].cls === 'mixed' ? ', mixed edits' : ', edited') : ''}`, cls: `lay${edits[L] ? ` cl-${edits[L].cls}${edits[L].off ? ' off' : ''}` : ''}`,
+      const own = dit() && st.view.level === 'component' && bay?.L === L;       // the opened block of an image transformer: under its title
+      label(new THREE.Vector3((lay.x0 + lay.x1) / 2, own ? STREAM.y - bay.lo - (innerWidth < 700 ? 10 : 6.5) : 0, STREAM.z + 1.4), Ln(L), {prio: dit() && !own ? 2 : undefined, ks: dit() ? [0] : undefined, oid: `resid:${L}`, aria: `${Ln(L)}${file ? '' : ' residual stream'} (${l.modules.map(m => m.name).join(', ')})${edits[L] ? (edits[L].cls === 'mixed' ? ', mixed edits' : ', edited') : ''}`, cls: `lay${edits[L] ? ` cl-${edits[L].cls}${edits[L].off ? ' off' : ''}` : ''}`,
         when: lvl => lvl !== 'model' || L % labStep(every, pxLM / wide) === 0 || edits[L]});
       const moe = l.modules.some(m => m.moe), ed = edits[L];
       const base = ed && !ed.off ? C[ed.cls] : moe ? '#f2a6c8' : '#9fd27a';
@@ -566,6 +573,11 @@ export function initScene(el) {
       if (ed) { slab.userData.hl = new THREE.Color(C[ed.cls]).multiplyScalar(1.6); slab.userData.edges.material.color.copy(slab.userData.hl); }
       slabs.push(slab);
       const kids0 = world.children.length;
+      if (st.view.level !== 'component') {             // layer view: a bracket under this layer's own plates, and its label on the bracket (seen from the side, a floor label drifts under the neighbour)
+        const a = lay.x0 + .4, b = lay.x1 - .4, y = 3.6, z = 4, g = new THREE.BufferGeometry().setFromPoints([[a, y + .9], [a, y], [b, y], [b, y + .9]].map(([px, py]) => new THREE.Vector3(px, py, z)));
+        const br = new THREE.Line(g, new THREE.LineBasicMaterial({color: new THREE.Color(C.mixed)})); world.add(br); brackets[L] = br;
+        labels[labels.length - 1].near = new THREE.Vector3((a + b) / 2, y, z);
+      }
       for (const m of Object.values(lay.mods)) {
         const oid = `mod:${L}:${m.m.name}`, aria = file ? `${Ln(L)} ${groupName(m.m.name)}: ${(m.m.children || []).map(c => inGroup(c.name, m.m.name)).join(', ')}` : m.kind === 'group' ? `L${L} per-layer input (${m.m.children.map(c => c.name).join(' → ')}): click to open` : `L${L} ${m.m.name} ${m.m.type}`;
         const opened = bay?.L === L && bay.mod === m.m.name;          // its plate is replaced by its parts (buildChildren); a module with nothing to unfold keeps its plate
@@ -710,6 +722,7 @@ export function initScene(el) {
   let visSub = null, visE0 = 0, visER0 = 0, visBay = null;
   const visModule = name => (st.structure?.vision?.modules || []).find(m => m.name === name);
   const visCanOpen = name => { const m = visModule(name); return !!m && (m.kind === 'attn' || m.kind === 'mlp') && !!planBay(m, visHeads(st.structure.vision)); };
+  let compOpenAt = -1e9;                // the same for an attention / MLP block opened by the first press
   let visOpenAt = -1e9;                 // when a vision block / part last opened: the second press of a double-click cancels the fly-to it started, so dblclick frames it again
   function setVisOpen(k, sub = null) {
     if (k != null && !(k >= 0 && k < visBlocks())) k = null;
@@ -1172,6 +1185,10 @@ export function initScene(el) {
     legend.set([{title: 'The blocks', rows: [...(model ? [[SW.mlp, 'Green sheets', dit() ? `the blocks of the ${st.model?.video ? 'video' : 'image'} transformer (L0, L1, …)` : 'the layers of the language model (L0, L1, …)']]
       : [[SW.attn, 'Pink plate', 'the attention of a layer'], [SW.mlp, 'Green plate', 'the MLP of a layer'], [SW.norm, 'Small beige box', 'a norm'], [SW.ring, 'White ring', 'the result is added to the stream here']]),
       ...(visBlocks() ? [[SW.resid, 'Blue sheets', 'the blocks of the vision encoder (V0, V1, …)']] : []), [C.modified, 'Glowing block', 'something on the Stack changes it']]},
+      {title: 'Words on this screen', rows: [['Stack', 'your list of temporary edits to the model; every tool can run with it'], ['bypass', 'an edit that skips a part: its input passes straight on'],
+        ['use_stack', 'a tool setting: run with the Stack edits (off = the plain model)'], ['DENSE', 'a plain layer: every token uses the same MLP (no experts)'],
+        ['Residuals', 'the running list of numbers each layer reads and adds to; the button draws it'], ['See through', 'look inside the blocks: neuron activity, then weights'],
+        ['classic UI', 'the same tools as plain forms, without 3D']].map(([t, m]) => [null, t, m])},
       ...[...new Set(legendShow)].filter(e => !model || e.title !== 'In Layer view')], notes);
   }
   function applyLevel() {                // model view = plates + fibres; layer / component view = the detailed blocks + sparks
@@ -1179,7 +1196,8 @@ export function initScene(el) {
     detail.forEach(o => { o.visible = !model; }); slabs.forEach(o => { o.visible = model; }); if (trough) trough.visible = !model && !troughOff; modelOnly.forEach(o => { o.visible = model; }); sizeOver(model);
     if (fibres) fibres.visible = model; if (expertDots) expertDots.visible = model; if (streamFlow) streamFlow.visible = !model;
     if (playFrame) playFrame.visible = model && !dit();
-    store.sceneExtra?.level(model);
+    store.sceneExtra?.level(model, st.view.level === 'component' ? bay?.L : null);
+    placeResidNote();
     showLegend(); syncPlay();
     startAnim(); requestRender();
   }
@@ -1214,10 +1232,12 @@ export function initScene(el) {
     const routing = md && ri && !ri.dense ? `<div class="sp-sub">router at this layer · token ${routeTok} ${esc(JSON.stringify(md.tokens[routeTok] ?? ''))}</div>` +
         [...ri.nodes].sort((a, b) => b.p - a.p).slice(0, 6).map(nd => `<div class="sp-bars"><span class="sp-tok" style="color:${EXPERT_COLORS[nd.e % 8]}">E${nd.e}${nd.chosen ? ' ✓' : ''}</span><i style="--w:${Math.max(2, nd.p * 100).toFixed(1)}%;background:${EXPERT_COLORS[nd.e % 8]};opacity:${nd.chosen ? 1 : .35}"></i><em>${(nd.p * 100).toFixed(nd.p < .1 ? 1 : 0)}%</em></div>`).join('') +
         `<div class="sp-sub" style="margin-top:6px">follow another token (the fibres redraw)</div><div class="sp-tks">${md.tokens.map((t, i) => `<button type="button" class="sp-tk${i === routeTok ? ' on' : ''}" data-tk="${i}">${esc(JSON.stringify(t).slice(1, -1) || '␣')}</button>`).join('')}</div>` : '';
-    spCard.innerHTML = `<div class="sp-h"><b>Layer ${L}</b><span class="sp-tag ${moe ? 'moe' : ''}">${moe ? 'mixture of experts' : 'dense'}</span>${edits[L] ? '<span class="sp-tag ed">edited</span>' : ''}</div>` + (residInfo(L).length ? `<div class="sp-sub">residual stream · ${residInfo(L).join(' · ')}</div>` : '') + routing +
+    spCard.innerHTML = `<div class="sp-h"><b>Layer ${L}</b><span class="sp-tag hint ${moe ? 'moe' : ''}" title="${moe ? 'Mixture of experts: a router sends each token to a few of several MLPs' : 'Dense: every token goes through the same MLP (no experts, no router)'}">${moe ? 'mixture of experts' : 'dense'}</span>${edits[L] ? '<span class="sp-tag ed">edited</span>' : ''}</div>` + (residInfo(L).length ? `<div class="sp-sub hint" title="How much this layer changed the direction of the running state (0% = not at all); size = how large that state is here; a few huge dimensions are left out">residual stream · ${residInfo(L).join(' · ')}</div>` : '') + routing +
       (top ? `<div class="sp-sub">would predict next (logit lens${lens.name ? ' · “' + lens.name.replace(/</g, '&lt;') + '”' : ''})</div>` +
         top.map(([tk, p]) => `<div class="sp-bars"><span class="sp-tok">${JSON.stringify(tk).replace(/</g, '&lt;')}</span><i style="--w:${Math.max(2, p * 100).toFixed(1)}%"></i><em>${(p * 100).toFixed(p < .1 ? 1 : 0)}%</em></div>`).join('')
-        : `<div class="sp-sub">${tags.replace(/</g, '&lt;') || 'layer'} · run <b>logit_lens</b> to see predictions here</div>`);
+        : `<div class="sp-sub">${tags.replace(/</g, '&lt;') || 'layer'}</div>`);
+    const row = playEl.querySelector('.sp-lens'); row.hidden = !!top;
+    row.firstChild.textContent = `Trace plays the prompt “${short(String(st.moe.prompt || ''), 60)}”. To see the predicted words here:`;
     placeFrame(L); glowAt();
     if (move && st.view.level === 'layer' && (L < st.view.first || L > st.view.first + st.view.span - 1)) setView({first: Math.min(L, Math.max(0, n - st.view.span))});
     requestRender();
@@ -1269,9 +1289,15 @@ export function initScene(el) {
     if (on && !playing && preS == null && Math.round(playL) === 0 && playPre()) preS = 0;
     playing = on; playTouched = playTouched || on; playT = performance.now(); showPlay(false); cancelAnimationFrame(playRaf); playRaf = on ? requestAnimationFrame(playTick) : 0;
   }
+  function holdTrace(L) {               // the user clicked somewhere while Trace was playing: it stops, the camera stays with the click, the card names layer L
+    if (!playing) return;
+    setPlaying(false); userCam();
+    if (L != null) { preS = null; playL = Math.max(0, Math.min(nL() - 1, L)); showPlay(false); }
+  }
   playEl.addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return; const a = b.dataset.p, n = nL();
     if (a === 'toggle') setPlaying(!playing);
+    else if (a === 'lens') store.emit('openTool', {name: 'logit_lens', inputs: {prompt: st.moe.prompt}});
     else if (a === 'speed') { playSpeed = SPEEDS[(SPEEDS.indexOf(playSpeed) + 1) % SPEEDS.length]; showPlay(false); }
     else { playTouched = true; preS = null; playL = Math.max(0, Math.min(n - 1, Math.round(playL) + (a === 'next' ? 1 : -1))); showPlay(); }
   });
@@ -1427,7 +1453,7 @@ export function initScene(el) {
       // Stack items always; LoRAs: switched-off ones only on the opened layer, several switched-on ones counted in one badge elsewhere
       const items = e.badges.filter(b => !b.lora), on = e.badges.filter(b => b.lora && !b.off), offs = e.badges.filter(b => b.lora && b.off);
       const opened = lv => lv === 'component' && st.view.focus?.layer === +L, shown = lv => lv !== 'model';   // asked every frame, so it follows the focus
-      const badge = (b, i, when) => label(new THREE.Vector3((lay.x0 + lay.x1) / 2, STREAM.y + 7.4, 0), b.text, {oid: b.oid, cls: `badge cl-${b.cls}${b.off ? ' off' : ''}`, dy: -i * 28, when});
+      const badge = (b, i, when) => label(new THREE.Vector3((lay.x0 + lay.x1) / 2, STREAM.y + 7.4, 0), b.text, {oid: b.oid, aria: /^bypass/.test(b.text) ? `${b.text}: this part is skipped, its input passes straight on` : b.text, cls: `badge cl-${b.cls}${b.off ? ' off' : ''}`, dy: -i * 28, when});
       items.forEach((b, i) => badge(b, i, shown));
       on.forEach((b, i) => badge(b, items.length + i, on.length > 1 ? opened : shown));
       if (on.length > 1) badge({text: `${on.length} LoRAs`, cls: 'modified'}, items.length, lv => shown(lv) && !opened(lv));
@@ -1669,13 +1695,17 @@ export function initScene(el) {
     if (!data?.paths) { notes.push(`trajectory ${src} was recorded before 3D paths existed: open it and press Replay to draw it here`); return; }
     // centre every layer on the mean of all paths there: the drift all prompts share (PC1 is mostly norm growth) is already
     // the x axis, so what is left is how the prompts differ at that layer
-    const L = Math.min(data.layers, nL()), mean = Array.from({length: L}, (_, l) => [0, 1].map(i => data.paths.reduce((a, p) => a + p.pcs[l][i], 0) / data.paths.length));
+    // a picture model's path goes through the layers named in its ticks ('L3'), or through denoising steps spread over the model's width
+    const steps = data.along === 'steps', pic = !!data.picture;
+    const L = pic ? data.layers : Math.min(data.layers, nL()), where = l => pic ? +String(data.ticks[l]).slice(1) : l, mean = Array.from({length: L}, (_, l) => [0, 1].map(i => data.paths.reduce((a, p) => a + p.pcs[l][i], 0) / data.paths.length));
     const rel = data.paths.map(p => p.pcs.slice(0, L).map((c, l) => [c[0] - mean[l][0], c[1] - mean[l][1]]));
     // the spread between prompts grows ~100x from early to late layers. 'one' divides every layer by the largest spread, so early
     // layers where the prompts are nearly the same lie together; 'layer' divides each layer by its own spread (arrangement, not size)
     const spread = Array.from({length: L}, (_, l) => Math.max(1e-9, ...rel.map(r => Math.max(Math.abs(r[l][0]), Math.abs(r[l][1])))));
     const perLayer = trajScale === 'layer', widest = Math.max(...spread), unit = l => perLayer ? spread[l] : widest;
-    const at = (l, c) => new THREE.Vector3(sitePoint(l, 'resid_post').x, trajY + c[0] / unit(l) * TRAJ_S, c[1] / unit(l) * TRAJ_S);
+    const px = l => { if (!steps) return sitePoint(Math.min(where(l), nL() - 1), 'resid_post').x; const a = sitePoint(0, 'resid_post').x; return a + (sitePoint(nL() - 1, 'resid_post').x - a) * l / Math.max(1, L - 1); };
+    const tick = l => pic ? data.ticks[l] : `L${l}`;
+    const at = (l, c) => new THREE.Vector3(px(l), trajY + c[0] / unit(l) * TRAJ_S, c[1] / unit(l) * TRAJ_S);
     it.color = data.colors?.[0] ?? C.accent;
     const ev = (data.explained_variance || []).map(x => `${(x * 100).toFixed(0)}%`);
     it.lines = [];
@@ -1690,7 +1720,7 @@ export function initScene(el) {
         const s = new THREE.Mesh(new THREE.SphereGeometry(lit ? .26 : .18, 10, 8), new THREE.MeshBasicMaterial({color: col, transparent: dim, opacity: dim ? .12 : 1}));
         s.position.copy(q); world.add(s); pick.push(s); overThick.push(s);
         const lens = p.lens?.[l]?.map(x => JSON.stringify(x)).join(', ');
-        s.userData = {focus: fk, aria: `"${short(name, 40)}" · L${l} (prompt spread here ${spread[l].toFixed(1)}, ${perLayer ? 'drawn blown up to this layer\'s own spread' : 'drawn on one scale for all layers'}) · PC1 ${p.pcs[l][0].toFixed(1)}, PC2 ${p.pcs[l][1].toFixed(1)}, PC3 ${p.pcs[l][2].toFixed(1)}${lens ? ` · would predict ${lens}` : ''} — click to focus this path`};
+        s.userData = {focus: fk, aria: `"${short(name, 40)}" · ${tick(l)} (prompt spread here ${spread[l].toFixed(1)}, ${perLayer ? 'drawn blown up to this layer\'s own spread' : 'drawn on one scale for all layers'}) · PC1 ${p.pcs[l][0].toFixed(1)}, PC2 ${p.pcs[l][1].toFixed(1)}, PC3 ${p.pcs[l][2].toFixed(1)}${lens ? ` · would predict ${lens}` : ''} — click to focus this path`};
         if (lit && p.lens?.[l]) label(q, short(p.lens[l][0].trim() || '␣', 10), {cls: 'trajtok', dy: -6, when: lv => lv !== 'model'});
       });
       // direct label at the end (identity is never colour alone); text in text ink, a colour chip carries the series
@@ -1698,8 +1728,10 @@ export function initScene(el) {
       if (lit || (data.paths.length === 1 && lastItems.filter(i => i.kind !== 'rot').length === 1)) {      // end labels collide at full zoom: only the focused line (or a lone line) gets one; the overlay list is the legend
         const n = label(pts.at(-1), short(name, 28), {cls: 'trajlbl', dy: -8}); n.style.setProperty('--chip', col);
       }
+      if (steps && !k) for (const l of [0, L - 1]) label(new THREE.Vector3(px(l), trajY - TRAJ_S, 0), tick(l), {cls: 'wire', when: lv => lv !== 'model'});
     });
-    legendShow.push(`trajectories (${src}): height = PC1 (${ev[0] ?? '?'}), depth = PC2 (${ev[1] ?? '?'}) of a joint PCA of the last token's residual, each layer centred on the mean of all prompts and ${perLayer ? 'blown up to its own spread (so: how the prompts are arranged, not the size of the gap' : 'drawn on one scale for all layers (so: true sizes; early layers where the prompts are nearly the same lie together'}; the spread is ${(spread.at(-1) / spread[0]).toFixed(0)}x as large at L${L - 1} as at L0) · ` +
+    legendShow.push(pic ? `trajectories (${src}): one place of the picture through the ${steps ? 'denoising steps at one layer (left = first step)' : 'layers at one step'} · height = PC1 (${ev[0] ?? '?'}), depth = PC2 (${ev[1] ?? '?'}), each ${steps ? 'step' : 'layer'} centred on the mean of all prompts · click a path to focus it · dashed list entries ran with the stack`
+      : `trajectories (${src}): height = PC1 (${ev[0] ?? '?'}), depth = PC2 (${ev[1] ?? '?'}) of a joint PCA of the last token's residual, each layer centred on the mean of all prompts and ${perLayer ? 'blown up to its own spread (so: how the prompts are arranged, not the size of the gap' : 'drawn on one scale for all layers (so: true sizes; early layers where the prompts are nearly the same lie together'}; the spread is ${(spread.at(-1) / spread[0]).toFixed(0)}x as large at L${L - 1} as at L0) · ` +
       `hover a point for what the model would predict at that layer · click a path to focus it (its top prediction shows at every layer) · thin = with the stack`);
   }
   // ---------- patch trajectories (tool patch_trajectory): one image patch through the vision blocks, then its image token through the language
@@ -1829,10 +1861,10 @@ export function initScene(el) {
     const a = artById(ov.id); return a ? `${a.type === 'trajectory' ? 'saved set' : a.type} #${a.id} · ${a.name}` : `artifact #${ov.id}`;
   };
   function renderOver() {
-    const list = st.overlays, runs = list.filter(o => o.kind === 'run' && runCache[o.id]?.tool);
+    const list = st.overlays.filter(o => !(o.kind === 'run' && otherModel(runCache[o.id]) && !lastItems.some(i => i.ov === o))), runs = list.filter(o => o.kind === 'run' && runCache[o.id]?.tool);
     overEl.hidden = !list.length;
     if (!list.length) { overEl.textContent = ''; return; }
-    overEl.innerHTML = `<div class="so-h"><b>Above the model</b>${runs.length > 1 ? '<button data-act="saveall" title="Copy all run lines into one saved trajectory set">save all as set</button>' : ''}</div>` +
+    overEl.innerHTML = `<div class="so-h"><b class="hint" title="Results drawn as lines over the 3D model; hide or remove each one here">Above the model</b>${runs.length > 1 ? '<button data-act="saveall" title="Copy all run lines into one saved trajectory set">save all as set</button>' : ''}</div>` +
       (lastItems.some(i => i.kind === 'traj' && i.data?.paths) ? '<div class="so-scale"><span>trajectory scale</span><span class="sc-seg" role="group" aria-label="Trajectory scale">' +
         [['one', 'one for all layers', 'true scale: early layers where the prompts are nearly the same lie together'],
          ['layer', 'each layer', 'each layer blown up to its own spread: shows the arrangement early on, not the size of the gap']]
@@ -1877,7 +1909,7 @@ export function initScene(el) {
     const TRAJ = ['layer_trajectory_3d', 'patch_trajectory'];          // one family: at most one of their runs is drawn
     for (const [family, tools] of [['traj', TRAJ], ['lens', ['logit_lens']]]) {
       const done = (st.runs || []).filter(x => tools.includes(x.tool) && x.status === 'done').sort((a, b) => a.id - b.id), top = done.at(-1)?.id ?? 0;
-      if (seenRun[family] !== undefined) for (const r of done.filter(x => x.id > seenRun[family])) {
+      if (seenRun[family] !== undefined && !hasUnits(st.structure)) for (const r of done.filter(x => x.id > seenRun[family])) {
         if (family === 'traj') st.overlays = st.overlays.filter(o => !(o.kind === 'run' && TRAJ.includes(runCache[o.id]?.tool)));
         store.overlayAdd('run', r.id);
         toast(`${family === 'lens' ? 'Logit-lens line' : r.tool === 'patch_trajectory' ? 'Patch trajectories' : 'Trajectories'} of run #${r.id} ${family === 'lens' ? 'is' : 'are'} drawn above the ${r.tool === 'patch_trajectory' ? 'model' : 'layers'} (list at the top left of the scene)`);
@@ -2036,7 +2068,8 @@ export function initScene(el) {
   });
   store.on('newArtifacts', list => list.forEach(a => {
     const L = sourcesOf(a).filter(x => !x.vis).map(x => x.layer).filter(Number.isFinite), hasVis = sourcesOf(a).some(x => x.vis);
-    toast(`${a.type} #${a.id}${a.name ? ` '${a.name}'` : ''} is ready${L.length ? ` — shown at ${[...new Set(L)].map(l => 'L' + l).join(', ')}` : hasVis ? ' — shown on the vision encoder' : ''}`, 'ok');
+    const units = unitsText(a);                                     // a UNet: not drawn here, the library row says the same
+    toast(`${a.type} #${a.id}${a.name ? ` '${a.name}'` : ''} is ready${units ? ` — shown at ${units}` : L.length ? ` — shown at ${[...new Set(L)].map(l => 'L' + l).join(', ')}` : hasVis ? ' — shown on the vision encoder' : ''}`, 'ok');
   }));
 
 
@@ -2165,10 +2198,11 @@ export function initScene(el) {
       const p = n.ly != null ? V(s + n.u, SY + n.ly, n.lz) : V(s + n.u, SY + n.y + (n.under ? -(n.h / 2 + .3 + (n.lo || 0)) : n.h / 2 + .3 + (n.lo || 0)), n.z);
       return label(p, text, {cls: n.under ? 'child' : 'mod child', when: openAt, under: n.under, prio: n.role === 'head' || n.role === 'expert' ? 2 : 1, ...o});
     };
-    const title = (text, o = {}) => label(V(s + bay.W / 2, isFile() ? SY + bay.hi - .5 : SY - bay.lo - .3, 0), text, {cls: 'wire', when: openAt, under: !isFile(), prio: 0, ...o});
+    const low = dit() ? Math.max(bay.lo, m.dim.h + 1) : bay.lo;      // an image transformer: under the neighbour plates too, on two short lines
+    const title = (text, o = {}) => label(V(s + bay.W / 2, isFile() ? SY + bay.hi - .5 : SY - low - .3, 0), dit() ? text.replace(/ · click/, '\nclick') : text, {cls: dit() ? 'wire dt-title' : 'wire', when: openAt, under: !isFile(), prio: 0, ...o});
     const res = bay.moe ? buildMoE(f, m, at, lab, title) : buildParts(f, m, at, lab, title);
     flowMesh(res.flow, res.width);
-    return {box: new THREE.Box3(V(s - .4, SY - bay.lo - 1.4, -bay.halfD), V(ringP.x + 1.2, SY + bay.hi + .3, bay.halfD))};
+    return {box: new THREE.Box3(V(s - .4, SY - low - (dit() ? 2.6 : 1.4), -bay.halfD), V(ringP.x + 1.2, SY + bay.hi + .3, bay.halfD))};
   }
   function buildParts(f, m, at, lab, title) {                       // attention / dense MLP / any module with children
     const flow = [], tint = new THREE.Color(C[m.kind] || C.attn).multiplyScalar(1.6), mine = (edits[f.layer]?.heads || []).map(String);
@@ -2187,7 +2221,7 @@ export function initScene(el) {
       const c = n.c, oid = `mod:${f.layer}:${c.name}`, file = isFile(), aria = file ? `${Object.keys(c.params || {}).map(k => `${c.tensors?.[k] ?? c.name} ${shape(c.params[k])} ${c.fmt?.[k] ?? ''}`).join('\n')}` : `L${f.layer} ${c.name} ${c.type} ${shape(c.params?.[weightKey(c)])}`;
       const b = openBox(f, m, p.x, p.y, p.z, n.w, n.h, n.d, file || c.kind === 'proj' || n.role === 'out' ? (C[m.kind] || C.attn) : C.norm, {oid, aria}, n.col);
       markBox(b, pickCls(edits[f.layer]?.hl[c.name]));
-      lab(n, noRun() ? inGroup(c.name, f.mod) : leaf(c), {oid, aria});      // 'to_out.0', not '0'
+      lab(n, dit() ? c.name.split('.').pop() : noRun() ? inGroup(c.name, f.mod) : leaf(c), {oid, aria});      // 'to_out.0', not '0'
     }
     for (const e of bay.edges) {
       const a = at[e.a], b = at[e.b]; if (!a || !b) continue;
@@ -2251,16 +2285,16 @@ export function initScene(el) {
   }
 
   // ---------- build the world (on data changes) and frame the camera (on view changes)
-  let extra = null;                  // what dit.js added around the blocks: {top, boxes}
+  let extra = null, residNote = null;  // what dit.js added around the blocks: {top, boxes}; where its residual line is written
   let legendShow = [], notes = [], childFrame = null, ghostZ = 0, frontZ = 0, laneSlots = {};
   function dispose(o) { o.traverse(c => { c.geos?.forEach(g => g.dispose()); c.geometry?.dispose(); [].concat(c.material || []).forEach(m => { if (m.map && m.map !== _cell) m.map.dispose(); const ut = m.uniforms?.uTex?.value; if (ut) ut.dispose(); m.dispose(); }); }); }
   function build() {
     scene.remove(world); dispose(world); world = new THREE.Group(); scene.add(world);
     tip.hidden = true; hovered = null;
-    labelsEl.textContent = ''; labels = []; jobAnims = []; overThick = []; pick = []; slabs = []; detail = []; modelOnly = []; openNodes = []; ringMeshes = []; standIn = null; shiftObjs = []; hideObjs = []; troughOff = false; trough = null; fibres = null; streamFlow = null; expertDots = null; routeInfo = []; playFrame = null; legendShow = []; notes = []; ghostZ = 0; frontZ = 0; overTop = 0; laneSlots = {};
+    labelsEl.textContent = ''; labels = []; brackets = []; hotL = null; jobAnims = []; overThick = []; pick = []; slabs = []; detail = []; modelOnly = []; openNodes = []; ringMeshes = []; standIn = null; shiftObjs = []; hideObjs = []; troughOff = false; trough = null; fibres = null; streamFlow = null; expertDots = null; routeInfo = []; playFrame = null; legendShow = []; notes = []; ghostZ = 0; frontZ = 0; overTop = 0; laneSlots = {};
     if (!st.structure || !nL()) {
       if (isFile()) { showLegend(); updateCtl(); syncPlay(); labelsEl.innerHTML = `<div class="sc-empty"><b>No repeated blocks in this file</b><span>Click the model name in the top bar to see its tensors.</span></div>`; requestRender(); return; }
-      labelsEl.innerHTML = `<div class="sc-empty"><b>${st.model?.loaded === false ? 'No model loaded' : 'Loading the model structure…'}</b><span>${st.model?.loaded === false ? 'Load a model from the model inspector (click the model name in the top bar).' : ''}</span></div>`;
+      labelsEl.innerHTML = `<div class="sc-empty"><b>${st.model?.loaded === false ? 'No model loaded' : 'Loading the model structure…'}</b><span>${st.model?.loaded === false ? '<button type="button" data-load>Load a model</button>' : ''}</span></div>`;
       requestRender(); return;
     }
     makeLayout(); if (isFile()) { edits = {}; visEdits = {}; } else { collectEdits(); settleEdits(); }
@@ -2268,6 +2302,7 @@ export function initScene(el) {
     buildVision();
     buildFlow();
     paintEdits();
+    residNote = null;
     extra = store.sceneExtra && dit() ? store.sceneExtra.build({world, label, pick, modelOnly, detail, layout, SLAB, STREAM, requestRender, legend: legendShow, xEnd: xEnd(),
       box, frame: frameBox, pose: () => ({t: controls.target.clone(), p: camera.position.clone()}), fly: q => flyTo(q.t, q.p.distanceTo(q.t), q.p.clone().sub(q.t)), rect: id => meshesOf(id).length ? store.anchorOf(id) : null}) : null;
     if (!isFile()) {                                                 // Stack edits, coders, jobs and overlays belong to models that run
@@ -2291,9 +2326,11 @@ export function initScene(el) {
     const u = d.clone().cross(r).normalize();
     const cards = [...document.querySelectorAll('.insp')].map(n => n.getBoundingClientRect())
       .filter(q => q.width > 0 && q.height > 80 && q.right > sr.left + w * .5 && q.left < sr.right && q.top < sr.bottom && q.bottom > sr.top);
-    let bot = Math.min(h * .15, 46); const right = cards.length ? Math.max(w * .5, Math.min(...cards.map(q => q.left)) - sr.left - 12) : w, top = Math.min(h * .2, 52), docked = [visPan?.root, playEl, el.querySelector('.dt-card.float')].filter(n => n && !n.hidden).map(n => n.getBoundingClientRect()).filter(q => q.height);
+    let bot = Math.min(h * .15, 46); const right = cards.length ? Math.max(w * .5, Math.min(...cards.map(q => q.left)) - sr.left - 12) : w, top = Math.min(h * .2, 52), side = dit() && st.view.level === 'component' && w > 700 ? el.querySelector('.dt-card.float') : null;      // an opened block keeps beside the card, not above it
+    const left = side && !side.hidden ? Math.max(0, Math.min(w * .35, side.getBoundingClientRect().right - sr.left + 8)) : 0;
+    const docked = [visPan?.root, playEl, side ? null : el.querySelector('.dt-card.float')].filter(n => n && !n.hidden).map(n => n.getBoundingClientRect()).filter(q => q.height);
     if (docked.length) bot = Math.min(h * .42, Math.max(bot, sr.bottom - Math.min(...docked.map(q => q.top)) + 24));        // the vision residual maps / the layer card cover the bottom: stay above them (24 = the picture's name)
-    const cx = right / w - 1, cy = (bot - top) / h, hx = right / w * .9, hy = (1 - (top + bot) / h) * .88;     // the free region in NDC: centre and half size
+    const cx = (left + right) / w - 1, cy = (bot - top) / h, hx = (right - left) / w * .9, hy = (1 - (top + bot) / h) * .88;     // the free region in NDC: centre and half size
     const boxes = [].concat(b), pts = boxes.flatMap(bx => [bx.min.x, bx.max.x].flatMap(X => [bx.min.y, bx.max.y].flatMap(Y => [bx.min.z, bx.max.z].map(Z => new THREE.Vector3(X, Y, Z)))));
     const c = boxes.reduce((a, bx) => a.union(bx), new THREE.Box3()).getCenter(new THREE.Vector3()), q = new THREE.Vector3(); let dist = 6;
     for (const p of pts) { q.copy(p).sub(c); const z = q.dot(d); dist = Math.max(dist, z + Math.abs(q.dot(r)) / (t * aspect * hx), z + Math.abs(q.dot(u)) / (t * hy)); }
@@ -2321,6 +2358,7 @@ export function initScene(el) {
   let homePose = null;                     // where the last whole-model framing put the camera: still there = the user has not moved, so a resized stage is re-framed
   function frameView(dir = null) {
     if (!nL()) return;
+    framedAt = performance.now();
     if (st.view.level === 'model') { frameBox(modelBoxes(), dir); homePose = tween?.b.p.clone() ?? null; return; }
     if (st.view.level === 'component' && childFrame?.box) return frameBox(childFrame.box, dir);
     const v = st.view, w = el.clientWidth || 800, h = el.clientHeight || 600, aspect = w / h, t = Math.tan(FOV * Math.PI / 360);
@@ -2334,13 +2372,17 @@ export function initScene(el) {
   function placeLabels() {
     const w = stage.clientWidth, h = stage.clientHeight, lvl = st.view.level, v = new THREE.Vector3(), warp = SPLIT.value.z > 0, queue = [], fixed = [], taken = [];
     measurePitch(w, h);
+    const barEnd = dit() ? ctl.getBoundingClientRect().bottom - stage.getBoundingClientRect().top : 0;     // no label under the toolbar
     store.sceneExtra?.frame(camera, w, h);
     for (const l of labels) {
-      v.copy(l.p); if (warp) v.x = warpX(v.x); v.project(camera);
-      const vis = v.z < 1 && Math.abs(v.x) < 1.05 && Math.abs(v.y) < 1.05 && l.when(lvl);
+      if (l.near) l.under = lvl === 'layer';
+      v.copy(l.near && l.under ? l.near : l.p); if (warp) v.x = warpX(v.x); v.project(camera);
+      const badge = l.node.classList.contains('badge');           // an edit's tag is never cut off at the top: it stops below the toolbar
+      const vis = v.z < 1 && Math.abs(v.x) < 1.05 && Math.abs(v.y) < (badge ? 1.6 : 1.05) && l.when(lvl) && (badge || !(barEnd && (1 - v.y) / 2 * h < barEnd + 22));
       if (!vis) { l.node.hidden = true; continue; }
-      const sx = (v.x + 1) / 2 * w, sy = (1 - v.y) / 2 * h + l.dy;
-      if (l.prio == null) { l.node.hidden = false; let cx = sx; if (l.clamp) { if (!l.bw) l.bw = l.node.offsetWidth; cx = Math.max(l.bw / 2 + 4, Math.min(w - l.bw / 2 - 4, sx)); } l.node.style.transform = `translate(${cx.toFixed(1)}px, ${sy.toFixed(1)}px) translate(-50%, ${l.under ? '0' : '-100%'})`; }
+      const sx = (v.x + 1) / 2 * w; let sy = (1 - v.y) / 2 * h + l.dy;
+      if (badge) sy = Math.max(sy, ctlEl.offsetTop + ctlEl.offsetHeight - stage.offsetTop + 30 - l.dy);
+      if (l.prio == null) { l.node.hidden = false; let cx = sx; if (l.clamp || badge) { if (!l.bw) l.bw = l.node.offsetWidth; cx = Math.max(l.bw / 2 + 4, Math.min(w - l.bw / 2 - 4, sx)); } l.node.style.transform = `translate(${cx.toFixed(1)}px, ${sy.toFixed(1)}px) translate(-50%, ${l.under ? '0' : '-100%'})`; }
       else queue.push({l, sx, sy, z: v.z});
       if (l.prio == null) fixed.push({l, sx, sy});
     }
@@ -2349,6 +2391,12 @@ export function initScene(el) {
     for (const {l, sx, sy} of fixed) {                              // the labels that never move (L0, V3 ...) are taken ground
       if (!l.bw || !l.bh) { l.bw = l.node.offsetWidth; l.bh = l.node.offsetHeight; }
       const y0 = l.under ? sy : sy - l.bh; taken.push([sx - l.bw / 2, y0, sx + l.bw / 2, y0 + l.bh]);
+    }
+    if (dit()) {                                                    // an image transformer: the toolbar and the floating card are taken ground too
+      const sr = stage.getBoundingClientRect();
+      for (const e of [ctl, document.querySelector('.dt-card.float:not([hidden])')]) {
+        const r = e?.getBoundingClientRect(); if (r?.width) taken.push([r.left - sr.left, r.top - sr.top, r.right - sr.left, r.bottom - sr.top]);
+      }
     }
     const free = (x0, y0, x1, y1) => !taken.some(r => x0 < r[2] && x1 > r[0] && y0 < r[3] && y1 > r[1]);
     const topOf = ([a, b], x0, x1) => {                             // highest screen point of a world segment between two screen x
@@ -2360,7 +2408,7 @@ export function initScene(el) {
     for (let {l, sx, sy} of queue) {
       l.node.hidden = false;
       if (!l.bw) { l.bw = l.node.offsetWidth; l.bh = l.node.offsetHeight; }   // measured once (the text never changes)
-      const bw = l.bw + 4, bh = l.bh + 2; let x0 = sx - bw / 2, top = null;
+      const bw = l.bw + 4, bh = l.bh + 2; let x0 = l.end ? sx - bw : sx - bw / 2, top = null;
       if (l.clamp) x0 = Math.max(2, Math.min(w - bw - 2, x0));
       if (l.over) sy = Math.max(bh + 2, Math.min(sy, ...l.over.map(e => topOf(e, x0, x0 + bw) - 5)));
       for (const k of l.ks ?? [0, 1, -1, 2, -2]) {                  // k > 0: further away from the part
@@ -2374,6 +2422,20 @@ export function initScene(el) {
   }
 
   // ---------- selection, hover, picking
+  let brackets = [], hotL = null;
+  function hotLayer(L) {                 // pointing at a layer's label or at any of its plates lights the whole layer and its label
+    const tint = (l, on) => {
+      for (const m of pick) { const o = m.userData.oid; if (m.userData.edges && o !== st.selection && (o === `resid:${l}` || o?.startsWith(`mod:${l}:`))) m.userData.edges.material.color.set(on ? C.accent : m.userData.hl ?? C.edge); }
+      brackets[l]?.material.color.set(on ? C.accent : C.mixed);
+      labelsEl.querySelector(`.lay[data-oid="resid:${l}"]`)?.classList.toggle('hot', on);
+    };
+    if (hotL != null) tint(hotL, false);
+    hotL = L; if (L != null) tint(L, true);
+    requestRender();
+  }
+  const layerOfOid = id => { const p = parseId(id); return p?.kind === 'resid' || p?.kind === 'mod' ? p.layer : null; };
+  labelsEl.addEventListener('pointerover', e => hotLayer(layerOfOid(e.target.closest('[data-oid]')?.dataset.oid)));
+  labelsEl.addEventListener('pointerout', () => hotLayer(null));
   const meshesOf = oid => pick.filter(m => m.userData.oid === oid && m.userData.edges);
   function markSelection() {
     for (const m of pick) if (m.userData.edges) m.userData.edges.material.color.set(m.userData.hl ?? C.edge);
@@ -2408,6 +2470,8 @@ export function initScene(el) {
   canvas.addEventListener('pointerup', e => {
     if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return;
     if (visOpenK != null && performance.now() - visOpenAt < 450) return;       // the second press of a double-click: the row has just slid apart, so another block is under the pointer now
+    if (st.view.level === 'component' && performance.now() - compOpenAt < 450) return;
+    if (performance.now() - enteredAt < 450) return;                                          // the same, after model view -> layer view
     const o = hit(e), u = o?.userData;
     if (u?.imgPlane || u?.heat) {
       const far = imgBox && camera.position.distanceTo(imgBox.getCenter(new THREE.Vector3())) > 45;       // the picture clicked from afar: fly to its close-up (close by, a click on the heatmap copies the token)
@@ -2422,13 +2486,16 @@ export function initScene(el) {
     if (u?.gnode || u?.gedge) return graphClick(u);          // graph: trace paths instead of opening the inspector
     if (!o && (gsel || focusSel != null)) { gsel = null; focusSel = null; return build(); }          // empty space clears a graph highlight
     if (u?.rot) store.set('rotSel', u.rot);
-    if (u?.oid) { pickedInScene = true; st.headHint = u.head != null ? {layer: +u.oid.split(':')[1], head: u.head} : null; st.expertHint = u.expert ?? null; store.select(u.oid); pickedInScene = false;
+    if (u?.oid && st.view.level === 'model' && slabs.includes(o)) return enterLayer(parseId(u.oid).layer);
+    if (u?.oid) { holdTrace(layerOfOid(u.oid)); pickedInScene = true; st.headHint = u.head != null ? {layer: +u.oid.split(':')[1], head: u.head} : null; st.expertHint = u.expert ?? null; store.select(u.oid); pickedInScene = false;
       const pp = parseId(u.oid);                                      // click a plate in model view: open that layer; click a component in layer view: open its flow
-      if (pp?.kind === 'resid' && st.view.level === 'model') setView({level: 'layer', first: Math.max(0, pp.layer - 1)});
-      else if (pp?.kind === 'mod' && st.view.level === 'layer' && (noRun() ? !pp.path.includes('.') && (isFile() || /attn|mlp/.test(pp.path)) : /self_attn|mlp|^per_layer_input$/.test(pp.path))) setLevel('component');
+      if (pp?.kind === 'mod' && st.view.level === 'layer' && (noRun() ? !pp.path.includes('.') && (isFile() || /attn|mlp/.test(pp.path)) : /self_attn|mlp|^per_layer_input$/.test(pp.path))) { compOpenAt = performance.now(); setLevel('component'); }
       else if (pp?.kind === 'vis') { visClick(pp); visPanelFocus(pp.vl); }                      // a vision block opens like a language-model layer: abstract parts first, then attention / MLP into theirs (again: folds back)
     }   // clicked in 3D: it is already in view, keep the camera
   });
+  let enteredAt = -1e9;                  // model view -> the detailed blocks; the second click of a double-click must not then pick whatever flew under the pointer
+  function enterLayer(L) { holdTrace(L); enteredAt = performance.now(); setView({level: 'layer', first: Math.max(0, L - 1)}); }
+  const justEntered = e => e.detail > 1 && performance.now() - enteredAt < 700;
   canvas.addEventListener('pointermove', e => {
     if (e.buttons) { tip.hidden = true; return; }
     const o = hit(e);
@@ -2436,7 +2503,7 @@ export function initScene(el) {
     if (o !== hovered) {         // .set (not .copy): a highlight can be a css string, and .copy on one gave NaN, a black bloom square
       if (hovered?.userData.edges && hovered.userData.oid !== st.selection) hovered.userData.edges.material.color.set(hovered.userData.hl ?? C.edge);
       if (o?.userData.edges && o.userData.oid !== st.selection) { const c = o.userData.edges.material.color; c.set(o.userData.hl ?? C.mixed).multiplyScalar(1.5); }
-      hovered = o; requestRender();
+      hovered = o; hotLayer(layerOfOid(o?.userData.oid));
     }
     const hh = heatAt(o);
     const text = u_tip(o) ?? (hh ? `<img ${hh.r},${hh.c}> ${Number.isFinite(hh.v) ? (Math.abs(hh.v) >= 100 ? hh.v.toFixed(1) : hh.v.toPrecision(3)) : 'n/a'}${hh.token != null ? ` · token ${hh.token}` : ''}` : o?.userData.aria && [o.userData.aria, ...(slabs.indexOf(o) >= 0 ? residInfo(slabs.indexOf(o)) : [])].join('\n'));   // a layer plate adds what the trace says about it
@@ -2448,12 +2515,14 @@ export function initScene(el) {
   let tipT = 0;                                        // a tooltip never outlives its pointer: it also goes after 6 s without a move
   canvas.addEventListener('pointerleave', () => { tip.hidden = true; clearTimeout(tipT); heatHover(null); });
   canvas.addEventListener('dblclick', e => {
+    if (performance.now() - enteredAt < 700) return;
+    if (st.view.level === 'component' && performance.now() - compOpenAt < 900) return frameView(DIRC.clone());      // the second press stopped the flight the first one started
     const p = parseId(hit(e)?.userData.oid);
     if (p?.kind === 'mod' && !e.altKey) { store.select(`mod:${p.layer}:${p.path}`); setLevel('component'); }
     else if (visOpenK != null && visOpenBox && performance.now() - visOpenAt < 900) frameBox(visOpenBox, DIRC.clone());
     else recentre(hitPoint(e));                // anything else (sphere, line, empty floor): orbit around that point
   });
-  labelsEl.addEventListener('click', e => { const n = e.target.closest('[data-oid]'); if (n) { st.headHint = n.dataset.head != null ? {layer: +n.dataset.oid.split(':')[1], head: +n.dataset.head} : null; st.expertHint = n.dataset.expert != null ? +n.dataset.expert : null; const vp = parseId(n.dataset.oid); if (vp?.kind === 'vis') { pickedInScene = true; store.select(n.dataset.oid); pickedInScene = false; visClick(vp); visPanelFocus(vp.vl); } else store.select(n.dataset.oid); if (n.dataset.close) setLevel('layer'); } });
+  labelsEl.addEventListener('click', e => { if (e.target.closest('[data-load]')) return store.emit('openTool', {name: 'load_model', inputs: {}}); if (justEntered(e)) return; const lay = st.view.level === 'model' && e.target.closest('.lay[data-oid^="resid:"]'); if (lay) return enterLayer(parseId(lay.dataset.oid).layer); const n = e.target.closest('[data-oid]'); if (n) { holdTrace(layerOfOid(n.dataset.oid)); st.headHint = n.dataset.head != null ? {layer: +n.dataset.oid.split(':')[1], head: +n.dataset.head} : null; st.expertHint = n.dataset.expert != null ? +n.dataset.expert : null; const vp = parseId(n.dataset.oid); if (vp?.kind === 'vis') { pickedInScene = true; store.select(n.dataset.oid); pickedInScene = false; visClick(vp); visPanelFocus(vp.vl); } else store.select(n.dataset.oid); if (n.dataset.close) setLevel('layer'); } });
   labelsEl.addEventListener('dblclick', e => { const n = e.target.closest('[data-oid^="mod:"]'); if (n) setLevel('component'); });
 
   // wheel: smooth dolly towards / away from the point under the cursor (every view). Sideways (deltaX) scrolling is ignored, so a trackpad swipe never pans.
@@ -2487,7 +2556,7 @@ export function initScene(el) {
       const steps = Math.trunc(acc / 100); if (!steps) return;
       acc -= steps * 100;
       const v = st.view;
-      if (v.level === 'component' && v.focus) { const L = Math.max(0, Math.min(nL() - 1, v.focus.layer + steps)); store.select(`mod:${L}:${v.focus.mod}`); setView({focus: {...v.focus, layer: L}}); }
+      if (v.level === 'component' && v.focus) goLayer(v.focus.layer + steps);
       else setView({first: v.first + steps});
       return;
     }
@@ -2546,17 +2615,6 @@ export function initScene(el) {
   const SEE = ['blocks', 'neurons', 'weights'];
   let seeMode = 0, actData = null, actLoading = false; const wCache = {};
   const seeBtn = document.getElementById('btn-see');
-  const bf16 = h => { const s = (h & 0x8000) ? -1 : 1, e = (h >> 10) & 0x1f, m = h & 0x3ff; return e === 0 ? s * m * 5.96e-8 : e === 31 ? 0 : s * (1 + m / 1024) * 2 ** (e - 15); };
-  const unb64 = (b64, n) => { const bin = atob(b64), dv = new DataView(new ArrayBuffer(bin.length)); for (let i = 0; i < bin.length; i++) dv.setUint8(i, bin.charCodeAt(i)); return Float32Array.from({length: n}, (_, i) => bf16(dv.getUint16(i * 2, true))); };
-  function imgCanvas(vals, w, h, absmax, fixed = false) {   // fixed: the server's per-tensor scale (99.9th percentile of |w|): the same colour at every zoom
-    const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d'), im = x.createImageData(w, h);
-    if (!fixed) { const n = Math.min(vals.length, w * h), a = Float32Array.from({length: n}, (_, i) => Math.abs(vals[i])).sort(), p = a[Math.floor(n * .995)] || 0; if (p > 0 && p < absmax) absmax = Math.max(p * 1.2, 1e-9); }   // scale to the bulk of the values: a few outliers made whole images black
-    for (let i = 0; i < w * h; i++) {
-      const v = vals[i] ?? 0, t = Math.pow(Math.min(1, Math.abs(v) / absmax), 0.5), [r, g, b] = v >= 0 ? [70, 200, 255] : [255, 150, 60];
-      im.data.set([18 + (r - 18) * t, 20 + (g - 20) * t, 28 + (b - 28) * t, 255], i * 4);
-    }
-    x.putImageData(im, 0, 0); return c;
-  }
   function imgTexture(vals, w, h, absmax, fixed = false) {
     const tex = new THREE.CanvasTexture(imgCanvas(vals, w, h, absmax, fixed)); tex.magFilter = THREE.NearestFilter; tex.colorSpace = THREE.SRGBColorSpace; return tex;
   }
@@ -2732,8 +2790,11 @@ export function initScene(el) {
   function lookedAtFirst() {
     const half = spanOf() >> 1, moved = !homePose || (tween ? tween.b.p : camera.position).distanceTo(homePose) >= 1;
     if (!moved || !slabs.length) { const L = layersOfSel(st.selection)[0]; return L != null ? L - half : st.view.first; }
+    return lookedAt();
+  }
+  function lookedAt() {                  // the first layer of the range under the camera
     const x = (tween ? tween.b.t : controls.target).x;
-    return slabs.reduce((best, m, L) => Math.abs(m.position.x - x) < Math.abs(slabs[best].position.x - x) ? L : best, 0) - half;
+    return slabs.reduce((best, m, L) => Math.abs(m.position.x - x) < Math.abs(slabs[best].position.x - x) ? L : best, 0) - (spanOf() >> 1);
   }
   seeBtn?.addEventListener('click', () => {
     if (hasUnits(st.structure)) return;
@@ -2926,7 +2987,8 @@ export function initScene(el) {
   });
   async function applyResid() {
     if (residBtn) { residBtn.setAttribute('aria-pressed', String(residOn)); residBtn.textContent = `Residuals: ${residOn ? 'on' : 'off'}`; }
-    if (noRun() && residBtn) { residBtn.textContent = 'Residuals: off'; residBtn.setAttribute('aria-pressed', 'false'); }
+    if ((dit() ? residBtn?.disabled : noRun()) && residBtn) { residBtn.textContent = 'Residuals: off'; residBtn.setAttribute('aria-pressed', 'false'); }
+    if (dit()) { stopResid(); residBar.hidden = true; hideVisPanel(); return ditResid(); }
     if (!residOn || noRun()) { stopResid(); residBar.hidden = true; hideVisPanel(); return; }
     if (!st.structure || !nL()) { hideVisPanel(); return; }
     applyVisResid();                                                         // the vision encoder's own residuals (own fetch: never holds up the language-model tiles)
@@ -2944,22 +3006,67 @@ export function initScene(el) {
     const d = residData, tok = d.tokens[residStep] ?? '';
     for (const l of layers()) {
       const e = d.layers[l.index]; if (!e) continue;
-      const vals = unb64(e.b64, e.n * d.pos.length).subarray(residStep * e.n, (residStep + 1) * e.n), tex = imgTexture(vals, 64, Math.ceil(e.n / 64), e.p99);
-      const lay = layout[l.index], x = (lay.x0 + lay.x1) / 2, tm = new THREE.MeshBasicMaterial({map: tex, side: THREE.DoubleSide, transparent: true, opacity: .92, depthWrite: false});
-      const tile = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 3.2), tm); tile.rotation.y = Math.PI / 2; tile.position.set(lay.x1 - .25, STREAM.y, 0); tile.renderOrder = 5; world.add(tile); detail.push(tile); tile.visible = st.view.level !== 'model';   // the stream's cross-section at the end of the layer
-      const t2 = new THREE.Mesh(new THREE.PlaneGeometry(12, 3), tm); t2.rotation.y = Math.PI / 2; t2.position.set(lay.x0 + P / 2 + SLAB.w / 2 + .06, STREAM.y, 0); t2.renderOrder = 5; world.add(t2); modelOnly.push(t2); t2.visible = st.view.level === 'model';   // model view: on the back of the plate, centred on the stream
-      label(new THREE.Vector3(lay.x1 - .25, STREAM.y + 2.6, 0), `L${l.index} resid · |x| ${e.norms[residStep].toFixed(0)}`, {cls: 'wire', prio: 2, when: lv => lv !== 'model'});
+      residTile(l.index, unb64(e.b64, e.n * d.pos.length).subarray(residStep * e.n, (residStep + 1) * e.n), e.n, e.p99, e.norms[residStep]);
     }
     label(new THREE.Vector3(-4, STREAM.y + 5, 0), `residual stream (${Math.ceil((d.layers[0]?.n || 2048) / 64)}×64 grid of the ${d.layers[0]?.n || 2048} values) at "${tok.trim() || '␣'}" (${residStep === 0 ? 'last prompt token' : `generated token ${residStep}`}) · ${d.from} · colour clipped at the 99th percentile`, {cls: 'wire', clamp: true, prio: 4, ks: [0, 2, 4, 6, 8], when: lv => lv !== 'model'});
     residControls(); requestRender();
     if (bay && world === myBuild) { applyLevel(); collectShift(); openApply(); }     // applyLevel first: collectShift records each object's visibility, and the trough etc. must already be hidden/shown for this level     // tiles that arrived after the build must slide with the split too
   }
-  store.on('runs', () => { if (residOn && `${doneId()}` !== residKey.split('|')[0]) build(); });
+  /** The stream after layer L at one token, as a matrix: in the layer and component views after the block, in the model view on its plate. */
+  function residTile(L, vals, n, p99, norm) {
+    const tex = imgTexture(vals, 64, Math.ceil(n / 64), p99);
+    const lay = layout[L], tm = new THREE.MeshBasicMaterial({map: tex, side: THREE.DoubleSide, transparent: true, opacity: .92, depthWrite: false});
+    const tile = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 3.2), tm); tile.rotation.y = Math.PI / 2; tile.position.set(lay.x1 - .25, STREAM.y, 0); tile.renderOrder = 5; world.add(tile); detail.push(tile); tile.visible = st.view.level !== 'model';   // the stream's cross-section at the end of the layer
+    const t2 = new THREE.Mesh(new THREE.PlaneGeometry(12, 3), tm); t2.rotation.y = Math.PI / 2; t2.position.set(lay.x0 + P / 2 + SLAB.w / 2 + .06, STREAM.y, 0); t2.renderOrder = 5; world.add(t2); modelOnly.push(t2); t2.visible = st.view.level === 'model';   // model view: on the back of the plate, centred on the stream
+    label(new THREE.Vector3(lay.x1 - .25, STREAM.y + 2.6, 0), `L${L} resid · |x| ${norm.toFixed(0)}`, {cls: 'wire', prio: 2, when: lv => lv !== 'model'});
+  }
+  // an image transformer's residual tiles: a row standing above the model (model view) or above the golden maps (closer views)
+  const ROW = {model: {y: SLAB.h + 7, w: 10}, near: {y: STREAM.y + 27, w: 7}};
+  const openedTile = () => ({x: bay.s + bay.W / 2, y: STREAM.y + bay.hi + 8.5, w: 4.5});       // an opened block's own tile stays close above its parts
+  const rowTop = r => r.y + r.w * .375;                          // tiles are 4 : 3 whatever the stream's width
+  /** The words at the left end of the row (and of the maps' row) follow the first block in view. */
+  function placeResidNote() {
+    const model = st.view.level === 'model', lay = layout[model ? 0 : st.view.first] ?? layout[0];
+    if (!lay) return;
+    if (st.view.level === 'component' && bay) { const t = openedTile(); residNote?.set(t.x - t.w / 2 - .7, t.y - 1, 0); return; }
+    const x = (lay.x0 + lay.x1) / 2;
+    residNote?.set(x + (model ? ROW.model.w : ROW.near.w) / 2, rowTop(model ? ROW.model : ROW.near) + (model ? innerWidth < 700 ? 20 : 4 : 2.5), 0);      // a phone has no room beside the row: well above it
+    extra?.mapNote?.set(x - 4.5, STREAM.y + 16, 0);
+  }
+  function ditTile(L, e, note) {
+    const vals = unb64(e.b64, e.n), lay = layout[L], x = (lay.x0 + lay.x1) / 2, h = Math.ceil(e.n / 64);
+    const tm = new THREE.MeshBasicMaterial({map: imgTexture(vals, 64, h, e.p99), side: THREE.DoubleSide, toneMapped: false});
+    const full = `${Ln(L)} · the stream after this block · |x| ${e.norm.toFixed(0)}\n${note}`;
+    for (const [view, list] of [['model', modelOnly], ['near', detail]]) {
+      const model = view === 'model', own = !model && st.view.level === 'component' && bay?.L === L, r = own ? openedTile() : ROW[view];
+      const tile = new THREE.Mesh(new THREE.PlaneGeometry(r.w, r.w * .75), tm), tx = own ? r.x : x;
+      tile.position.set(tx, r.y, 0); tile.userData.tip = () => full; world.add(tile); list.push(tile); pick.push(tile); tile.visible = (st.view.level === 'model') === model;
+      // every label while there is room; far off, every k-th (model view) or the nearer one (closer views)
+      label(new THREE.Vector3(tx, rowTop(r) + .3, 0), `|x| ${e.norm.toFixed(0)}`, {oid: `resid:${L}`, aria: full, cls: 'wire', prio: own ? undefined : 2, ks: own ? undefined : [0],
+        when: lv => (lv === 'model') === model && (!model || L % Math.max(1, Math.ceil(52 / Math.max(pxLM, 1))) === 0)});
+    }
+  }
+  /** dit.js asks for the numbers (and builds again when they come). */
+  function ditResid() {
+    const d = store.sceneExtra?.resid?.(residOn && !residBtn?.disabled);
+    if (!d) return;
+    for (const l of layers()) { const e = d.layers?.[l.index]; if (e) ditTile(l.index, e, d.note); }
+    residNote = new THREE.Vector3(); placeResidNote();
+    label(residNote, d.note.replace(' at ', ' at\n'), {cls: 'wire dt-cap', end: true, clamp: true, prio: 1, ks: [0, 1, 2]});
+    overTop = Math.max(overTop, rowTop(ROW.near) + 7);
+    requestRender();
+  }
+  store.on('runs', () => { if (residOn && !dit() && `${doneId()}` !== residKey.split('|')[0]) build(); });
   residBtn?.addEventListener('click', () => { residOn = !residOn; localStorage.setItem('wb.ui.resid', residOn ? '1' : '0'); build(); });
   // ---------- controls bar
   ctl.addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
-    if (b.dataset.lvl) setLevel(b.dataset.lvl);
+    if (b.dataset.lvl) {
+      const to = b.dataset.lvl, was = playing, part = to === 'component' ? modOfSel() ?? st.view.focus : st.view.level === 'component' ? st.view.focus : null;
+      if (was) holdTrace(to === 'model' ? null : part?.layer ?? (st.view.level === 'layer' ? clampFirst(lookedAt()) + (spanOf() >> 1) : null));
+      if (was && to === 'layer' && st.view.level === 'model') setView({level: 'layer', first: Math.round(playL) - (spanOf() >> 1)});   // the layers Trace had reached
+      else setLevel(to);
+    }
     else if (b.dataset.act === 'reset') reset();
     else if (b.dataset.act === 'back') setLevel('layer');
     else if (b.dataset.act === 'trace') {           // always toggles what you see, and opening it starts the sweep through the layers
@@ -2969,7 +3076,11 @@ export function initScene(el) {
     }
     else if (b.dataset.act === 'flow') { animOn = !animOn; b.setAttribute('aria-pressed', String(animOn)); startAnim(); requestRender(); }
   });
-  slider.addEventListener('input', () => setView({level: 'layer', first: +slider.value}));
+  function goLayer(l) {                  // component view: the same part of another layer
+    const f = st.view.focus, L = Math.max(0, Math.min(nL() - 1, l)); if (!f || L === f.layer) return;
+    store.select(`mod:${L}:${f.mod}`); setView({focus: {...f, layer: L}});
+  }
+  slider.addEventListener('input', () => { holdTrace(+slider.value + (st.view.level === 'component' ? 0 : spanOf() >> 1)); st.view.level === 'component' ? goLayer(+slider.value) : setView({level: 'layer', first: +slider.value}); });
   function buildsAway(a, b) {
     const away = building().flatMap(jobLayers).filter(L => L < a || L > b);
     return away.length ? ` · building at ${[...new Set(away)].map(L => 'L' + L).join(', ')} (out of view)` : '';
@@ -2979,12 +3090,15 @@ export function initScene(el) {
     ctl.querySelectorAll('[data-lvl]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.lvl === v.level)));
     ctl.querySelector('[data-lvl=component]').disabled = !(modOfSel() || v.focus);
     ctl.querySelector('[data-act=back]').hidden = v.level !== 'component';
-    slider.max = Math.max(0, n - spanOf()); slider.value = v.first; slider.disabled = v.level !== 'layer';
-    const a = clampFirst(v.first), b = a + spanOf() - 1;
+    const comp = v.level === 'component' && !!v.focus, a = v.level === 'layer' && camTouch > framedAt ? clampFirst(lookedAt()) : clampFirst(v.first);      // the user moved the camera: say what is in view now
+    slider.max = Math.max(0, n - (comp ? 1 : spanOf())); slider.value = comp ? v.focus.layer : v.level === 'layer' ? a : v.first; slider.disabled = !comp && v.level !== 'layer';
+    slider.title = comp ? 'The same part in another layer' : 'Slide along the layers'; slider.setAttribute('aria-label', comp ? 'Layer of the opened part' : 'First layer in view');
+    const b = a + spanOf() - 1;
     const outside = v.level === 'layer' ? Object.keys(edits).map(Number).filter(L => L < a || L > b).length : 0;
     const unit = isFile() ? 'block' : 'layer';
-    read.textContent = !n ? '' : v.level === 'model' ? `all ${n} ${unit}s` : v.level === 'component' ? `${Ln(v.focus?.layer)} · ${v.focus?.mod}` :
+    const said = !n ? '' : v.level === 'model' ? `all ${n} ${unit}s` : v.level === 'component' ? `${Ln(v.focus?.layer)} · ${v.focus?.mod}` :
       `${unit}s ${range(a, b)} of ${n}${outside ? ` · edits on ${outside} other layer(s)` : ''}${buildsAway(a, b)}`;
+    if (read.textContent !== said) read.textContent = said;
     const first = labelsEl.querySelector('button[data-oid]'); if (first && !labelsEl.querySelector('button[tabindex="0"]')) first.tabIndex = 0;
   }
 
@@ -3087,6 +3201,11 @@ export function initScene(el) {
     if (sa && OVERLAY_TYPES.includes(sa.type) && !store.isShown(sa)) store.overlayAdd('art', sa.id);
     if (sa && SHOWN_TYPES.includes(sa.type) && !st.shown.has(sa.id)) store.toggleShown(sa.id);   // selecting it = see it
     markSelection(); updateCtl();
+    const f = st.view.level === 'component' && st.view.focus;      // one part is opened and another one is picked: open that one
+    if (f && sp?.kind === 'mod' && layout[sp.layer]) {
+      const mod = itemName(sp.layer, sp.path.split('.')[0]);
+      if ((mod !== f.mod || sp.layer !== f.layer) && itemsOf(sp.layer).find(m => m.name === mod)?.children?.length) return setView({focus: {layer: sp.layer, mod}});
+    }
     if (pickedInScene) return;
     if (sp?.kind === 'vis' && sp.path && sp.vl < visBlocks()) {                                                    // a part of a vision block was picked elsewhere: open that block, and the module it belongs to
       const nm = sp.path.split('.')[0], sub = visCanOpen(nm) ? nm : null;
@@ -3124,6 +3243,10 @@ export function initScene(el) {
     const wasComp = lastLevel === 'component', fromHome = lastLevel === 'model' && st.view.level === 'layer' && camera.position.clone().sub(controls.target).normalize().angleTo(homeDir()) < .05; lastLevel = st.view.level;
     if (needsBuild) build(); else { updateCtl(); applyLevel(); }
     frameView(st.view.level === 'component' && !wasComp && childFrame ? DIRC.clone() : fromHome ? DIR0.clone() : null);
+    if (st.view.level === 'component') {                  // its window opens a moment later: fit the block beside it, unless the user has taken the camera
+      const windows = () => document.querySelectorAll('.insp').length; let n = windows();
+      for (const ms of [200, 600, 1200]) setTimeout(() => { if (st.view.level === 'component' && camTouch <= framedAt && windows() !== n) { n = windows(); frameView(DIRC.clone()); } }, ms);
+    }
   }
   new ResizeObserver(() => {
     const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return;
@@ -3131,7 +3254,7 @@ export function initScene(el) {
     keepHome();   // (also while a re-framing is still flying: panels resize in several steps)      // side panels opened / closed
   }).observe(stage);
   let cardOpen = !playEl.hidden;                          // the layer card opened / closed (its text changes height at every step: that alone does not move the camera)
-  new ResizeObserver(() => { if (cardOpen !== !playEl.hidden) { cardOpen = !playEl.hidden; keepHome(); } }).observe(playEl);
+  new ResizeObserver(() => { if (cardOpen !== !playEl.hidden) { cardOpen = !playEl.hidden; keepHome(); if (st.view.level === 'component' && camTouch <= framedAt) frameView(); } }).observe(playEl);
   let framed = false;
   const rebuild = () => { build(); if (!framed && nL()) { framed = true; frameView(homeDir()); } };
   // another model (or the same one reloaded): everything tied to the old one goes - heat map, image texture, opened vision block, cached weight / activation images, the camera's place
@@ -3159,7 +3282,7 @@ export function initScene(el) {
   let training = '';                       // rebuild when a directly-run training starts or ends
   store.on('jobs', () => { const k = (st.jobs || []).filter(j => j.tool === 'train_moe' && j.status === 'running').map(j => j.id).join(); if (k !== training) { training = k; rebuild(); } });
   let lastImg = st.model?.image || null;                     // a VLM's image was set / changed / cleared: redraw the picture in the vision column
-  store.on('model', m => { const im = m?.image || null; if (im !== lastImg) { lastImg = im; if (visHeat) { visHeat = null; heatUI(); } visRew = null; visFocus = null; clearVisPatch(); if (visBlocks()) build(); } else if (seeMode === 1 && actData) loadVisAct(); });   // same name, new picture: new neuron images
+  store.on('model', m => { if (!nL() && !st.structure) build(); const im = m?.image || null; if (im !== lastImg) { lastImg = im; if (visHeat) { visHeat = null; heatUI(); } visRew = null; visFocus = null; clearVisPatch(); if (visBlocks()) build(); } else if (seeMode === 1 && actData) loadVisAct(); });   // same name, new picture: new neuron images
   store.on('view', onView);
   store.on('sceneExtra', () => { rebuild(); keepHome(); });
   store.on('selection', reveal);

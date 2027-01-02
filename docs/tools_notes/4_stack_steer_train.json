@@ -1,6 +1,6 @@
 {
   "stack_add": {
-    "does": "Pushes one edit onto the Stack. Every later run of a tool that uses the Stack applies it in a forward hook. The hook is attached before each forward pass and removed after it, so no weights change. One item is made per layer in layers. sae_edge makes two items (a tap and an edge) and expert_scale makes one. On an image UNet or VAE only the UNet kinds are accepted, and every unit is checked before the first item is added.",
+    "does": "Pushes one edit onto the Stack. Every later run of a tool that uses the Stack applies it in a forward hook. The hook is attached before each forward pass and removed after it, so no weights change. One item is made per layer in layers. sae_edge makes two items (a tap and an edge) and expert_scale makes one. On an image UNet or VAE only the UNet kinds are accepted, and every unit is checked before the first item is added. sae_clamp also works on image UNets and image transformers, at the SAE's own layer and site; on a transformer positions 'all' means the picture tokens.",
     "returns": {
       "text": "'added N intervention(s)'. For sae_edge: 'added edge edit (tap + edge)'. For expert_scale: which expert and layer.",
       "data": "One description per added item, as the Stack reports it (id, kind, layer, site, positions, label, enabled)."
@@ -66,6 +66,11 @@
         "formula": "tap: z_src = SAE_src_encode(x)[feature]. edge: x = x + weight * z_src * d_dst, where d_dst is the target feature's decoder direction",
         "inputs": "sae and feature (source), sae2 and feature2 (target), weight. Layers and site come from the two SAEs."
       },
+      "tc_replace": {
+        "does": "Replaces the point a transcoder predicts with the transcoder's prediction from its input point. The layers and sites are the transcoder's own. On an image model it works on the picture tokens.",
+        "formula": "out = transcoder(in)",
+        "inputs": "transcoder (artifact id), positions"
+      },
       "clt_replace": {
         "does": "Replaces the MLP output of every layer in the CLT's range with the CLT's reconstruction.",
         "formula": "mlp_out = CLT_reconstruction(MLP input), for every layer in the CLT's range",
@@ -97,7 +102,7 @@
     }
   },
   "stack_head_curve": {
-    "does": "Scales the output of every attention head of one layer, with one factor per head. A factor of 1 adds nothing. Each head whose factor is not 1 becomes one Stack item, with a scale over that head's dims, applied at the input of o_proj. The number of factors must equal the number of heads in the loaded model.",
+    "does": "Scales the output of every attention head of one layer, with one factor per head. A factor of 1 adds nothing. Each head whose factor is not 1 becomes one Stack item, with a scale over that head's dims, applied at the input of o_proj. The number of factors must equal the number of heads in the loaded model. On image models: works on transformer blocks and on the UNet units that have self-attention.",
     "returns": {
       "text": "'added N head scale(s) at L<layer>'.",
       "data": "One description per added item."
@@ -149,9 +154,9 @@
     }
   },
   "make_direction": {
-    "does": "Builds a steering direction as a difference of means. Each text of group A and group B is run through the model with the Stack off, and the residual at one layer and site is read. For each text the tool takes the mean over positions 1 and up (position 0 is skipped), or the last token when position is last. The direction is mean(A) minus mean(B), scaled to a unit vector when normalise is on. It also computes d' and best-threshold accuracy from the projections onto the direction. The condition field chooses which model version is read (base by default). The result is saved as a vector artifact. Extra layers in more_layers come from the same passes and are saved as <name>_L<layer>.",
+    "does": "Builds a steering direction as a difference of means. Each text of group A and group B is run through the model with the Stack off, and the residual at one layer and site is read. For each text the tool takes the mean over positions 1 and up (position 0 is skipped), or the last token when position is last. The direction is mean(A) minus mean(B), scaled to a unit vector when normalise is on. It also computes d' and best-threshold accuracy from the projections onto the direction. The condition field chooses which model version is read (base by default). The result is saved as a vector artifact. Extra layers in more_layers come from the same passes and are saved as <name>_L<layer>. On a text-guided UNet or text-to-image model the texts are prompts: both groups are drawn from the same seeds, and each picture gives one row, the mean over places and recorded steps. The direction has the width of its layer. There is no token table.",
     "returns": {
-      "text": "Vector id, layer, raw norm, separation (d' and accuracy, or the plain gap when there is one example per side), the cosine if compare_to is set, and one summary line when several layers were made.",
+      "text": "Vector id, layer, raw norm, separation (d' and accuracy, or the plain gap when there is one example per side), the cosine if compare_to is set, and one summary line when several layers were made. On pictures, also the strength to start steering with.",
       "table": "One row per rank (top_tokens rows): rank, top token (+direction), its logit, bottom token (-direction), its logit. These come from the loaded model's unembedding. Only with several layers: one row per layer with layer, vector id, d', accuracy and raw norm.",
       "plots": "1) Overlaid histogram of the projections of group A and group B at the main layer. 2) Only with several layers: lines of d' and best-threshold accuracy per layer.",
       "data": "artifact (int), direction ('vector:<id>'), dprime (float or None), accuracy (float), mean_a and mean_b (floats), cosine (float or None), raw_norm (float), layers (dict per layer string: artifact, direction, dprime, accuracy).",
@@ -167,7 +172,7 @@
     }
   },
   "steer_curve": {
-    "does": "Adds (or sets) one direction at each layer in a list, with a coefficient per layer. In add mode, a calibration pass chooses each coefficient so that the projection onto the direction moves by the requested amount at that layer. With compensate on, each coefficient leaves out what earlier layers' adds already carried forward. It then generates a base reply and a steered reply, both with the Stack off. The steering items are pushed onto the Stack when push_to_stack is on, which is the default.",
+    "does": "Adds (or sets) one direction at each layer in a list, with a coefficient per layer. In add mode, a calibration pass chooses each coefficient so that the projection onto the direction moves by the requested amount at that layer. With compensate on, each coefficient leaves out what earlier layers' adds already carried forward. It then generates a base reply and a steered reply, both with the Stack off. The steering items are pushed onto the Stack when push_to_stack is on, which is the default. On pictures the coefficients are the curve values (times the mean residual norm with units norm) with no calibration; the result is the picture before and after, and how much it changed.",
     "returns": {
       "text": "Max |achieved - requested| over the edited layers, the mode and compensate flag, whether items were pushed, and the base and steered replies.",
       "plots": "One plot: requested against achieved change in projection (or absolute projection in set mode) per layer, with the naive uncompensated line when compensate is on.",
@@ -184,7 +189,7 @@
     "needs": "For a real steer, use a vector:<id> made by make_direction in place of random:0."
   },
   "steer_sweep": {
-    "does": "Generates one reply per coefficient. Each run adds the direction at every listed layer with that coefficient, as a temporary item that is not pushed to the Stack. With units norm, each coefficient is multiplied by the mean residual norm at that layer. With a target word, it also reads the first-token probability of that word for each coefficient. The Stack stays off unless include_stack is on.",
+    "does": "Generates one reply per coefficient. Each run adds the direction at every listed layer with that coefficient, as a temporary item that is not pushed to the Stack. With units norm, each coefficient is multiplied by the mean residual norm at that layer. With a target word, it also reads the first-token probability of that word for each coefficient. The Stack stays off unless include_stack is on. On pictures it makes one picture per coefficient, side by side, with how much each differs from the picture without the add.",
     "returns": {
       "text": "One line per coefficient: the coefficient and its reply.",
       "table": "One row per coefficient: coef, generation, and P(target first token) when a target is given.",
@@ -201,7 +206,7 @@
     "needs": "For a real sweep, use a vector:<id> made by make_direction in place of random:0."
   },
   "edit_effect": {
-    "does": "Runs one prompt twice: once with the Stack off and once with it on. It compares the two next-token distributions at the last position and reports KL(base || edited) and the top-k tokens of each. It also measures the residual change at every layer on the resid_post site, as the L2 norm of the difference, at the last position and as the mean over positions.",
+    "does": "Runs one prompt twice: once with the Stack off and once with it on. It compares the two next-token distributions at the last position and reports KL(base || edited) and the top-k tokens of each. It also measures the residual change at every layer on the resid_post site, as the L2 norm of the difference, at the last position and as the mean over positions. On pictures it draws the prompt with and without the Stack, and measures the change of the picture and of the residual at every layer and step.",
     "returns": {
       "text": "Number of active items, KL(base || edited), and the top-1 token for base and for edited.",
       "table": "One row per rank (top_k rows): rank, base token, base probability, edited token, edited probability.",
@@ -243,7 +248,7 @@
     "needs": "A stack artifact id from stack_save."
   },
   "snapshot": {
-    "does": "Runs a dataset through the loaded model and stores, for each text, the mean and the last-token residual at every layer (resid_post), in half precision. For a probe dataset it also stores the first-token probability of each target word and the top-50 log-probs at the last position. It stores a fingerprint of the vocabulary, so later tools can tell whether two models share a tokenizer. Values outside the fp16 range are clamped and counted.",
+    "does": "Runs a dataset through the loaded model and stores, for each text, the mean and the last-token residual at every layer (resid_post), in half precision. For a probe dataset it also stores the first-token probability of each target word and the top-50 log-probs at the last position. It stores a fingerprint of the vocabulary, so later tools can tell whether two models share a tokenizer. Values outside the fp16 range are clamped and counted. On image models: one picture per line of prompts (seed + line number). It stores, for every layer, the mean over places at each recorded step (layers keep their own width), and the model's prediction there.",
     "returns": {
       "text": "One line: snapshot id, number of texts, dataset and kind, layers, d_model, file size, model, and the Stack state. It adds a warning when values were clamped.",
       "data": "meta (dict: tokenizer, tok_hash, d_model, n_layers, dataset, kind, use_stack, probe, max_length, n, stack_n).",
@@ -258,7 +263,7 @@
     }
   },
   "compare_snapshots": {
-    "does": "Compares two snapshots of the same texts, layer by layer, with linear CKA. With standardize on, each dimension is z-scored first. The CKA of a layer pair is the normalised overlap of their centred Gram matrices: 1 means the same geometry over these texts, ignoring rotations. If both snapshots are probes with the same tokenizer, it also compares behaviour per category: the mean target probability in each, the mean absolute change, and an approximate KL over the shared top-50 tokens. If the tokenizers differ, the behaviour part is skipped.",
+    "does": "Compares two snapshots of the same texts, layer by layer, with linear CKA. With standardize on, each dimension is z-scored first. The CKA of a layer pair is the normalised overlap of their centred Gram matrices: 1 means the same geometry over these texts, ignoring rotations. If both snapshots are probes with the same tokenizer, it also compares behaviour per category: the mean target probability in each, the mean absolute change, and an approximate KL over the shared top-50 tokens. If the tokenizers differ, the behaviour part is skipped. Image snapshots: CKA over the prompts (at least 3) between all layers, widths may differ; the recorded steps are side by side, or one each with step_a and step_b (the same snapshot twice compares two steps of one run). It also gives the change of the prediction of B against A.",
     "returns": {
       "text": "Best aligned layer pairs, the same-layer minimum, maximum and mean (when the depths match), the best B layer for each A layer, and the behaviour summary or a skipped note.",
       "plots": "1) Heatmap of CKA: rows are A layers, columns are B layers. 2) Lines of the best CKA per A layer, and the same-layer CKA when the depths match. 3) Only with probe behaviour: P_A and P_B per text row.",
@@ -275,7 +280,7 @@
     "needs": "Two snapshots of the same dataset and max_texts, one made with each model (snapshot, load the other model, snapshot again)."
   },
   "direction_transfer": {
-    "does": "Fits a ridge linear map from model A's residual space at layer_a to model B's space at layer_b, using the texts of two snapshots. It holds out 20 percent of the texts with a fixed seed to score the fit. The ridge strength is lam times the mean diagonal of the Gram matrix. It then applies the map to a vector from model A and saves the result as a new vector in B's space. It needs at least 8 texts.",
+    "does": "Fits a ridge linear map from model A's residual space at layer_a to model B's space at layer_b, using the texts of two snapshots. It holds out 20 percent of the texts with a fixed seed to score the fit. The ridge strength is lam times the mean diagonal of the Gram matrix. It then applies the map to a vector from model A and saves the result as a new vector in B's space. It needs at least 8 texts. Image snapshots: rows are prompt x recorded step, whole prompts are held out, layer_a -1 = the layer the vector was made at, and the saved vector carries its layer and site.",
     "returns": {
       "text": "The map description, held-out and training R2, the saved vector id and name, and the norms. With two contrast snapshots, also two cosines: the mapped vector against B's own mean(a) - mean(b) direction, and the source vector against A's.",
       "data": "r2_heldout, r2_train, vector_id, and (contrast snapshots only) cos_mapped_vs_B_dom and cos_source_vs_A_dom.",
@@ -293,7 +298,7 @@
     "needs": "Two snapshots of the same texts, one per model, and a vector made on model A (make_direction)."
   },
   "rotation_spheres": {
-    "does": "Adds the planes and spheres data to an existing rotation artifact. Use it for rotations fitted before this feature existed. It rebuilds the prompts and the held-out split from the artifact's saved config, captures about 24 held-out samples again at the fitted layers with the Stack on, and takes R as the nearest orthogonal matrix. It writes planes.npz and spheres.json into the artifact's folder. If spheres.json already exists, it stops unless recompute is on.",
+    "does": "Adds the planes and spheres data to an existing rotation artifact. Use it for rotations fitted before this feature existed. It rebuilds the prompts and the held-out split from the artifact's saved config, captures about 24 held-out samples again at the fitted layers with the Stack on, and takes R as the nearest orthogonal matrix. It writes planes.npz and spheres.json into the artifact's folder. If spheres.json already exists, it stops unless recompute is on. For a rotation of an image model, load that model: the pictures are made again from the saved settings.",
     "returns": {
       "text": "Either 'already has spheres.json' (when it is cached), or that planes and spheres were computed for the listed layers from N held-out samples.",
       "data": "layers and n_samples, or cached: True."
@@ -307,7 +312,7 @@
     "needs": "A rotation artifact id from fit_rotation."
   },
   "fit_rotation": {
-    "does": "Fits one orthogonal matrix R per layer, with one global scale s, so that a source state maps onto a target state: y is about s R x, solved by orthogonal Procrustes. In across_models mode the source is model_a's state at layer l and the target is model_b's state at layer l. Each model version is applied with its condition. In adjacent_layers mode the target is layer l+1 of the same model. Rows are token samples, split by prompt, and the held-out score is nearest neighbour by cosine. Baselines are the identity map and a random rotation of the same scale. It also decodes the most rotated directions through the unembedding. With patch_test on, it writes the mapped state into the other model at the subject token and counts how often the answer flips. The planes and spheres are computed when spheres is on.",
+    "does": "Fits one orthogonal matrix R per layer, with one global scale s, so that a source state maps onto a target state: y is about s R x, solved by orthogonal Procrustes. In across_models mode the source is model_a's state at layer l and the target is model_b's state at layer l. Each model version is applied with its condition. In adjacent_layers mode the target is layer l+1 of the same model. Rows are token samples, split by prompt, and the held-out score is nearest neighbour by cosine. Baselines are the identity map and a random rotation of the same scale. It also decodes the most rotated directions through the unembedding. With patch_test on, it writes the mapped state into the other model at the subject token and counts how often the answer flips. The planes and spheres are computed when spheres is on. On image models rows are places of pictures. Version A makes one picture per line of prompts; both sides are read on the same latents. model_b defaults to current (the Stack and LoRAs as set), model:<checkpoint> swaps the weights and puts them back. adjacent_layers needs the same width and grid. The patch test is the change of B's prediction when A's rotated activations (or A's as they are) replace B's at one layer. Axes are not decoded into words.",
     "returns": {
       "text": "Mode, layers, number of train and held-out samples, average held-out match for the rotation, the identity and the random baseline, the chance level, and the patch test summary when it ran.",
       "table": "One row per layer: layer, match %, identity %, random %, cos, rel err, R2, ||R-I||, scale, mean angle. With the patch test: patch % and patch identity % as well.",
@@ -373,7 +378,7 @@
     }
   },
   "distil_stack": {
-    "does": "Trains a LoRA so that the model without hooks copies the edit. The teacher is the edited model, with the Stack (or the saved stack chosen by stack) applied by hooks. The student is the base model plus the LoRA. In kl_distil mode the loss is the KL from teacher to student over the whole next-token distribution at each position. In sft mode the student learns the teacher's generated continuations. In dpo mode it prefers the teacher's continuation over the base model's, with the base model as the reference. An anchor term keeps the student close to the base model on unrelated text. With confirm off it runs 3 real steps and reports the time estimate (and GPU memory on CUDA). With confirm on it trains, scores the held-out prompts, saves the LoRA, and runs the safety check on it.",
+    "does": "Trains a LoRA so that the model without hooks copies the edit. The teacher is the edited model, with the Stack (or the saved stack chosen by stack) applied by hooks. The student is the base model plus the LoRA. In kl_distil mode the loss is the KL from teacher to student over the whole next-token distribution at each position. In sft mode the student learns the teacher's generated continuations. In dpo mode it prefers the teacher's continuation over the base model's, with the base model as the reference. An anchor term keeps the student close to the base model on unrelated text. With confirm off it runs 3 real steps and reports the time estimate (and GPU memory on CUDA). With confirm on it trains, scores the held-out prompts, saves the LoRA, and runs the safety check on it. On a text-guided image UNet the LoRA learns the edited model's noise prediction (mean squared error), and there is no safety check; compressed transformers cannot be trained.",
     "returns": {
       "text": "Estimate mode: 'ESTIMATE ONLY', the LoRA parameter count, the modules, seconds per step and the estimated minutes. Full run: the LoRA id and name, KL(edited || base) and KL(edited || LoRA) with the share of the edit reproduced, the anchor KL when there is one, and the safety summary.",
       "plots": "Full run only: training loss per step.",
@@ -389,7 +394,7 @@
     "needs": "At least one item on the Stack, or a saved stack id. No LoRA may be attached."
   },
   "lora_apply": {
-    "does": "Attaches a saved LoRA to the live model, detaches it, switches it on or off, or changes its strength. Every tool that runs the model then uses the attached LoRAs. The apply action attaches the LoRA and switches it on, and it sets the strength only when one is given. With the LoRA off or detached, the model is exactly the base model. The base weights are never changed.",
+    "does": "Attaches a saved LoRA to the live model, detaches it, switches it on or off, or changes its strength. Every tool that runs the model then uses the attached LoRAs. The apply action attaches the LoRA and switches it on, and it sets the strength only when one is given. With the LoRA off or detached, the model is exactly the base model. The base weights are never changed. On text-to-image transformers the LoRA is a hook and the compressed weights stay as they are.",
     "returns": {
       "text": "'active LoRAs: [...]', with '(off)' or the strength shown when they differ from 1, or 'none'.",
       "data": "One dict per attached LoRA: its state and its number of trainable parameters."
@@ -404,7 +409,7 @@
     "needs": "A saved LoRA id, from distil_stack or lora_import."
   },
   "lora_import": {
-    "does": "Imports a Hugging Face PEFT LoRA into the library for the loaded model. It reads adapter_config.json and adapter_model.safetensors from a local folder, or downloads only those two files from a repo. It checks the adapter before importing: it must be a LoRA with bias none, no DoRA, no modules_to_save, only linear modules of the decoder layers, and shapes that fit the loaded model. Pickle .bin adapters are refused. With attach on, the LoRA is also attached and switched on.",
+    "does": "Imports a Hugging Face PEFT LoRA into the library for the loaded model. It reads adapter_config.json and adapter_model.safetensors from a local folder, or downloads only those two files from a repo. It checks the adapter before importing: it must be a LoRA with bias none, no DoRA, no modules_to_save, only linear modules of the decoder layers, and shapes that fit the loaded model. Pickle .bin adapters are refused. With attach on, the LoRA is also attached and switched on. On text-to-image transformers it matches the transformer's linear layers; text encoder keys are not applied.",
     "returns": {
       "text": "One line per adapter: library id, name, 'imported' or 'already imported', rank and module count. Then any warnings, and a hint to switch it on when attach is off.",
       "table": "One row per adapter: id, name, rank, modules, status.",
@@ -420,7 +425,7 @@
     "needs": "Replace the example with a real PEFT adapter folder or Hugging Face repo id for the loaded model. A repo is downloaded only when the tool runs."
   },
   "lora_compare": {
-    "does": "Compares LoRAs, in one of two modes. With stack set to 0 (general mode), each LoRA is read alone at strength 1 with the Stack off. The tool generates answers for the prompts with the plain model and with each LoRA, measures how much next-token predictions change on anchor texts (KL and top-1 agreement), and measures the weight change per layer and per module kind as a share of the touched weights, with cosines between the weight changes. With a saved stack chosen, it scores LoRAs trained to copy that stack. It makes the edited model's continuations on held-out prompts, then for each LoRA measures the share of the edit it reproduces (on corpus texts, teacher-forced, and on the continuations), top-1 agreement, anchor KL and benign-probe KL, and optionally the safety check. In stack mode it refuses to run while any LoRA is attached.",
+    "does": "Compares LoRAs, in one of two modes. With stack set to 0 (general mode), each LoRA is read alone at strength 1 with the Stack off. The tool generates answers for the prompts with the plain model and with each LoRA, measures how much next-token predictions change on anchor texts (KL and top-1 agreement), and measures the weight change per layer and per module kind as a share of the touched weights, with cosines between the weight changes. With a saved stack chosen, it scores LoRAs trained to copy that stack. It makes the edited model's continuations on held-out prompts, then for each LoRA measures the share of the edit it reproduces (on corpus texts, teacher-forced, and on the continuations), top-1 agreement, anchor KL and benign-probe KL, and optionally the safety check. In stack mode it refuses to run while any LoRA is attached. On image models it draws one strip per prompt, the plain model and each LoRA from the same seed.",
     "returns": {
       "text": "General mode: one line per LoRA with its weight change, and with texts also its top-1 agreement and KL, plus the most changed layers. Stack mode: the reproduction summary and how to read it.",
       "plots": "General mode: a heatmap of the weight change per LoRA and layer. With more than one LoRA: a cosine heatmap of the weight changes, and with texts a KL-between-LoRAs heatmap.",

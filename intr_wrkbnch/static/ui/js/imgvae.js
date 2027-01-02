@@ -60,6 +60,16 @@ async function editLatent(inputs, onText = () => {}) {
 }
 const undoEdits = onText => editLatent({mode: 'clear', add_to_last: false}, onText);
 
+// ---------------------------------------------------------------- a unit's plates (also the VAE decoder unfolded beside a text-to-image model, parts.js)
+
+export const vaeSide = S => res => Math.max(4.5, 17 * Math.sqrt(res / S));         // face = resolution
+/** -> {t: total thickness, slabs: [{t, sIn, sOut, kind: a FILL/EDGE name, dx}]}; thickness = channels. */
+export function unitSlabs(type, ch, sIn, sOut) {
+  const samp = type === 'down' || type === 'up', t = samp ? 1.1 : thickness(ch), att = type === 'res+attn' ? .6 : 0;
+  const kind = samp ? 'samp' : type === 'in' || type === 'out' ? 'io' : 'res';
+  return {t: t + (att ? att + .14 : 0), slabs: att ? [{t, sIn, sOut, kind: 'res', dx: -(att + .14) / 2}, {t: att, sIn: sOut, sOut, kind: 'attn', dx: (t + .14) / 2}] : [{t, sIn, sOut, kind, dx: 0}]};
+}
+
 // ---------------------------------------------------------------- the view
 
 export function initImgVae(el) {
@@ -102,15 +112,12 @@ function createView(el) {
 
   // ---------- the row
   const S = Math.max(...units.map(u => u.res_in ?? u.res), 1);
-  const side = res => Math.max(4.5, 17 * Math.sqrt(res / S));
+  const side = vaeSide(S);
   const nodes = units.map((u, i) => {
-    const samp = u.type === 'down' || u.type === 'up';
-    const sOut = side(u.res), sIn = samp ? side(u.res_in ?? u.res) : sOut;
-    const t = samp ? 1.1 : thickness(u.ch_out), att = u.type === 'res+attn' ? .6 : 0;
-    const o = {id: `mod:${i}:`, i, u, s: Math.max(sIn, sOut), sIn, sOut, t: t + (att ? att + .14 : 0), meshes: [], g: new THREE.Group()};
-    const add = (m, dx = 0) => { m.position.x = dx; m.userData.node = o; o.g.add(m); o.meshes.push(m); pick.push(m); };
-    if (att) { add(plate(t, sIn, sOut, FILL.res, EDGE.res), -(att + .14) / 2); add(plate(att, sOut, sOut, FILL.attn, EDGE.attn), (t + .14) / 2); }
-    else add(plate(t, sIn, sOut, samp ? FILL.samp : u.type === 'in' || u.type === 'out' ? FILL.io : FILL.res, samp ? EDGE.samp : u.type === 'in' || u.type === 'out' ? EDGE.io : EDGE.res));
+    const sOut = side(u.res), sIn = u.type === 'down' || u.type === 'up' ? side(u.res_in ?? u.res) : sOut;
+    const {t, slabs} = unitSlabs(u.type, u.ch_out, sIn, sOut);
+    const o = {id: `mod:${i}:`, i, u, s: Math.max(sIn, sOut), sIn, sOut, t, meshes: [], g: new THREE.Group()};
+    for (const b of slabs) { const m = plate(b.t, b.sIn, b.sOut, FILL[b.kind], EDGE[b.kind]); m.position.x = b.dx; m.userData.node = o; o.g.add(m); o.meshes.push(m); pick.push(m); }
     scene.add(o.g); return o;
   });
 

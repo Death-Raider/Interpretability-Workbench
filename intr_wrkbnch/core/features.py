@@ -25,10 +25,10 @@ class Coder:
             L = self.m.layers[0] if layer is None or layer < 0 else int(layer)
             self.m._i(L)
             self.layer = L
-            self.in_key = (L, "mlp_in")
+            self.in_key = (L, self.m.sites(L)[0])
             targets = [t for t in self.m.layers if t >= L]
             self.sources = [l for l in self.m.layers if l <= targets[-1]]
-            self.out_keys = [(t, "mlp_out") for t in targets]
+            self.out_keys = [(t, self.m.sites(t)[1]) for t in targets]
         elif self.kind in ("sae", "transcoder"):
             from .sae import load_artifact
             self.m = load_artifact(aid)
@@ -51,7 +51,7 @@ class Coder:
 
     def keys(self) -> list[tuple[int, str]]:
         """Every (layer, site) that must be captured."""
-        extra = [(l, "mlp_in") for l in self.sources] if self.kind == "clt" else []
+        extra = [(l, self.m.sites(l)[0]) for l in self.sources] if self.kind == "clt" else []
         return list(dict.fromkeys([self.in_key, *extra, *self.out_keys]))
 
     def encode(self, x):
@@ -62,7 +62,7 @@ class Coder:
         """cap {key: (N, d)} -> [(true output, reconstruction)] for every output key."""
         dev = SESSION.device
         if self.kind == "clt":
-            zs = {l: self.m.encode(l, cap[(l, "mlp_in")].to(dev).float()) for l in self.sources}
+            zs = {l: self.m.encode(l, cap[(l, self.m.sites(l)[0])].to(dev).float()) for l in self.sources}
             return [(cap[k].to(dev).float(), self.m.decode_to(k[0], zs)) for k in self.out_keys]
         x = cap[self.in_key].to(dev).float()
         z = self.m.encode(x)
@@ -78,7 +78,7 @@ class Coder:
         p = {"feature": int(f), "value": float(value), "keep_sink": keep_sink}
         label = label or f"{self.kind} #{self.aid} F{f} = {value:g}"
         if self.kind == "clt":
-            return Intervention("clt_clamp", self.layer, "mlp_out", "all", {**p, "clt": self.m, "source_layer": self.layer}, label)
+            return Intervention("clt_clamp", self.layer, self.out_keys[0][1], "all", {**p, "clt": self.m, "source_layer": self.layer}, label)
         if self.kind == "transcoder":
             return Intervention("tc_clamp", self.out_keys[0][0], self.out_keys[0][1], "all", {**p, "tc": self.m}, label)
         return Intervention("sae_clamp", self.layer, self.in_key[1], "all", {**p, "sae": self.m}, label)

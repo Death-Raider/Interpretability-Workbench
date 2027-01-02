@@ -2,7 +2,8 @@
 coefficients, and inspect what the stack did.
 
 Directions are saved as 'vector' artifacts (core.vectors) and pushed to the shared
-intervention stack as 'add' / 'set_proj' interventions.
+intervention stack as 'add' / 'set_proj' interventions. On image UNets and text-to-image
+transformers the four tools run tools/steer_pictures.py instead.
 """
 from __future__ import annotations
 
@@ -29,7 +30,18 @@ SITE = "resid_post"
 Pos = Field("last", description="all | last | prompt | gen | 3,4,-1")
 
 
-def _unit(v: torch.Tensor) -> torch.Tensor:
+PICTURE = ("unet", "dit")
+KINDS = ("lm", "unet", "dit")
+_LM = {"on": "lm"}                      # form fields for one side only
+_PIC = {"on": "picture"}
+_SEED = Field(0, ge=0, le=2**63 - 1, description="pictures: seed of the starting noise", json_schema_extra=_PIC)
+_STEPS = Field(0, ge=0, le=1000, description="pictures: denoising steps, 0 = the model's own", json_schema_extra=_PIC)
+_SIZE = Field(0, ge=0, description="pictures: side of the picture in pixels, 0 = the model's own", json_schema_extra=_PIC)
+_GUIDANCE = Field(-1.0, ge=-1, le=20, description="pictures: how strongly the prompt steers, -1 = the model's own",
+                  json_schema_extra=_PIC)
+
+
+def unit(v: torch.Tensor) -> torch.Tensor:
     return v / v.norm().clamp(min=1e-8)
 
 
@@ -79,7 +91,7 @@ def _vecs_for(text: str, layers: list[int], site: str, pos: str) -> dict:
 
 
 class DirIn(BaseModel):
-    source: Literal["contrast dataset", "two datasets", "two prompts"] = "contrast dataset"
+    source: Literal["contrast dataset", "two datasets", "two prompts"] = Field("contrast dataset", json_schema_extra={"picture_default": "two prompts"})
     contrast: str = Field("contrast_sentiment", description="source = contrast dataset (a minus b)",
                           json_schema_extra={"choices": "datasets:contrast", "show_if": {"source": ["contrast dataset"]}})
     dataset_a: str = Field("", description="source = two datasets: side A",
@@ -87,14 +99,14 @@ class DirIn(BaseModel):
     dataset_b: str = Field("", description="source = two datasets: side B",
                            json_schema_extra={"optional": True, "choices": "datasets", "show_if": {"source": ["two datasets"]}})
     prompt_a: str = Field("I love this, it is wonderful.", description="source = two prompts",
-                          json_schema_extra={"show_if": {"source": ["two prompts"]}})
+                          json_schema_extra={"picture_default": "a house in deep snow, winter", "show_if": {"source": ["two prompts"]}})
     prompt_b: str = Field("I hate this, it is terrible.", description="source = two prompts",
-                          json_schema_extra={"show_if": {"source": ["two prompts"]}})
+                          json_schema_extra={"picture_default": "a house in green grass, summer", "show_if": {"source": ["two prompts"]}})
     layer: int = 14
     more_layers: str = Field("", description="also make a direction at these layers from the SAME forward passes, so extra layers cost almost "
                              "nothing: '10-17', '14,20,31' or 'all' (blank = only the layer above). One vector per layer, named <name>_L<layer>.")
     site: Literal["resid_post", "resid_pre", "attn_out", "mlp_out"] = "resid_post"
-    position: Literal["last", "mean"] = "mean"
+    position: Literal["last", "mean"] = Field("mean", json_schema_extra=_LM)
     max_rows: int = Field(64, description="rows read per side (not used for two prompts)",
                           json_schema_extra={"show_if": {"source": ["contrast dataset", "two datasets"]}})
     normalise: bool = Field(True, description="save as a unit vector (coefficients then are in residual units)")
@@ -103,9 +115,13 @@ class DirIn(BaseModel):
                             json_schema_extra={"optional": True, "choices": "directions"})
     pasted: str = Field("", description="numbers when compare_to = paste",
                         json_schema_extra={"show_if": {"compare_to": ["paste"]}})
-    top_tokens: int = 12
+    top_tokens: int = Field(12, json_schema_extra=_LM)
     condition: str = Field("base", description="model version to read activations from: base | lora:<id> | "
                            "model:<hf id> (e.g. model:Qwen/Qwen3-0.6B-Base) ...")
+    seed: int = _SEED
+    steps: int = _STEPS
+    size: int = _SIZE
+    guidance: float = _GUIDANCE
 
 
 def contrast_sides(inp) -> tuple[list[str], list[str], list[str]]:
@@ -120,13 +136,84 @@ def contrast_sides(inp) -> tuple[list[str], list[str], list[str]]:
     return [inp.prompt_a], [inp.prompt_b], []
 
 
+def save_directions(inp: DirIn, layers, site, meanA, keptA, meanB, keptB, ds, n, method):
+    """Save one direction per layer from the two sides (means, and one row per example) -> (result without the token
+    table, the main layer's unit direction)."""
+    n_a, n_b = n
+    prev = db.list_artifacts("vector")
+    per = {}
+    for L in layers:
+        ha, hb = keptA[L], keptB[L]
+        raw = meanA[L] - meanB[L]
+        u = unit(raw)
+        vec = u if inp.normalise else raw
+        nm = inp.name if len(layers) == 1 else f"{inp.name}_L{L}"
+        aid = save_vector(nm, vec, {"layer": L, "site": site, "method": method, "condition": inp.condition,
+                                    "datasets": ds, "n_a": n_a, "n_b": n_b, "normalised": inp.normalise,
+                                    "raw_norm": float(raw.norm())})
+        pa, pb = (ha @ u).tolist(), (hb @ u).tolist()
+        ma, mb = sum(pa) / len(pa), sum(pb) / len(pb)
+        var = lambda x, m: sum((v - m) ** 2 for v in x) / max(len(x) - 1, 1)
+        pooled = math.sqrt((var(pa, ma) + var(pb, mb)) / 2) or 1e-8
+        allv = sorted(set(pa + pb))
+        acc = max(((sum(v >= t for v in pa) + sum(v < t for v in pb)) / (len(pa) + len(pb))) for t in allv)   # best-threshold accuracy (A above B)
+        dprime = (ma - mb) / pooled if min(len(pa), len(pb)) > 1 else None    # needs spread: >1 example per side
+        per[L] = dict(aid=aid, u=u, raw=raw, pa=pa, pb=pb, ma=ma, mb=mb, acc=acc, dprime=dprime)
+    # the first (requested) layer drives the detail view; with several layers a per-layer summary comes with it
+    main = inp.layer
+    m = per[main]; aid, u, raw, pa, pb, ma, mb, acc, dprime = (m[k] for k in ("aid", "u", "raw", "pa", "pb", "ma", "mb", "acc", "dprime"))
+    fig = {"data": [{"type": "histogram", "x": pa, "name": "A", "opacity": 0.6, "nbinsx": 40},
+                    {"type": "histogram", "x": pb, "name": "B", "opacity": 0.6, "nbinsx": 40}],
+           "layout": {"title": {"text": f"Projection onto direction (layer {main}, {site})"}, "barmode": "overlay",
+                      "xaxis": {"title": {"text": "projection"}}, "yaxis": {"title": {"text": "count"}},
+                      "margin": {"l": 60, "r": 20, "t": 40, "b": 50}}}
+    cos = None
+    cmp_txt = ""
+    if inp.compare_to:
+        try:
+            if inp.compare_to == "previous":
+                other = load_vector(prev[0]["id"]) if prev else None   # list_artifacts is newest-first
+            else:
+                other = resolve_direction(inp.compare_to, inp.pasted, width=u.numel())
+            if other is not None:
+                cos = float(unit(u) @ unit(other))
+                cmp_txt = f"; cosine with {inp.compare_to}: {cos:.3f}"
+        except Exception as e:
+            cmp_txt = f"; compare failed: {e}"
+    plots, tables = [fig], {}
+    multi = ""
+    if len(layers) > 1:
+        ds_ = [per[L]["dprime"] for L in layers]
+        plots.append(P.lines({"d' (separation)": ds_, "best-threshold accuracy": [per[L]["acc"] for L in layers]}, x=layers,
+                             title="Separation per layer (pick the layer where it peaks)", xlabel="layer", ylabel="d' / accuracy"))
+        tables = {"table2": P.table(["layer", "vector id", "d'", "accuracy", "raw norm"],
+                                    [[L, f"vector:{per[L]['aid']}", None if per[L]["dprime"] is None else round(per[L]["dprime"], 3),
+                                      round(per[L]["acc"], 3), round(float(per[L]["raw"].norm()), 2)] for L in layers])}
+        best = max(layers, key=lambda L: per[L]["dprime"] if per[L]["dprime"] is not None else -1)
+        multi = f" {len(layers)} layers saved ({layers[0]}-{layers[-1]}); best d' at layer {best} (vector #{per[best]['aid']})."
+    return {"text": f"saved vector #{aid} (layer {main}, raw norm {float(raw.norm()):.2f}); "
+                    + (f"separation d'={dprime:.2f}, best-threshold accuracy {acc:.2f}" if dprime is not None else
+                     f"separation {ma - mb:.2f} (one example per side: d' needs more)") + cmp_txt + multi,
+            "plots": plots,
+            **tables,
+            "data": {"artifact": aid, "direction": f"vector:{aid}", "dprime": dprime, "accuracy": acc,
+                     "mean_a": ma, "mean_b": mb, "cosine": cos, "raw_norm": float(raw.norm()),
+                     "layers": {str(L): {"artifact": per[L]["aid"], "direction": f"vector:{per[L]['aid']}", "dprime": per[L]["dprime"],
+                                         "accuracy": per[L]["acc"]} for L in layers}},
+            "artifacts": [per[L]["aid"] for L in layers]}, u
+
+
 @tool("make_direction", "Steer", "Make direction",
       "Difference-of-means direction (A - B) from a contrast dataset, two datasets or two prompts; saved as a vector.",
-      DirIn, long=True)
+      DirIn, long=True, kinds=KINDS, video=False, text=True)
 def make_direction(inp: DirIn, ctx):
+    SESSION.require()
     site = _site(inp.site)
-    A, B, ds = contrast_sides(inp)
     layers = sorted({inp.layer} | (set(parse_layers(inp.more_layers)) if inp.more_layers.strip() else set()))
+    if SESSION.kind in PICTURE:
+        from . import steer_pictures
+        return steer_pictures.make_direction(inp, ctx, layers, site)
+    A, B, ds = contrast_sides(inp)
     import random
     KEEP = 2000                      # rows per side kept for d' / accuracy; the direction itself uses every row (running sums)
     rng = random.Random(0)
@@ -146,33 +233,7 @@ def make_direction(inp: DirIn, ctx):
     with condition(inp.condition):
         meanA, keptA = collect(A, "A")
         meanB, keptB = collect(B, "B")
-    prev = db.list_artifacts("vector")
-    per = {}
-    for L in layers:
-        ha, hb = keptA[L], keptB[L]
-        raw = meanA[L] - meanB[L]
-        u = _unit(raw)
-        vec = u if inp.normalise else raw
-        nm = inp.name if len(layers) == 1 else f"{inp.name}_L{L}"
-        aid = save_vector(nm, vec, {"layer": L, "site": site, "method": f"mean_diff/{inp.position}", "condition": inp.condition,
-                                    "datasets": ds, "n_a": len(A), "n_b": len(B), "normalised": inp.normalise,
-                                    "raw_norm": float(raw.norm())})
-        pa, pb = (ha @ u).tolist(), (hb @ u).tolist()
-        ma, mb = sum(pa) / len(pa), sum(pb) / len(pb)
-        var = lambda x, m: sum((v - m) ** 2 for v in x) / max(len(x) - 1, 1)
-        pooled = math.sqrt((var(pa, ma) + var(pb, mb)) / 2) or 1e-8
-        allv = sorted(set(pa + pb))
-        acc = max(((sum(v >= t for v in pa) + sum(v < t for v in pb)) / (len(pa) + len(pb))) for t in allv)   # best-threshold accuracy (A above B)
-        dprime = (ma - mb) / pooled if min(len(pa), len(pb)) > 1 else None    # needs spread: >1 example per side
-        per[L] = dict(aid=aid, u=u, raw=raw, pa=pa, pb=pb, ma=ma, mb=mb, acc=acc, dprime=dprime)
-    # the first (requested) layer drives the detail view; with several layers a per-layer summary comes with it
-    main = inp.layer
-    m = per[main]; aid, u, raw, pa, pb, ma, mb, acc, dprime = (m[k] for k in ("aid", "u", "raw", "pa", "pb", "ma", "mb", "acc", "dprime"))
-    fig = {"data": [{"type": "histogram", "x": pa, "name": "A", "opacity": 0.6, "nbinsx": 40},
-                    {"type": "histogram", "x": pb, "name": "B", "opacity": 0.6, "nbinsx": 40}],
-           "layout": {"title": {"text": f"Projection onto direction (layer {main}, {site})"}, "barmode": "overlay",
-                      "xaxis": {"title": {"text": "projection"}}, "yaxis": {"title": {"text": "count"}},
-                      "margin": {"l": 60, "r": 20, "t": 40, "b": 50}}}
+    res, u = save_directions(inp, layers, site, meanA, keptA, meanB, keptB, ds, (len(A), len(B)), f"mean_diff/{inp.position}")
     # unembedding view of the direction
     with torch.no_grad():
         W = SESSION.unembed.weight.detach().float().cpu()
@@ -182,41 +243,8 @@ def make_direction(inp: DirIn, ctx):
     dec = lambda i: SESSION.tok.decode([int(i)])
     rows_t = [[r + 1, dec(top.indices[r]), round(float(top.values[r]), 3), dec(bot.indices[r]), round(-float(bot.values[r]), 3)]
               for r in range(k)]
-    cos = None
-    cmp_txt = ""
-    if inp.compare_to:
-        try:
-            if inp.compare_to == "previous":
-                other = load_vector(prev[0]["id"]) if prev else None   # list_artifacts is newest-first
-            else:
-                other = resolve_direction(inp.compare_to, inp.pasted)
-            if other is not None:
-                cos = float(_unit(u) @ _unit(other))
-                cmp_txt = f"; cosine with {inp.compare_to}: {cos:.3f}"
-        except Exception as e:
-            cmp_txt = f"; compare failed: {e}"
-    plots, tables = [fig], {}
-    multi = ""
-    if len(layers) > 1:
-        ds_ = [per[L]["dprime"] for L in layers]
-        plots.append(P.lines({"d' (separation)": ds_, "best-threshold accuracy": [per[L]["acc"] for L in layers]}, x=layers,
-                             title="Separation per layer (pick the layer where it peaks)", xlabel="layer", ylabel="d' / accuracy"))
-        tables = {"table2": P.table(["layer", "vector id", "d'", "accuracy", "raw norm"],
-                                    [[L, f"vector:{per[L]['aid']}", None if per[L]["dprime"] is None else round(per[L]["dprime"], 3),
-                                      round(per[L]["acc"], 3), round(float(per[L]["raw"].norm()), 2)] for L in layers])}
-        best = max(layers, key=lambda L: per[L]["dprime"] if per[L]["dprime"] is not None else -1)
-        multi = f" {len(layers)} layers saved ({layers[0]}-{layers[-1]}); best d' at layer {best} (vector #{per[best]['aid']})."
-    return {"text": f"saved vector #{aid} (layer {main}, raw norm {float(raw.norm()):.2f}); "
-                    + (f"separation d'={dprime:.2f}, best-threshold accuracy {acc:.2f}" if dprime is not None else
-                     f"separation {ma - mb:.2f} (one example per side: d' needs more)") + cmp_txt + multi,
-            "plots": plots,
-            "table": P.table(["rank", "top token (+dir)", "logit", "bottom token (-dir)", "logit"], rows_t),
-            **tables,
-            "data": {"artifact": aid, "direction": f"vector:{aid}", "dprime": dprime, "accuracy": acc,
-                     "mean_a": ma, "mean_b": mb, "cosine": cos, "raw_norm": float(raw.norm()),
-                     "layers": {str(L): {"artifact": per[L]["aid"], "direction": f"vector:{per[L]['aid']}", "dprime": per[L]["dprime"],
-                                         "accuracy": per[L]["acc"]} for L in layers}},
-            "artifacts": [per[L]["aid"] for L in layers]}
+    res["table"] = P.table(["rank", "top token (+dir)", "logit", "bottom token (-dir)", "logit"], rows_t)
+    return res
 
 
 # =====================================================================
@@ -231,13 +259,18 @@ class CurveIn(BaseModel):
                        json_schema_extra={"curve_editor": True})
     units: Literal["abs", "norm"] = Field("abs", description="norm: multiply by the mean base residual norm at that layer")
     mode: Literal["add", "set"] = "add"
-    compensate: bool = Field(True, description="add mode: subtract what earlier layers' adds already carried forward", json_schema_extra={"show_if": {"mode": ["add"]}})
-    positions: str = Field("last", description="all | last | prompt | gen | 3,4,-1")
-    prompt: str = Field("I think the weather today is", json_schema_extra={"multiline": True})
-    chat: bool = False
-    max_new_tokens: int = 40
+    compensate: bool = Field(True, description="add mode: subtract what earlier layers' adds already carried forward",
+                             json_schema_extra={"show_if": {"mode": ["add"]}, **_LM})
+    positions: str = Field("last", description="all | last | prompt | gen | 3,4,-1. Pictures: last or blank = the whole picture")
+    prompt: str = Field("I think the weather today is", json_schema_extra={"multiline": True, "picture_default": "a red apple on a wooden table"})
+    chat: bool = Field(False, json_schema_extra=_LM)
+    max_new_tokens: int = Field(40, json_schema_extra=_LM)
     push_to_stack: bool = True
     label: str = "steer"
+    seed: int = _SEED
+    steps: int = _STEPS
+    size: int = _SIZE
+    guidance: float = _GUIDANCE
 
 
 def _norm_ref(base: dict, layers, idx) -> dict:
@@ -249,7 +282,7 @@ def _norm_ref(base: dict, layers, idx) -> dict:
     return out
 
 
-def _make_ivs(mode, layers, coefs, u, pos, label):
+def make_ivs(mode, layers, coefs, u, pos, label):
     kind, key = ("add", "coef") if mode == "add" else ("set_proj", "value")
     tag = "add" if mode == "add" else "set"
     return [Intervention(kind, l, SITE, pos, {"vector": u, key: float(c)}, f"{label} {tag}@{l}")
@@ -258,10 +291,14 @@ def _make_ivs(mode, layers, coefs, u, pos, label):
 
 @tool("steer_curve", "Steer", "Steer with a per-layer curve",
       "Add (or set) a direction over several layers so the residual projection moves by the requested curve; "
-      "compensates the carry-forward double counting. Pushes interventions to the stack.",
-      CurveIn, long=True)
+      "compensates the carry-forward double counting. Pushes interventions to the stack. On image models: the picture before and after.",
+      CurveIn, long=True, kinds=KINDS, video=False)
 def steer_curve(inp: CurveIn, ctx):
-    u = _unit(resolve_direction(inp.direction, inp.pasted))
+    SESSION.require()
+    if SESSION.kind in PICTURE:
+        from . import steer_pictures
+        return steer_pictures.steer_curve(inp, ctx)
+    u = unit(resolve_direction(inp.direction, inp.pasted))
     layers = sorted(parse_layers(inp.layers))
     pos = parse_positions(inp.positions, roles=False)
     req = parse_curve(inp.curve, len(layers))
@@ -276,7 +313,7 @@ def steer_curve(inp: CurveIn, ctx):
     base_proj = [_proj_mean(base[l], u, idx) for l in allL]
 
     def achieved(coefs):
-        ivs = _make_ivs(inp.mode, layers, coefs, u, pos, "tmp")
+        ivs = make_ivs(inp.mode, layers, coefs, u, pos, "tmp")
         a = _acts(text, allL, extra=ivs)
         return [_proj_mean(a[l], u, idx) for l in allL]
 
@@ -286,7 +323,7 @@ def steer_curve(inp: CurveIn, ctx):
     else:
         coefs = []
         for i, l in enumerate(ctx.progress(layers, desc="calibrate")):
-            ivs = _make_ivs("add", layers[:i], coefs, u, pos, "cal")
+            ivs = make_ivs("add", layers[:i], coefs, u, pos, "cal")
             a = _acts(text, [l], extra=ivs)
             present = _proj_mean(a[l], u, idx) - base_proj[l]
             coefs.append(req[i] - present)
@@ -314,7 +351,7 @@ def steer_curve(inp: CurveIn, ctx):
     fig["data"][0]["marker"] = {"size": 11, "symbol": "x"}
 
     # ---- generation ----
-    ivs = _make_ivs(inp.mode, layers, coefs, u, pos, inp.label)
+    ivs = make_ivs(inp.mode, layers, coefs, u, pos, inp.label)
     ctx.log("generating base / steered ...")
     g_base = generate(inp.prompt, inp.max_new_tokens, use_stack=False, chat=inp.chat)
     g_steer = generate(inp.prompt, inp.max_new_tokens, use_stack=False, chat=inp.chat, extra=ivs)
@@ -347,18 +384,28 @@ class SweepIn(BaseModel):
     coefs: str = Field("-0.5,-0.25,0,0.25,0.5", description="coefficients to sweep")
     units: Literal["abs", "norm"] = Field("norm", description="norm: coef x mean base residual norm at that layer")
     positions: str = "last"
-    prompt: str = Field("I think the weather today is", json_schema_extra={"multiline": True})
-    chat: bool = False
-    max_new_tokens: int = 30
-    target: str = Field("", description="optional target string: plot its first-token probability per coefficient")
+    prompt: str = Field("I think the weather today is", json_schema_extra={"multiline": True, "picture_default": "a red apple on a wooden table"})
+    chat: bool = Field(False, json_schema_extra=_LM)
+    max_new_tokens: int = Field(30, json_schema_extra=_LM)
+    target: str = Field("", description="optional target string: plot its first-token probability per coefficient",
+                        json_schema_extra=_LM)
     include_stack: bool = Field(False, description="keep the current stack active underneath the sweep")
+    seed: int = _SEED
+    steps: int = _STEPS
+    size: int = _SIZE
+    guidance: float = _GUIDANCE
 
 
 @tool("steer_sweep", "Steer", "Steering sweep",
-      "Generate once per coefficient (temporary adds, not pushed); optional target-token probability curve.",
-      SweepIn, long=True)
+      "Generate once per coefficient (temporary adds, not pushed); optional target-token probability curve. "
+      "On image models: one picture per coefficient, side by side.",
+      SweepIn, long=True, kinds=KINDS, video=False)
 def steer_sweep(inp: SweepIn, ctx):
-    u = _unit(resolve_direction(inp.direction, inp.pasted))
+    SESSION.require()
+    if SESSION.kind in PICTURE:
+        from . import steer_pictures
+        return steer_pictures.steer_sweep(inp, ctx)
+    u = unit(resolve_direction(inp.direction, inp.pasted))
     layers = sorted(parse_layers(inp.layers))
     pos = parse_positions(inp.positions, roles=False)
     coefs = [float(x) for x in inp.coefs.replace(" ", "").split(",") if x]
@@ -388,15 +435,24 @@ def steer_sweep(inp: SweepIn, ctx):
 # 4. edit_effect
 # =====================================================================
 class EffectIn(BaseModel):
-    prompt: str = Field("The capital of France is", json_schema_extra={"multiline": True})
-    chat: bool = False
-    top_k: int = 10
+    prompt: str = Field("The capital of France is", json_schema_extra={"multiline": True, "picture_default": "a red apple on a wooden table"})
+    chat: bool = Field(False, json_schema_extra=_LM)
+    top_k: int = Field(10, json_schema_extra=_LM)
+    seed: int = _SEED
+    steps: int = _STEPS
+    size: int = _SIZE
+    guidance: float = _GUIDANCE
 
 
 @tool("edit_effect", "Steer", "What did the stack do?",
-      "Next-token distribution base vs current stack: top-k, KL(base||edited), per-layer residual change norm.",
-      EffectIn)
+      "Next-token distribution base vs current stack: top-k, KL(base||edited), per-layer residual change norm. "
+      "On image models: the picture with and without the stack.",
+      EffectIn, kinds=KINDS, video=False)
 def edit_effect(inp: EffectIn, ctx):
+    SESSION.require()
+    if SESSION.kind in PICTURE:
+        from . import steer_pictures
+        return steer_pictures.edit_effect(inp, ctx)
     nL = SESSION.n_layers
     cap = [(l, SITE) for l in range(nL)]
     lb, cb, toks = forward(inp.prompt, use_stack=False, capture=cap, chat=inp.chat)

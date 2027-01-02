@@ -83,7 +83,7 @@ export function parseId(id) {
   const [kind, a, ...rest] = String(id).split(':');
   if (kind === 'mod') return {kind, layer: +a, path: rest.join(':')};
   if (kind === 'resid') return {kind, layer: +a};
-  if (kind === 'part') return {kind, part: a, i: rest.length ? +rest[0] : null};     // 'part:text', 'part:vae:3' (js/parts.js)
+  if (kind === 'part') return {kind, part: a, i: rest.length ? +rest[0] : null, mod: rest.slice(1).join(':') || null};     // 'part:text', 'part:vae:3' (js/parts.js)
   if (kind === 'vis') return {kind, vl: +a, path: rest.join(':')};      // vision-encoder block (VLMs): 'vis:5' or 'vis:5:self_attn.q_proj'; 'vproj' = the projector
   if (['iv', 'art', 'run'].includes(kind)) return {kind, id: +a};
   if (kind === 'tool') return {kind, name: a};
@@ -92,9 +92,87 @@ export function parseId(id) {
 
 /** Where a stack edit sits, as a short label: "L5" (language-model layer), "V5" (vision block), "proj" (the projector). Text-only models always get "L<n>". */
 export const modelKind = () => store.state.model?.kind || (store.state.model?.vlm ? 'vlm' : 'lm');
+/** Which side's form fields apply (a schema field's "on"): 'lm', 'picture' (image UNet, image transformer) or neither. */
+export const modelSide = () => ({lm: 'lm', vlm: 'lm', unet: 'picture', dit: 'picture'})[modelKind()];
+export const otherSide = p => !!p?.on && p.on !== modelSide();
+/** Layers (first and last) a trained artifact reads or writes, from its metadata. */
+export function artLayers(a) {
+  const m = a.meta || {}, l = m.layers;
+  if (a.type === 'crosscoder') return (m.sources || []).map(s => +(Array.isArray(s) ? s[0] : typeof s === 'string' ? parseInt(s, 10) : s.layer));
+  if (a.type === 'clt') { const ns = Array.isArray(l) ? l.map(Number) : String(l || '').split(/[-,\s]+/).map(Number); return ns.length ? Array.from({length: Math.max(...ns) - Math.min(...ns) + 1}, (_, i) => Math.min(...ns) + i) : []; }
+  return [m.layer, m.out_layer].filter(x => x != null && +x >= 0).map(Number);
+}
+/** 'D0.0, M.0': where a UNet's trained block sits (its units are named, and the UNet view lists it here instead of drawing it). */
+export const unitsText = a => a.model === store.state.model?.source && modelKind() === 'unet' ? [...new Set(artLayers(a))].map(l => unitOf(l)?.label ?? `unit ${l}`).join(', ') : '';
+/** The next or previous layer on the same grid (a UNet unit: same resolution and width), as [first, second]; null = none. */
+function neighbours(L) {
+  const ls = store.state.structure?.layers || [], same = (a, b) => ls[a] && ls[b] && (!ls[a].unit || ['res', 'ch_out'].every(k => ls[a].unit[k] === ls[b].unit?.[k]));
+  return same(L, L + 1) ? [L, L + 1] : same(L - 1, L) ? [L - 1, L] : null;
+}
+/** On an image model: the dataset a block was trained on, for the tools that measure its features. */
+export const trainedOn = a => modelSide() === 'picture' && a.meta?.dataset ? {dataset: a.meta.dataset} : {};
+/** Training a block at (L, site), and the tools of the blocks already trained there. `group` = the fold the button goes into. */
+function coderActions(L, site) {
+  const unet = modelKind() === 'unet', src = store.state.model.source, mine = type => (store.state.artifacts?.[type] || []).filter(a => a.model === src && artLayers(a).includes(L)).sort((a, b) => b.id - a.id);
+  const vaeSite = unet ? 'block_out' : ['resid_post', 'attn_out', 'mlp_out'].includes(site) ? site : null, near = neighbours(L);
+  const train = (tool, inputs) => ({tool, group: 'Train a block here', inputs}), use = (tool, inputs, label) => ({tool, group: 'Trained blocks here', inputs, label});
+  const stack = (label, inputs) => ({tool: 'stack_add', label, inputs: {steps: '', ...inputs}});
+  const [tc] = mine('transcoder'), [cc] = mine('crosscoder'), [clt] = mine('clt'), [vae] = mine('vae'), [sae] = mine('sae');
+  const onePoint = vae && (!vae.meta.out_site || ['same', vae.meta.in_site].includes(vae.meta.out_site)) && !(vae.meta.out_layer >= 0 && vae.meta.out_layer != vae.meta.layer);
+  return [train('train_transcoder', {layer: L}), ...(vaeSite ? [train('train_vae', {layer: L, in_site: vaeSite, out_site: 'same'}), train('vae_size_sweep', {layer: L, in_site: vaeSite, out_site: 'same'})] : []),
+    ...(near ? [train('train_crosscoder', {sources: near.map(l => `${l} ${unet ? 'block_out' : 'resid_post'} base`).join('\n')}), train('train_clt', {layers: near.join('-')})] : []),
+    ...(sae ? [use('sae_feature_report', {sae: sae.id, ...trainedOn(sae)})] : []),
+    ...(tc ? [use('transcoder_features', {transcoder: tc.id, ...trainedOn(tc)}), stack(`Stack: replace with transcoder #${tc.id}`, {kind: 'tc_replace', transcoder: tc.id})] : []),
+    ...(cc ? [use('crosscoder_features', {crosscoder: cc.id})] : []),
+    ...(clt ? [use('clt_features', {clt: clt.id}), use('clt_feature_report', {clt: clt.id, layer: L, ...trainedOn(clt)}), stack(`Stack: replace with CLT #${clt.id}`, {kind: 'clt_replace', clt: clt.id}),
+      stack(`Stack: clamp a feature of CLT #${clt.id}`, {kind: 'clt_clamp', clt: clt.id, layers: String(L)})] : []),
+    ...(vae ? [use('stack_vae', {vae: vae.id}), use('vae_trajectory', {vae: vae.id}), ...(onePoint ? [use('vae_steer', {vae: vae.id}), use('latent_map', {vae: vae.id})] : []),
+      use('compare_coders', {vae: vae.id, sae: 0, transcoder: 0})] : [])];
+}
+/** The tools that work at one point (layer, site) of a picture model, as inspector actions. The ones of a trained artifact once one exists at that layer. */
+export function pointActions(L, site) {
+  if (modelSide() !== 'picture' || store.state.model?.video) return [];
+  const dirSite = {block_in: 'resid_pre', block_out: 'resid_post', res_out: 'mlp_out', resid_post: 'resid_post', attn_out: 'attn_out', mlp_out: 'mlp_out'}[site];
+  const saes = (store.state.artifacts?.sae || []).filter(a => a.model === store.state.model.source && +a.meta?.layer === L).sort((a, b) => b.id - a.id);
+  const sae = saes.find(a => a.meta.site === site) || saes[0];
+  return [{tool: 'collect_activations', inputs: {layer: L, site}},
+    ...(dirSite ? [{tool: 'make_direction', inputs: {layer: L, site: dirSite}}, {tool: 'steer_sweep', inputs: {layers: String(L)}}, {tool: 'steer_curve', inputs: {layers: String(L)}}] : []),
+    ...(sae ? [{tool: 'feature_browser', inputs: {sae: sae.id, acts: sae.meta.acts_artifact}}, {tool: 'feature_search', inputs: {sae: sae.id}},
+      {tool: 'stack_add', label: `Stack: clamp a feature of SAE #${sae.id}`, inputs: {kind: 'sae_clamp', sae: sae.id, layers: String(L), site: sae.meta.site, steps: ''}}] : []),
+    ...coderActions(L, site), ...circuitActions(L, site), ...weightActions(L)];
+}
+/** The weight tools and the rotation of one layer of a picture model; landscapes only on a UNet (a compressed transformer's weights are never written). */
+function weightActions(L) {
+  const layers = String(L), act = (tool, inputs, note) => ({tool, group: 'Weights and comparison', inputs, note});
+  return [...(modelKind() === 'unet' ? [act('perturb_landscape', {layers})] : []), act('weight_direction', {layers}), act('weight_compare', {layers, detail_layer: L}),
+    act('fit_rotation', {layers}, 'model_a = base and model_b = current compare the model without and with the Stack: with an empty Stack the two are the same.')];
+}
+/** The circuit tools and views at (L, site) of a picture model, with the layer filled in; only those that can work there. */
+function circuitActions(L, site) {
+  const unet = modelKind() === 'unet', text = !unet || !!store.state.model.text, sites = unitOf(L)?.sites || [], src = store.state.model.source;
+  const attn = unet ? sites.includes('attn_out') && !['res_out', 'cross_out', 'ff_out'].includes(site) : !['mlp_out', 'cross_out'].includes(site);
+  const neurons = unet && sites.includes('res_out') && !['attn_out', 'cross_out', 'ff_out'].includes(site);     // gradients: UNets only
+  const layers = String(L), act = (tool, inputs) => ({tool, group: 'Circuits and views', inputs});
+  const analysis = text ? 'activation_patching' : attn ? 'head_ablation_scan' : neurons ? 'neuron_attribution' : null;
+  const mine = type => (store.state.artifacts?.[type] || []).filter(a => a.model === src).sort((a, b) => b.id - a.id);
+  const at = a => artLayers(a)[0], dicts = [...mine('sae'), ...mine('transcoder')], here = dicts.filter(a => at(a) === L);
+  const later = here.length && dicts.find(a => at(a) > L), earlier = here.length && dicts.find(a => at(a) < L);
+  const pair = later ? [here[0], later] : earlier ? [earlier, here[0]] : null;
+  const clt = mine('clt').find(a => artLayers(a).length > 1 && artLayers(a).includes(L)), cl = clt && artLayers(clt);
+  const graph = mine('graph').find(a => a.meta?.picture && [a.meta.src_layer, a.meta.dst_layer].includes(L));
+  return [...(text ? [act('activation_patching', {layers, site})] : []), ...(text && unet ? [act('attribution_patching', {layers, site})] : []),
+    ...(attn ? [act('attention', {layer: L}), act('head_ablation_scan', {layers}), act('stack_head_curve', {layer: L})] : []),
+    ...(neurons ? [act('neuron_attribution', {layers})] : []),
+    act('circuit_graph', {min_layer: L}), ...(analysis ? [act('circuit_diff', {layers, analysis, ...(text ? {site} : {})})] : []),
+    ...(pair ? [act('feature_graph', {src_sae: pair[0].id, dst_sae: pair[1].id})] : []),
+    ...(clt ? [act('clt_graph', {clt: clt.id, src_layer: L < cl.at(-1) ? L : cl[0], dst_layer: cl.at(-1)})] : []),
+    ...(graph ? [act('graph_edit', {graph: graph.id})] : []),
+    act('layer_stats', {}), act('activation_pca_3d', {layers}), act('layer_trajectory_3d', {along: 'steps', layer: L})];
+}
 /** Does this tool work on the loaded kind of model? ('lm' covers text and vision-language models) */
 export const kindOk = t => (!t?.kinds || t.kinds.includes(['unet', 'file', 'image_vae', 'dit'].includes(modelKind()) ? modelKind() : 'lm'))
   && !(t?.text && modelKind() === 'unet' && !store.state.model?.text)      // the prompt tools: text-guided UNets only
+  && !(store.state.model?.video && t?.schema?.properties?.seed?.on === 'picture')       // made through pictures: not for video models
   && (t?.video == null || modelKind() !== 'dit' || t.video === !!store.state.model?.video);     // dit: some tools are for videos or for pictures only
 /** The "layers" are named units (image UNet, image VAE). */
 export const hasUnits = s => ['unet', 'image_vae'].includes(s?.kind);
@@ -162,7 +240,7 @@ export async function loadArtifacts() {
   const gone = store.state.overlays.filter(o => o.kind === 'art' && !knownIds.has(o.id));
   if (gone.length) { store.state.overlays = store.state.overlays.filter(o => !gone.includes(o)); store.emit('overlays', store.state.overlays); }
   fresh.forEach(a => store.state.shown.add(a.id));     // a newly built transcoder/SAE/crosscoder/graph appears in the scene by itself
-  const freshRot = knownIds0 ? all.filter(a => !knownIds0.has(a.id) && a.type === 'rotation') : [];     // so does a new rotation (a saved trajectory set is drawn by the code that saved it)
+  const freshRot = knownIds0 && !hasUnits(store.state.structure) ? all.filter(a => !knownIds0.has(a.id) && a.type === 'rotation') : [];     // so does a new rotation (a saved trajectory set is drawn by the code that saved it)
   freshRot.forEach(a => store.overlayAdd('art', a.id));
   store.set('artifacts', by);
   if (fresh.length || freshRot.length) store.emit('newArtifacts', [...fresh, ...freshRot]);

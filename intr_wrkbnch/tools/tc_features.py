@@ -18,44 +18,56 @@ Needs the model loaded. Reads every site the dictionary needs in one pass over t
 """
 from __future__ import annotations
 
+import tempfile
 import time
 from collections import Counter
+from pathlib import Path
 
 import torch
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from ..core import coders as C
 from ..core import features as F
 from ..core import scorers as R
 from ..core import datasets as D
+from ..core import picture_acts as PA
+from ..core import pictures as PI
 from ..core import visacts as VA
 from ..core import plots as P
 from ..core.hooks import STACK
 from ..core.registry import tool
 from ..core.session import SESSION
 from ..core.structure import moe_router
-from .sae_tools import _clean
+from .sae_tools import KINDS, LM, PICTURE, _PictureIn, _clean, _picture, picture_feature
+from .stack import parse_steps
 
 GROUP = "Coders"
 
 
-class FeatureIn(BaseModel):
+class FeatureIn(_PictureIn):
     dataset: str = Field("corpus_mix", description="text to measure on (a corpus; use the kind of text the dictionary was trained on); "
-                                                   "for a vision-encoder dictionary an image dataset (the top pictures are drawn with the patch outlined)",
-                         json_schema_extra={"choices": "datasets"})
+                                                   "for a vision-encoder dictionary an image dataset (the top pictures are drawn with the patch outlined); "
+                                                   "on an image model each text is a prompt",
+                         json_schema_extra={"choices": "datasets", "picture_default": "picture_prompts"})
     features: str = Field("top", description="'top' = the n most active features; 'separating' = the n that differ most between "
                                             "harmful and harmless prompts; or ids like '12, 407, 1999'")
-    n: int = Field(10, description="features shown when features='top'")
-    max_texts: int = Field(300, description="texts to run through the model")
-    max_length: int = 64
+    n: int = Field(10, description="features shown when features='top' (6 on an image model)", json_schema_extra={"picture_default": 6})
+    max_texts: int = Field(300, description="texts to run through the model (on an image model: pictures to make, 16 unless set; each "
+                                                  "takes seconds, and more at a larger size)",
+                           json_schema_extra={"picture_default": 16})
+    max_length: int = Field(64, json_schema_extra=LM)
     examples: int = Field(5, description="strongest contexts shown per feature")
     ablate: bool = Field(True, description="measure the effect of switching each feature off in the real model")
-    ablate_texts: int = Field(6, description="texts per feature used for the ablation (the ones where it fires most)")
-    routing: bool = Field(True, description="MoE models: expert routing on the tokens where each feature fires")
+    ablate_texts: int = Field(6, description="texts per feature used for the ablation (the ones where it fires most). On an image "
+                                             "model each is one more picture per feature, the slowest part: 1 unless set",
+                              json_schema_extra={"picture_default": 1})
+    routing: bool = Field(True, description="MoE models: expert routing on the tokens where each feature fires", json_schema_extra=LM)
     use_stack: bool = Field(False, description="run the model with the current stack edits during ablation")
-    harmful: str = Field("train_harm", description="used when features='separating'", json_schema_extra={"choices": "datasets"})
-    harmless: str = Field("train_safe", description="used when features='separating'", json_schema_extra={"choices": "datasets"})
-    n_prompts: int = Field(100, description="prompts per class when features='separating'")
+    harmful: str = Field("train_harm", description="used when features='separating'", json_schema_extra={"choices": "datasets", **LM})
+    harmless: str = Field("train_safe", description="used when features='separating'", json_schema_extra={"choices": "datasets", **LM})
+    n_prompts: int = Field(100, description="prompts per class when features='separating'", json_schema_extra=LM)
+    size: int = Field(0, ge=0, description="side of the pictures in pixels (0 = 256 or smaller; a UNet without a prompt ignores it). "
+                                           "Larger is much slower", json_schema_extra=PICTURE)
 
 
 class TFIn(FeatureIn):
@@ -107,23 +119,163 @@ def _routing_pass(texts_ids, layer: int, top_k: int, max_length: int):
 
 @tool("transcoder_features", GROUP, "Transcoder features",
       "Per-feature view of a transcoder: activation magnitude, top tokens and contexts, reconstruction contribution, "
-      "ablation effect in the real model, and (MoE) expert routing.", TFIn, needs_model=True, long=True)
+      "ablation effect in the real model, and (MoE) expert routing.", TFIn, needs_model=True, long=True, kinds=KINDS)
 def transcoder_features(inp: TFIn, ctx):
     return _report(inp.transcoder, "transcoder", -1, inp, ctx)
 
 
 @tool("sae_feature_report", GROUP, "SAE feature report",
       "Per-feature view of an SAE: activation magnitude, top tokens and contexts, reconstruction contribution, "
-      "ablation effect in the real model, and (MoE) expert routing.", SFIn, needs_model=True, long=True)
+      "ablation effect in the real model, and (MoE) expert routing.", SFIn, needs_model=True, long=True, kinds=KINDS)
 def sae_feature_report(inp: SFIn, ctx):
     return _report(inp.sae, "sae", -1, inp, ctx)
 
 
 @tool("clt_feature_report", GROUP, "CLT feature report",
       "Per-feature view of one source layer of a cross-layer transcoder: the same five measures, counted over every "
-      "layer the feature writes to.", CFIn, needs_model=True, long=True)
+      "layer the feature writes to.", CFIn, needs_model=True, long=True, kinds=KINDS)
 def clt_feature_report(inp: CFIn, ctx):
     return _report(inp.clt, "clt", inp.layer, inp, ctx)
+
+
+@torch.no_grad()
+def _pass_stats(coder, chunk, N: int):
+    """Every feature's firing count, summed and largest activation; explained variance of the full reconstruction."""
+    d_sae = coder.n_features
+    cnt = torch.zeros(d_sae); tot = torch.zeros(d_sae); mx = torch.zeros(d_sae)
+    ysum = [0.0] * len(coder.out_keys)
+    for i in range(0, N, 2048):
+        cap = chunk(i)
+        z = coder.encode(cap[coder.in_key]).float()
+        cnt += (z > 0).sum(0).cpu(); tot += z.sum(0).cpu(); mx = torch.maximum(mx, z.max(0).values.cpu())
+        for o, k in enumerate(coder.out_keys):
+            ysum[o] = ysum[o] + cap[k].sum(0)
+    var_tot, err_full = 0.0, 0.0
+    for i in range(0, N, 2048):
+        for o, (y, yh) in enumerate(coder.reconstruct(chunk(i))):
+            var_tot += float(((y - ysum[o] / N) ** 2).sum()); err_full += float(((y - yh) ** 2).sum())
+    return cnt, tot, mx, 1 - err_full / var_tot, var_tot
+
+
+@torch.no_grad()
+def _pass_features(coder, chunk, N: int, feats: list[int], var_tot: float):
+    """(activations (N, chosen), explained variance lost when each chosen feature is removed)."""
+    dev = SESSION.device
+    sel = torch.tensor(feats, device=dev)
+    zsel = torch.zeros(N, len(feats))
+    dirs = [torch.stack([coder.write_dir(f, o) for f in feats]).to(dev).float() for o in range(len(coder.out_keys))]   # (nf, d)
+    extra_err = torch.zeros(len(feats))
+    for i in range(0, N, 2048):
+        cap = chunk(i)
+        zf = coder.encode(cap[coder.in_key]).float()[:, sel]                      # (b, nf)
+        zsel[i:i + 2048] = zf.cpu()
+        for o, (y, yh) in enumerate(coder.reconstruct(cap)):
+            resid = y - yh
+            # |resid + z_f d_f|^2 - |resid|^2: what removing feature f adds to the squared error
+            extra_err += (2 * (zf * (resid @ dirs[o].T)) + zf ** 2 * (dirs[o] ** 2).sum(-1)).sum(0).cpu()
+    return zsel, extra_err / var_tot
+
+
+def _given_features(spec: str, d_sae: int) -> list[int]:
+    feats = [int(x) for x in spec.replace(",", " ").split()]
+    bad = [f for f in feats if not 0 <= f < d_sae]
+    if bad:
+        raise ValueError(f"features {bad} out of range 0..{d_sae - 1}")
+    return feats
+
+
+def _picture_report(aid: int, coder, inp: FeatureIn, ctx):
+    """The report for a dictionary of an image model: the strongest pictures with each feature's map, the steps it fires at,
+    the explained variance lost without it and how much the picture changes when it is switched off. No words."""
+    PA.require()
+    keys = coder.keys()
+    for key in {coder.in_key, *coder.out_keys}:
+        PA.check_point(*key)
+    widths = [(SESSION.site_dim(coder.in_key[1], coder.in_key[0]), coder.m.cfg.get("d_in", coder.m.cfg.get("d")))]
+    if widths[0][0] != widths[0][1]:
+        raise ValueError(f"{coder.kind} {aid} reads {widths[0][1]} numbers but layer {coder.in_key[0]} {coder.in_key[1]} of the loaded "
+                         f"model has {widths[0][0]}: it was trained on another model")
+    n = inp.max_texts if "max_texts" in inp.model_fields_set else 16
+    if SESSION.kind == "unet" and not SESSION.is_text:
+        prompts = [""] * n
+    else:
+        prompts = [t for t in D.texts(inp.dataset, n) if t and t.strip()]
+        if not prompts:
+            raise ValueError(f"dataset {inp.dataset!r} has no text")
+    from .vae_tools import n_steps, picture_kw
+    gen = picture_kw(inp)
+    gen["steps"] = n_steps(gen)                     # the same for the reading pass and for the ablation pictures
+    ctx.log(f"making {len(prompts)} pictures and reading {', '.join(f'layer {l} {s_}' for l, s_ in keys)}")
+    cols, refs, info = PA.collect(prompts, keys, record=parse_steps(inp.record), use_stack=False, ctx=ctx, apart=True, **gen)
+    N = len(cols[0])
+    dev = SESSION.device
+    chunk = lambda i: {k: cols[j][i:i + 2048].to(dev).float() for j, k in enumerate(keys)}
+    cnt, tot, mx, ev_full, var_tot = _pass_stats(coder, chunk, N)
+    d_sae, ft = coder.n_features, inp.features.strip().lower()
+    if ft == "top":
+        feats, picked = tot.topk(min(inp.n, d_sae)).indices.tolist(), "the most active"
+    elif ft == "separating":
+        raise ValueError("'separating' compares harmful and harmless text prompts on a language model: use 'top' or feature ids")
+    else:
+        feats, picked = _given_features(inp.features, d_sae), "chosen"
+    zsel, ev_drop = _pass_features(coder, chunk, N, feats, var_tot)
+    notes = [f"{N} places from {len(prompts)} pictures ({info['grid'][0]}x{info['grid'][1]} grid, steps {info['recorded']})"]
+    dead = [f for f in feats if cnt[f] == 0]
+    if dead:
+        notes.append(f"features {dead} never fire on this data: their rows are empty.")
+    pic, step = refs[:, 0].long(), refs[:, 1].long()
+    per, lines, plots, rows = {}, [], [], []
+    plain = {} if inp.use_stack else dict(enumerate(info["pictures"]))       # unedited pictures, each made once for all features
+    with tempfile.TemporaryDirectory() as tmp:
+        from PIL import Image
+        for i, img in enumerate(info["pictures"]):
+            Image.fromarray(img).save(Path(tmp) / f"{i}.png")
+        A = {"meta": info, "text_idx": pic, "step": step, "token_idx": refs[:, 2], "folder": Path(tmp),
+             "pictures": [f"{i}.png" for i in range(len(prompts))], "prompts": prompts}
+        for j, f in enumerate(ctx.progress(feats, total=len(feats), desc="features")):
+            z = zsel[:, j]
+            got, examples = picture_feature(A, z, f, inp.examples)
+            plots += got
+            fires = step[z > 0].bincount(minlength=1)
+            entry = {"freq": float(cnt[f] / N), "mean_active": float(tot[f] / cnt[f].clamp(min=1)), "max": float(mx[f]),
+                     "ev_drop": float(ev_drop[j]), "examples": examples,
+                     "steps": {int(s): int(c) for s, c in enumerate(fires.tolist()) if c}}
+            if inp.ablate and cnt[f] > 0:               # the pictures where it fires most, made again with the feature at 0
+                by_picture = torch.zeros(len(prompts)).index_add_(0, pic, z)
+                best = [i for i in by_picture.argsort(descending=True).tolist() if by_picture[i] > 0][:inp.ablate_texts]
+                iv = coder.clamp(f, 0.0, keep_sink=False, label=f"ablate F{f}")
+                if SESSION.kind == "dit":
+                    iv.positions = "image"
+                change = []
+                for i in best:
+                    shot = lambda extra: PI.render(prompts[i], use_stack=inp.use_stack, extra=extra,
+                                                   **{**gen, "seed": inp.seed + i}).picture
+                    if i not in plain:
+                        plain[i] = shot(None)
+                    change.append(PI.change(plain[i], shot([iv])))
+                entry["abl_change"] = sum(change) / len(change) if change else None
+                entry["abl_texts"] = len(best)
+            per[f] = entry
+            common = max(entry["steps"], key=entry["steps"].get) if entry["steps"] else None
+            rows.append([f, round(entry["freq"], 5), round(entry["mean_active"], 3), round(entry["max"], 2),
+                         float(f"{entry['ev_drop']:.3g}"),
+                         None if entry.get("abl_change") is None else float(f"{entry['abl_change']:.3g}"), common,
+                         examples[0]["prompt"] if examples else ""])
+            lines.append(f"=== feature {f}: fires on {entry['freq']:.3%} of places, mean {entry['mean_active']:.2f}, max {entry['max']:.2f}")
+            for e in examples:
+                lines.append(f"  [{e['activation']:7.2f}] picture {e['picture']} step {e['step']} place ({e['r']}, {e['c']}) {e['prompt']}")
+    wrote = ", ".join(f"layer {l} {s_}" for l, s_ in coder.out_keys)
+    head = (f"{coder.kind} {aid} (reads layer {coder.in_key[0]} {coder.in_key[1]}, writes {wrote}); explained variance of what it "
+            f"reconstructs, on these pictures: {ev_full:.3f}. Showing {len(feats)} {picked} features.")
+    if inp.ablate:
+        head += "\npicture change: how much (RMS, 0-1) a picture differs when the feature is set to 0, same seed."
+    plots.insert(0, P.bars([f"F{f}" for f in feats], [per[f]["ev_drop"] for f in feats],
+                           "Explained variance lost when one feature is removed", "feature", "EV lost"))
+    cols_ = ["feature", "freq", "mean act (active)", "max act", "EV lost if removed", "picture change if removed",
+             "fires most at step", "strongest prompt"]
+    return {"text": "\n".join([head, *notes, "", *lines]), "table": P.table(cols_, rows), "plots": plots,
+            "data": {"features": per, "explained_variance": ev_full, "places": N, "grid": list(info["grid"]),
+                     "steps": info["recorded"]}}
 
 
 def _vision_report(aid: int, coder, inp: FeatureIn, ctx):
@@ -146,46 +298,17 @@ def _vision_report(aid: int, coder, inp: FeatureIn, ctx):
     dev = SESSION.device
     d_sae = coder.n_features
     chunk = lambda i: {k: X[i:i + 2048, j].to(dev).float() for j, k in enumerate(keys)}
-    cnt = torch.zeros(d_sae); tot = torch.zeros(d_sae); mx = torch.zeros(d_sae)
-    ysum = [0.0] * len(coder.out_keys)
-    with torch.no_grad():
-        for i in range(0, N, 2048):
-            cap = chunk(i)
-            z = coder.encode(cap[coder.in_key]).float()
-            cnt += (z > 0).sum(0).cpu(); tot += z.sum(0).cpu(); mx = torch.maximum(mx, z.max(0).values.cpu())
-            for o, k in enumerate(coder.out_keys):
-                ysum[o] = ysum[o] + cap[k].sum(0)
+    cnt, tot, mx, ev_full, var_tot = _pass_stats(coder, chunk, N)
     freq, mean_active = cnt / N, tot / cnt.clamp(min=1)
-    var_tot, err_full = 0.0, 0.0
-    with torch.no_grad():
-        for i in range(0, N, 2048):
-            for o, (y, yh) in enumerate(coder.reconstruct(chunk(i))):
-                var_tot += float(((y - ysum[o] / N) ** 2).sum()); err_full += float(((y - yh) ** 2).sum())
-    ev_full = 1 - err_full / var_tot
     ft = inp.features.strip().lower()
     if ft == "top":
         feats, picked = tot.topk(min(inp.n, d_sae)).indices.tolist(), "the most active"
     elif ft == "separating":
         raise ValueError("'separating' compares harmful and harmless text prompts: for vision features use 'top' or feature ids")
     else:
-        feats = [int(x) for x in inp.features.replace(",", " ").split()]
-        bad = [f for f in feats if not 0 <= f < d_sae]
-        if bad:
-            raise ValueError(f"features {bad} out of range 0..{d_sae - 1}")
+        feats = _given_features(inp.features, d_sae)
         picked = "chosen"
-    sel = torch.tensor(feats, device=dev)
-    dirs = [torch.stack([coder.write_dir(f, o) for f in feats]).to(dev).float() for o in range(len(coder.out_keys))]
-    extra_err = torch.zeros(len(feats))
-    zsel = torch.zeros(N, len(feats))
-    with torch.no_grad():
-        for i in range(0, N, 2048):
-            cap = chunk(i)
-            zf = coder.encode(cap[coder.in_key]).float()[:, sel]
-            zsel[i:i + 2048] = zf.cpu()
-            for o, (y, yh) in enumerate(coder.reconstruct(cap)):
-                resid = y - yh
-                extra_err += (2 * (zf * (resid @ dirs[o].T)) + zf ** 2 * (dirs[o] ** 2).sum(-1)).sum(0).cpu()
-    ev_drop = extra_err / var_tot
+    zsel, ev_drop = _pass_features(coder, chunk, N, feats, var_tot)
     per, lines, plots, patch_rows, shown = {}, [], [], [], {}
     for j, f in enumerate(feats):
         items = VA.feature_items(zsel[:, j], refs, grid, files, inp.examples, grids=grids)
@@ -221,6 +344,10 @@ def _report(aid: int, kind: str, layer: int, inp: FeatureIn, ctx):
     coder = F.Coder(aid, layer)
     if coder.kind != kind:
         raise ValueError(f"artifact {aid} is a {coder.kind}, not a {kind}")
+    if _picture():
+        return _picture_report(aid, coder, inp, ctx)
+    if coder.m.cfg.get("modality") == "picture" or "picture" in coder.m.cfg:
+        raise ValueError(f"{kind} {aid} was trained on an image model: load that model for its report")
     li, si = coder.in_key
     dev = SESSION.device
     if VA.is_vision_site(si) or D.is_images(inp.dataset):
@@ -243,24 +370,9 @@ def _report(aid: int, kind: str, layer: int, inp: FeatureIn, ctx):
     chunk = lambda i: {k: X[i:i + 2048, j].to(dev).float() for j, k in enumerate(keys)}
 
     # ---- pass 1: activation statistics for every feature, and the error of the full reconstruction
-    cnt = torch.zeros(d_sae); tot = torch.zeros(d_sae); mx = torch.zeros(d_sae)
-    n_out = len(coder.out_keys)
-    ysum = [0.0] * n_out
-    with torch.no_grad():
-        for i in range(0, N, 2048):
-            cap = chunk(i)
-            z = coder.encode(cap[coder.in_key]).float()
-            cnt += (z > 0).sum(0).cpu(); tot += z.sum(0).cpu(); mx = torch.maximum(mx, z.max(0).values.cpu())
-            for o, k in enumerate(coder.out_keys):
-                ysum[o] = ysum[o] + cap[k].sum(0)
+    cnt, tot, mx, ev_full, var_tot = _pass_stats(coder, chunk, N)
     freq = cnt / N
     mean_active = tot / cnt.clamp(min=1)
-    var_tot, err_full = 0.0, 0.0
-    with torch.no_grad():
-        for i in range(0, N, 2048):
-            for o, (y, yh) in enumerate(coder.reconstruct(chunk(i))):
-                var_tot += float(((y - ysum[o] / N) ** 2).sum()); err_full += float(((y - yh) ** 2).sum())
-    ev_full = 1 - err_full / var_tot
 
     if inp.features.strip().lower() == "top":
         score = tot  # summed activation = how much the feature does overall
@@ -276,10 +388,7 @@ def _report(aid: int, kind: str, layer: int, inp: FeatureIn, ctx):
         if not feats:
             raise ValueError("no feature fires differently on the two classes")
     else:
-        feats = [int(x) for x in inp.features.replace(",", " ").split()]
-        bad = [f for f in feats if not 0 <= f < d_sae]
-        if bad:
-            raise ValueError(f"features {bad} out of range 0..{d_sae - 1}")
+        feats = _given_features(inp.features, d_sae)
         picked = "chosen"
     dead = [f for f in feats if cnt[f] == 0]
     if dead:
@@ -294,20 +403,7 @@ def _report(aid: int, kind: str, layer: int, inp: FeatureIn, ctx):
             enc_cache[ti] = SESSION.encode(texts[ti], max_length=inp.max_length)["input_ids"][0].tolist()
         return enc_cache[ti]
 
-    sel = torch.tensor(feats, device=dev)
-    zsel = torch.zeros(N, len(feats))
-    dirs = [torch.stack([coder.write_dir(f, o) for f in feats]).to(dev).float() for o in range(n_out)]   # (nf, d) model space
-    extra_err = torch.zeros(len(feats))
-    with torch.no_grad():
-        for i in range(0, N, 2048):
-            cap = chunk(i)
-            zf = coder.encode(cap[coder.in_key]).float()[:, sel]                      # (b, nf)
-            zsel[i:i + 2048] = zf.cpu()
-            for o, (y, yh) in enumerate(coder.reconstruct(cap)):
-                resid = y - yh
-                # |resid + z_f d_f|^2 - |resid|^2: what removing feature f adds to the squared error
-                extra_err += (2 * (zf * (resid @ dirs[o].T)) + zf ** 2 * (dirs[o] ** 2).sum(-1)).sum(0).cpu()
-    ev_drop = extra_err / var_tot                                                     # explained variance lost without f
+    zsel, ev_drop = _pass_features(coder, chunk, N, feats, var_tot)                   # ev_drop: EV lost without f
 
     routing = None
     rl = li + 1 if coder.kind == "sae" and si == "resid_post" and li + 1 < SESSION.n_layers else li

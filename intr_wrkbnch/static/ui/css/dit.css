@@ -39,14 +39,30 @@
 .dt-card figure { margin: 0; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .dt-card canvas { width: 100%; aspect-ratio: 1; display: block; }
 .dt-card .dt-now { cursor: crosshair; }
+.dt-card.words figure { display: none; }                                               /* an unfolded part is on the stage */
 .dt-card figcaption { font-size: var(--fs-xs); color: var(--text-2); text-align: center; }
 .dt-card .dt-words { position: static; grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; justify-content: center; align-items: center; max-width: none; max-height: 68px; overflow-y: auto; padding: 0; }
+/* an image or video transformer's words: a heading, and the chat template's tokens behind "show all" (utext.js's UNet words have neither) */
+.dt-wh { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: var(--fs-xs); color: var(--text-2); text-align: right; max-width: 104px; }
+.dt-words.dit { padding: 0; }
+.dt-card .dt-wh { max-width: none; }
+.dt-wl { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; max-width: 100%; }
+.dt-wl[hidden], .dt-words:not(.all) .dt-wl button.tpl, .dt-words button.dt-all[hidden] { display: none; }
+.dt-words button.dt-all { padding: 0 6px; font: var(--fs-xs) var(--font); color: var(--text-3); }
+.dt-card .dt-words.dit { flex-direction: column; flex-wrap: nowrap; align-items: stretch; max-height: none; overflow: visible; gap: var(--sp-1); }
+.dt-card .dt-wh { flex-direction: row; justify-content: space-between; align-items: center; text-align: left; }
+.dt-card .dt-wl { flex-direction: row; flex-wrap: wrap; justify-content: center; align-items: center; gap: 4px; max-height: 136px; overflow-y: auto; }      /* five whole rows */
+.dt-card .dt-words.dit .dt-wl button { height: 24px; }
+.sl.dt-cap { white-space: pre-line; text-align: right; background: rgba(14, 14, 13, .72); padding: 1px 5px; border-radius: 4px; }
+.sl.dt-title { white-space: pre-line; text-align: center; }
 .sl.dt-name { font: 600 12px var(--font); color: var(--text-2); cursor: default; }
 
 @media (max-width: 760px) {
   .dt-dock { padding: 0 var(--sp-1) var(--sp-1); }
   .dt-card canvas { max-width: 17dvh; }
   .dt-card .dt-words button { min-height: 30px; }
+  .dt-card .dt-words.dit .dt-wl button { height: 30px; }
+  .dt-card .dt-wl { max-height: 64px; }                              /* two whole rows */
   .dt-bar { padding: var(--sp-2); }
   .dt-more { display: block; }
   .dt-bar:not(.dt-open) .dt-opt { display: none; }
@@ -74,5 +90,8 @@
   .dt-video .dt-card canvas { max-width: 15dvh; }                   /* the two slider rows need room */
   .dt-video .dt-card .dt-words { max-height: 76px; }
   .dt-video .dt-card .dt-words button { min-height: 36px; min-width: 36px; }
+  .dt-video .dt-card .dt-words.dit { max-height: none; }
+  .dt-video .dt-card .dt-words.dit .dt-wl button { height: 36px; }
+  .dt-video .dt-card .dt-wl { max-height: 76px; }
   .dt-video .dt-bar:not(.dt-open):has(.dt-steps:not([hidden])) .dt-est { display: none; }      /* after a run it is under Settings */
 }

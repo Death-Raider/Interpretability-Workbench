@@ -384,6 +384,8 @@ HELP["attention"] = r"""
 
 **Pitfall.** Attention weights show where a head reads from, not what it writes. A head with a striking pattern can still be unimportant; confirm with `head_ablation_scan`.
 
+**On image models.** Pick a `place` (row,col on the layer's grid, blank = the centre) and see where the picture looks from there: one map per head plus the mean, over the finished picture, at one denoising step (`record`). `layer` -1 = the last layer with self-attention. For attention to words use `word_maps`.
+
 **Next step.** `head_ablation_scan`, `circuit_graph`.
 """
 
@@ -403,6 +405,8 @@ HELP["layer_stats"] = r"""
 - attn_out / mlp_out norms: how much each block writes.
 - Cosine between consecutive residuals: close to 1 means the layer barely changes the direction.
 - With a single prompt you also get a layer x position heatmap; the position-0 column is the massive-activation token.
+
+**On image models.** The mean size of each layer's output at each recorded step, as a heatmap and a table. A wider UNet unit is bigger by itself: compare a unit with itself across steps.
 
 **Next step.** `steer_sweep` or `make_direction` at a layer with enough room.
 """
@@ -461,6 +465,8 @@ HELP["activation_pca_3d"] = r"""
 
 **How to read the output.** Each plot title gives the variance explained by the 3 components. Tight, separated clouds mean the property is linearly dominant at that layer; overlapping clouds mean it is not in the top directions (it can still be linearly decodable in a lower one). PCA is fitted per layer, so axes are not comparable between plots.
 
+**On image models.** Each place of each prompt's picture is one point, coloured as the finished picture is there. Places of similar content that lie together show what the layer separates. `layers` blank = the middle one.
+
 **Next step.** `make_direction` for a direction that separates the clouds, or `layer_trajectory_3d`.
 """
 
@@ -479,6 +485,8 @@ HELP["layer_trajectory_3d"] = r"""
 **How to read the output.** A path that is far from the others early has an input-specific representation; paths that merge show the model treating prompts alike. For `compare_stack`, the distance plot is zero before the edit's layer and then grows; the last-layer distances are printed. If the stack is empty the two paths coincide and a log line says so. In the 3D scene, all layers of a run share one scale, so prompts that are nearly the same at early layers lie together there. The **each layer** switch in the "Above the model" list blows every layer up to its own spread: it shows the arrangement, not the size of the gap.
 
 **Pitfall.** PCA is fitted jointly over all points of all prompts and only about 3 dimensions are shown; distance in the plot is not distance in the model.
+
+**On image models.** Follows one `place` of the picture for each prompt, through the layers or (`along` = steps) through the denoising steps at one `layer`. On a UNet only layers of one width and grid are drawn together.
 
 **Next step.** `logit_lens` or `edit_effect` on the same prompt.
 """
@@ -507,7 +515,9 @@ HELP["make_direction"] = r"""
 
 **Pitfalls.** The direction measures every difference between A and B, not only the one you meant. Matched pairs that differ in one property are much better than two unrelated pools.
 
-**Next step.** `direction_tokens`, then `steer_sweep` to pick a coefficient, then `stack_add`.
+**On pictures** (text-guided UNet, text-to-image model). The texts are prompts. A and B are drawn from the same seeds, and the residual is averaged over the places of the picture and over a few denoising steps, with the Stack off. A direction fits only layers of its own width (a UNet's layers differ). There is no token table; `position` and `top_tokens` do nothing. `seed`, `steps`, `size` and `guidance` set how the pictures are made. A UNet without a prompt cannot do this.
+
+**Next step.** `direction_tokens` (language models), then `steer_sweep` to pick a coefficient, then `stack_add`.
 """
 
 HELP["stack_add"] = r"""
@@ -524,9 +534,10 @@ HELP["stack_add"] = r"""
 - `scale`/`zero`/`set_dims`: specific residual `dims`.
 - `scale` multiplies by `factor`, or by `factors`: one number per entry of `dims` (`dims` `630,697`, `factors` `0,0.5`), all in one item with one switch. One value in `factors` covers every dim. `factors` needs `dims`, and a dim may be listed only once. In the Output view, **Add to pattern** builds such an item from picks with different multipliers.
 - `ablate_heads`: needs site `attn_heads` and `heads`.
-- `sae_clamp`: `sae`, `feature`, `value`.
+- `sae_clamp`: `sae`, `feature`, `value`. On an image UNet or image transformer `layers` and `site` must be the SAE's own; `positions` and `steps` apply. On an image transformer `all` means the picture tokens.
 - `expert_scale` (mixture of experts): `layers` (exactly one), `expert`, `factor` (or `factors`) and `dims` = that expert's own hidden neurons (blank = all). It changes only the tokens the router sends to that expert, the same as multiplying those columns of the expert's `down_proj`, without touching the weights. `site` is not used.
 - `sae_edge`: source `sae`/`feature` -> target `sae2`/`feature2` with `weight`: target feature += weight x source activation (negative cuts). Prefer `graph_edit`, which also shows before/after.
+- `tc_replace`: `transcoder` (a transcoder artifact): the point it predicts is replaced by what it predicts from its input. Its own layers and sites are used. On an image transformer `all` means the picture tokens, for this and for the two CLT kinds.
 - `clt_replace`: `clt` (a cross-layer transcoder artifact): the MLP output of every layer in its range is replaced by the CLT's reconstruction (a "replacement model"). `clt_clamp`: `clt`, `layers` = the feature's source layer, `feature`, `value`: sets that feature to `value`; its contribution changes at every layer from the source layer onwards (clamping to its own value changes nothing).
 
 **How to read the output.** A list of the interventions that were added (id, kind, layer, site). Viewing, disabling and removing is in the stack panel (`/api/stack`).
@@ -555,7 +566,9 @@ HELP["steer_curve"] = r"""
 - Table: per layer the requested value, the coefficient actually used, achieved value, error and mean residual norm.
 - Generations: base vs steered text.
 
-**Next step.** `edit_effect` to measure the KL, `stack_save`.
+**On pictures** (image UNet, text-to-image model). The coefficient of each layer is the curve value itself: there is no calibration, so `compensate` does nothing. You get the picture before and after, how much it changed (RMS, pixels 0-1) and the coefficients. `positions` last or blank means the whole picture (on a transformer: the picture tokens). All listed layers must be of one width.
+
+**Next step.** `edit_effect` to measure the change, `stack_save`.
 """
 
 HELP["steer_sweep"] = r"""
@@ -573,6 +586,8 @@ HELP["steer_sweep"] = r"""
 **How to read the output.** A table coefficient -> generation, and (with `target`) a curve of P(target). You want a range where the text changes in the intended way and stays fluent. Past that the model degenerates into repetition of the concept. Negative coefficients steer the opposite way; 0 is the baseline row.
 
 **Pitfall.** Greedy decoding on one prompt; confirm the chosen strength with `token_probs` and `edit_effect`.
+
+**On pictures** (image UNet, text-to-image model). One picture per coefficient, side by side, each with how much it differs from the picture without the add (RMS, pixels 0-1). `target`, `chat` and `max_new_tokens` do nothing. `positions` last or blank means the whole picture. Every picture is a full denoising run, so a transformer is slow.
 
 **Next step.** `stack_add` with the chosen coefficient (convert units if you used `norm`).
 """
@@ -592,7 +607,9 @@ HELP["edit_effect"] = r"""
 
 **Pitfall.** It is one prompt, last token only. A strongly edited model can still show a small KL on a prompt where the edit is irrelevant.
 
-**Next step.** `token_probs` on a probe set, `stack_save`.
+**On pictures** (image UNet, text-to-image model). The prompt is drawn with and without the Stack from the same seed. You get both pictures, their difference, how much the picture changed (RMS, pixels 0-1), and a heatmap of the change of the residual per layer and step. Steps before an edit's first step are 0. Edits of the text encoder change every step; edits of the VAE change only the picture.
+
+**Next step.** `token_probs` on a probe set (language models), `stack_save`.
 """
 
 HELP["stack_save"] = r"""
@@ -635,6 +652,8 @@ HELP["collect_activations"] = r"""
 **What it does.** Runs a corpus through the model and stores the activation of every token at one (layer, site) as an **acts** artifact. This is the raw material for training an SAE.
 
 **Vision sites.** With a vision-language model, `site` can also be `vis_resid_pre`, `vis_resid_post`, `vis_attn_out`, `vis_mlp_in`, `vis_mlp_out`, `vis_mlp_neurons`, `vis_attn_heads` (then `layer` is the **vision block** index, validated against the vision encoder's depth) or `proj_out` (the projector's output; `layer` ignored), and `dataset` must be an **image dataset** (`dataset_images`). The "tokens" are the image **patches**: only the vision tower (plus the projector for `proj_out`) runs, once per picture, so no language model pass is needed and it is fast. `patches_per_image` keeps a random subset of patches per picture; `drop_outlier_patches` drops the massive-norm patches. A text dataset with a vision site, or an image dataset with a text site, is an error.
+
+**Image models** (UNet, image transformer). Each text is a prompt (or give one `prompt`) and makes one picture, picture i with `seed` + i. A row is one place of the picture at one of the `record` steps (blank = 4 spread over the run). They are read while the picture is made, from the call with the prompt, picture tokens only. The artifact also holds the pictures. A UNet without a prompt makes `max_texts` pictures (50 unless set). `per_picture` keeps that many random places per picture and step. Video models and image VAEs are not supported yet.
 
 **When to use it**
 - Before `train_sae`, and before `sae_overview` / `feature_browser` (those need an acts artifact matching the SAE's layer and site).
@@ -682,6 +701,8 @@ HELP["train_sae"] = r"""
 HELP["load_sae"] = r"""
 **What it does.** Imports an SAE trained elsewhere (HF repo and subfolder, or an uploaded `.pt`, `.safetensors` or `.zip`), converts it to the workbench format and checks it against the loaded model.
 
+**Image models.** The SAE's layer and site must exist and have its width. The check makes two pictures and reads 256 places of each at every recorded step, not five texts.
+
 **When to use it**
 - Using a published SAE instead of training your own: SAELens-style folders, `dictionary_learning` (BatchTopK) `ae.pt` + `config.json`, EleutherAI `sparsify` folders (`layers.N`), or this workbench's own zips.
 
@@ -718,6 +739,8 @@ HELP["feature_browser"] = r"""
 
 **Vision SAEs** (acts from a `vis_*` site or `proj_out`): instead of text it shows the **top pictures** of each feature, one panel per picture with the strongest patch outlined and the feature's activation over the whole picture drawn on top, plus a table of (image, patch row, patch col, activation). There is no logit lens for these features.
 
+**Image models.** It shows the pictures where the feature is strongest, with its map at that step over each (`dedupe`: each picture once, at its strongest step), a histogram of the steps it fires at, and a table with picture, step and place. There are no `promotes` / `suppresses`: pictures have no output words.
+
 **When to use it**
 - You have a feature id (from `feature_search`, a graph or a crosscoder) and want to know what it means.
 
@@ -737,6 +760,8 @@ HELP["feature_browser"] = r"""
 
 HELP["feature_search"] = r"""
 **What it does.** Runs one prompt through the model, encodes the activations at the SAE's layer, and shows which features fire on which tokens.
+
+**Image models.** One prompt makes one picture. It shows the strongest features with their maps, each at its strongest recorded step, and features x steps. `place` (row,col) ranks the features at that place only.
 
 **When to use it**
 - "Which features does this sentence use?" It is the way to pick features worth graphing: the features that fire strongly on the prompt you care about.
@@ -766,6 +791,8 @@ _GRAPH_BG = r"""
 
 HELP["feature_graph"] = r"""
 **What it does.** Builds a graph between the most active features of a source dictionary and the most active features of a later target dictionary, with one edge weight per (source, target) pair, and saves it as a **graph** artifact. It draws the graph (source features in the left column, target features in the right, line width = |weight|, blue positive, red negative), an edge heatmap and an edge table.
+
+**On image models.** Each text is a prompt (3 unless set). Features are read over the places at the recorded steps, or at one place. Each feature also has an edge to 'prediction': the change of the prediction (in a region) with the feature clamped to 0. Labels are feature numbers.
 """ + _GRAPH_BG + r"""
 **When to use it**
 - "Which early features feed this later feature?" and "if I turn one of them up, what happens downstream?" (that second part is `graph_edit`).
@@ -813,6 +840,8 @@ HELP["graph_view"] = r"""
 
 HELP["graph_edit"] = r"""
 **What it does.** Turns a change to the feature graph into a **real intervention on the intervention stack**, then reports how the source and target features and the generated text changed. It is how you test whether an edge is causal.
+
+**On image models.** The same Stack items, shown as the picture without and with them, the two feature means and the change of the prediction. An edge edit needs two layers with the same grid.
 """ + _GRAPH_BG + r"""
 **When to use it**
 - "If I strengthen this connection, does the target feature (and the behaviour) follow?" "If I cut it, does it go away?"
@@ -855,7 +884,10 @@ HELP["activation_patching"] = r"""
 
 **Inputs that matter**
 - `clean`, `corrupt`: must tokenise to the **same length** (the tool errors and shows both token lists otherwise).
-- `target`/`foil`: the clean and corrupt answers, with leading spaces. """ + _METRIC + r"""
+- `target`/`foil`: the clean and corrupt answers, with leading spaces. 
+
+**On image models.** Two prompts on the same latents. A layer's output at the recorded steps is copied from prompt A into prompt B, and the result is a heatmap of layer by step. Recovery is 1 - |patched - A|^2 / |B - A|^2 of the predicted noise or velocity: 0 = still B, 1 = A. With a region, only those places are copied and read. Three pictures are shown: A, B, and B with the best layer before the last patched at every step. The UNet without a prompt is refused.
+""" + _METRIC + r"""
 - `site`: `resid_post` (default: the whole residual stream), or `attn_out` / `mlp_out` to see what each block adds.
 - `layers`: `all` is fast (6-8 s in the report).
 - `use_stack`: off by default, so it analyses the base model. Turn it on to analyse the edited model.
@@ -883,6 +915,8 @@ HELP["attribution_patching"] = r"""
 **Pitfall.** First-order estimates can fail where the metric is strongly non-linear (saturated softmax, large edits).
 
 **Next step.** Confirm the top cells with `activation_patching`, then `head_ablation_scan`.
+
+**On image models.** UNets only, as a gradient estimate of the same recovery, layer by step. The estimate is first-order: right for small effects and about twice the real recovery for a patch that goes nearly all the way. A compressed transformer has no gradients, so it says to use activation_patching.
 """
 
 HELP["head_ablation_scan"] = r"""
@@ -892,7 +926,10 @@ HELP["head_ablation_scan"] = r"""
 - "Which heads matter for this answer?"
 
 **Inputs that matter**
-- `prompt`, `target`, `foil`: the answer you care about. """ + _METRIC + r"""
+- `prompt`, `target`, `foil`: the answer you care about. 
+
+**On image models.** Every head of every unit or block is zeroed in turn (a UNet: the self-attention heads) and the cell is the change of the prediction, |new - old|^2 / |old|^2, at the recorded steps. Zero mode only. The plain picture and the three strongest heads switched off are shown.
+""" + _METRIC + r"""
 - `mode`: `zero` (simple, but creates an unusual input to the next layer) or `mean` (replace with the corpus average: more neutral; costs an extra pass over `mean_dataset`).
 - `layers`: `all` takes about 97 s for 28 x 16 heads.
 - `push_top`: pushes ablations of the top-N heads onto the stack so you can see the effect with `generate`.
@@ -915,6 +952,8 @@ HELP["neuron_attribution"] = r"""
 - `prompt`, `target`, `foil` (see the metric below), `layers`, `top_k` (20).
 - `positions`: `last` (only the last token) or `all` (summed over positions).
 - `verify`: keep on; it zero-ablates each top neuron and reports the real change.
+
+**On image models.** UNets only. Neurons are the channels inside each resnet. Attribution is activation times gradient of the prediction's strength <new, old> / |old|^2, and the table also gives the change of the prediction with the neuron zeroed. A compressed transformer has no gradients and the tool says so.
 """ + _METRIC + r"""
 
 **How to read the output.** Table: layer, neuron, activation, gradient, attribution (act x grad), the **estimated** change if zeroed (negative of the attribution) and the **actual** change. Bars compare the two. The text gives their correlation over the top neurons (0.926 over the top 20 in the report), which is the trust level for the estimate. Large positive attribution = the neuron supports the answer.
@@ -939,7 +978,10 @@ HELP["circuit_graph"] = r"""
 
 **Inputs that matter**
 - `conditions`: one version per line; the **first is the reference**. `base`, `current`, `stack:<id>`, `lora:<id>`, or combinations with `+`.
-- `clean`/`corrupt` (same token length), `target`/`foil`: behaviour and its flip. The default is "The movie was wonderful. I felt so" -> " happy" vs "...terrible..." -> " sad". """ + _METRIC + r"""
+- `clean`/`corrupt` (same token length), `target`/`foil`: behaviour and its flip. The default is "The movie was wonderful. I felt so" -> " happy" vs "...terrible..." -> " sad". 
+
+**On image models.** Only the clean prompt is used. Each node is the attention, MLP or resnet of a layer, and its strength is the change of the prediction with it switched off. Edges are left out, because there is no shared residual stream to follow a connection through. Versions are base, current or stack:<id>.
+""" + _METRIC + r"""
 - `top_k` 60 edges. `min_layer` hides senders below that layer (the embedding stays).
 - `trace_change`: also draw the change-trace graphs (below).
 
@@ -999,6 +1041,8 @@ HELP["circuit_diff"] = r"""
 **Pitfall.** Distilling an edit into a LoRA can reproduce the output while using different components; the difference heatmap shows exactly where.
 
 **Next step.** `circuit_graph` with the same conditions for the wiring view.
+
+**On image models.** Activation_patching, head_ablation_scan or neuron_attribution (UNets) on the change of the prediction, with base, current or stack:<id>. logit_metric is refused, since there are no words.
 """
 
 # =====================================================================================
@@ -1015,7 +1059,10 @@ HELP["perturb_landscape"] = r"""
 
 **When to use it**
 - Is the model sitting in a flat or sharp region in the direction a fine-tune moved it? How does a LoRA direction compare with a random one?
-- """ + _WDIR + r"""
+-
+
+**On image models.** On image UNets: the units in layers (blank = the middle one) move together along d1 and d2 in one grid (default 5x5, -0.2 to 0.2). The height is the change of the prediction at the recorded steps of one picture, on the latents the unchanged model had there. Pictures are drawn at the corners and the centre. The weights are restored exactly, also after an error or a cancel. Not available on compressed transformers.
+""" + _WDIR + r"""
 
 **Inputs that matter**
 - `layers`: one grid per layer. `14` to start.
@@ -1034,6 +1081,8 @@ HELP["perturb_landscape"] = r"""
 
 HELP["weight_direction"] = r"""
 **What it does.** Builds a weight direction from a source and saves it as a **wdir** artifact, with a plot of how large it is relative to each layer's weights.
+
+**On image models.** On image models a layer is a UNet unit or a transformer block (blank = the middle one). Sources: random, model:<diffusers model or model file>, wdir:, and on UNets grad or grad:<dataset>: the gradient of the prediction's strength `<new, old> / |old|^2` over up to 4 prompts. The default is random:0. Compressed weights are unpacked one tensor at a time.
 """ + "\n**Background.** " + _WDIR + r"""
 
 **When to use it**
@@ -1050,6 +1099,8 @@ HELP["weight_direction"] = r"""
 
 HELP["weight_compare"] = r"""
 **What it does.** Computes the cosine similarity between weight directions, per layer: do two trained changes point the same way in weight space?
+
+**On image models.** On image models it compares units or blocks (blank = 4 spread over the model), by default two random directions; lora: directions are not read there.
 """ + "\n**Background.** " + _WDIR + r"""
 
 **When to use it**
@@ -1074,6 +1125,8 @@ HELP["weight_diff"] = r"""
 
 **How to read the output.** Heatmap of relative change (layers x tensor types), per-layer mean and per-tensor-type mean, and the ten largest changes in the text. Qwen3-0.6B Base vs Instruct: the biggest changes are `self_attn.k_proj` and `mlp.gate_proj` in layers 15-19, about 18-19 percent (L17 k_proj 18.8 percent). A uniform small change would suggest light fine-tuning; concentrated changes suggest where behaviour was moved.
 
+**On image models.** On image models name another checkpoint of the same model in other: a diffusers model for a UNet, a model file for a transformer. Compressed weights are unpacked tensor by tensor and compared without LoRAs; nothing is written back.
+
 **Next step.** `weight_direction` with `model:<same checkpoint>`, `perturb_landscape`.
 """
 
@@ -1095,6 +1148,8 @@ HELP["snapshot"] = r"""
 
 **Pitfall.** Mean-pooled snapshots cannot see a steering edit that adds the same vector at every position (centering removes it).
 
+**On image models.** On image models: one picture per line of prompts (seed + line number). It stores, for every layer, the mean over places at each recorded step (layers keep their own width), and the model's prediction there.
+
 **Next step.** `compare_snapshots`, `direction_transfer`, `activation_pca_3d` (with `snapshot`).
 """
 
@@ -1115,6 +1170,8 @@ HELP["compare_snapshots"] = r"""
 - With probe snapshots: per category, mean target probability in A and B, mean |dP| and an approximate KL (both distributions renormalised on the overlap of their top-50 tokens, so only indicative). Instruct raised knowledge probes from 0.41 to 0.61 and reasoning from 0.38 to 0.53.
 - Comparing a snapshot with itself gives 1.000 everywhere (sanity check).
 
+**On image models.** Image snapshots: CKA over the prompts (at least 3) between all layers, widths may differ; the recorded steps are side by side, or one each with step_a and step_b (the same snapshot twice compares two steps of one run). It also gives the change of the prediction of B against A.
+
 **Next step.** `direction_transfer` to carry a vector across, `weight_diff`, `train_crosscoder` for feature-level differences.
 """
 
@@ -1134,6 +1191,8 @@ HELP["direction_transfer"] = r"""
 - With contrast snapshots: cosine between the mapped vector and B's own mean(a) - mean(b), compared with the same cosine in A. If the two are similar the transfer worked.
 
 **Pitfall.** A high R2 between two very similar models (Base/Instruct) says little about transfer to a different architecture.
+
+**On image models.** Image snapshots: rows are prompt x recorded step, whole prompts are held out, layer_a -1 = the layer the vector was made at, and the saved vector carries its layer and site.
 
 **Next step.** `stack_add` with the new vector and check with `generate`.
 """
@@ -1268,6 +1327,8 @@ HELP["sae_feature_report"] = r"""
 - For an SAE on `resid_post` the router shown is the next layer's, the first one that sees the feature. With an untrained router the expert column carries no information, and the report says so.
 
 **Next step.** `edit_scan` with `sae:<id>:8`, or `stack_add` with `sae_clamp`.
+
+**On image models** (UNets and text-to-image transformers). The same report as `transcoder_features` on an image model: strongest pictures with maps, steps, explained variance lost and picture change. No words.
 """
 
 HELP["clt_feature_report"] = r"""
@@ -1278,6 +1339,8 @@ HELP["clt_feature_report"] = r"""
 - `features`: `top`, `separating`, or ids.
 
 **Next step.** `edit_scan` with `clt:<id>:4`, or `clt_graph` to see which later features they feed.
+
+**On image models** (UNets and text-to-image transformers). The same report as `transcoder_features` on an image model: strongest pictures with maps, steps, explained variance lost and picture change. No words.
 """
 
 HELP["distil_stack"] = r"""
@@ -1306,6 +1369,8 @@ HELP["distil_stack"] = r"""
 **Pitfalls.** All LoRAs must be detached first. SFT and DPO train on one hard token or a preference, so they can drift far from the edited model even when top-1 agreement looks fine.
 
 **Next step.** `lora_apply`, then `lora_compare`, `safety_eval`, `circuit_diff`.
+
+**On a text-guided image UNet.** The LoRA learns to predict, without the Stack, what the model predicts with it (mean squared error at random steps), on `n_train` prompts (16 unless set). `steps` are training steps and `denoise_steps` the pictures' steps. `mode`, `chat`, `modules` and the token settings do nothing, and there is no safety check. Compressed transformers cannot be trained here.
 """
 
 HELP["lora_apply"] = r"""
@@ -1322,6 +1387,8 @@ HELP["lora_apply"] = r"""
 **How to read the output.** The attached LoRA ids, with "(off)" or the strength where it is not 1. Off or removed gives exactly the base model. `distil_stack`, and `lora_compare` with a stack picked, refuse to run while any LoRA is attached. `generate` still shows a "base" row with LoRAs off. In a tool's condition field, `lora:<id>` always means strength 1.
 
 **Next step.** `generate`, `safety_eval`.
+
+**Text-to-image transformers.** The LoRA is a hook on the block's linear layers, so the compressed weights stay as they are.
 """
 
 HELP["lora_import"] = r"""
@@ -1339,6 +1406,8 @@ HELP["lora_import"] = r"""
 **Refused (with the reason).** Not LoRA, DoRA, bias terms, `modules_to_save`, embedding LoRA, `adapter_model.bin`, anything outside the decoder layers (vision encoder, output head), wrong shapes. Nothing is ever imported in part.
 
 **Next step.** `lora_apply`, then `generate` or `circuit_diff` with `base` against `lora:<id>`.
+
+**Text-to-image transformers** (Qwen-Image 2.1, MOSS-Image). LoRA files in PEFT, diffusers or kohya naming; only the transformer's linear layers are matched, not the text encoder.
 """
 
 HELP["lora_compare"] = r"""
@@ -1374,6 +1443,8 @@ HELP["lora_compare"] = r"""
 **Pitfall.** With a stack, a LoRA trained on prompts that overlap the held-out set contaminates the numbers (the old SFT #33 reported 91 percent agreement for this reason).
 
 **Next step.** `weight_compare` between the LoRAs, `circuit_diff`.
+
+**On pictures.** One strip per prompt: the plain model and each LoRA from the same seed, with how much each changed the picture. With a stack picked its picture is added and each LoRA's distance to it. `chat`, the datasets and the token settings do nothing.
 """
 
 # =====================================================================================
@@ -1405,6 +1476,8 @@ HELP["train_transcoder"] = r"""
 **Pitfalls.** A transcoder fitted on the base model may not describe an edited model; train it under the condition you will analyse. In graphs, an edit on a transcoder target writes into its **output** point. For a span transcoder the "replaced" model swaps only the output at `(out_layer, out_site)`; the "zeroed" reference zeroes that same output. With `skip`, a low features-only variance is normal: the skip term carries the linear part.
 
 **Next step.** `feature_graph` with the transcoder as `src_sae` or `dst_sae`; node labels in `graph_view` show each feature's promoted tokens.
+
+**On image models** (UNets and text-to-image transformers). Each text of the dataset is a prompt and makes one picture (`n_texts` pictures, 64 unless set). A token is one place of the picture at one denoising step. With the default sites an image transformer uses `mlp_in` to `mlp_out`; a UNet unit uses `ff_in` to `ff_out` where it has an MLP, else `block_in` to `res_out`. The two points need the same grid. The replacement test is the change of held-out pictures, with the point replaced and with it zeroed, never a KL. `denoise_steps`, `size`, `guidance` and `record` set how the pictures are made.
 """
 
 HELP["train_clt"] = r"""
@@ -1426,6 +1499,8 @@ HELP["train_clt"] = r"""
 **Pitfalls.** Short runs (tens of steps, tiny data) only prove the pipeline: expect explained variance near 0. A CLT trained on the base model may not describe an edited model; pass the `condition` you will analyse.
 
 **Next step.** `clt_features`, `clt_graph`; `stack_add` with `clt_replace` / `clt_clamp`.
+
+**On image models** (UNets and text-to-image transformers). Each text is a prompt (`n_texts` pictures, 64 unless set). A token is one place of the picture at one denoising step. Every layer of the range needs the same grid and width: any range on an image transformer, neighbouring units of one resolution on a UNet. On a UNet each layer uses its MLP, or `block_in` to `res_out` where it has none.
 """
 
 HELP["clt_features"] = r"""
@@ -1438,6 +1513,8 @@ HELP["clt_features"] = r"""
 **How to read the output.** Columns `writes L<t>` = the share of the feature's decoder norm that goes to the MLP output of layer `t` (the shares of one feature sum to 1 over `t` from its own layer on; blank = not applicable). A feature with most of its share on its own layer behaves like an ordinary transcoder feature; one with a large share on later layers carries information forward, skipping the layers in between. Contexts show the firing token in `[[ ]]`.
 
 **Next step.** `clt_graph` for the edges between layers; `stack_add clt_clamp` to switch a feature off or on.
+
+**On image models** (UNets and text-to-image transformers). It shows the strongest pictures with the feature's map over each and the steps it fires at. There are no output words. Pictures are drawn for the first 8 features.
 """
 
 HELP["clt_graph"] = r"""
@@ -1449,6 +1526,8 @@ HELP["clt_graph"] = r"""
 **How to read the output.** As in `feature_graph`: positive weight = the source excites the target; weights are in target-activation units. Because the ablation removes the feature's writes to all later layers, an edge is the **total** effect through layers `a` to `b`, direct and indirect.
 
 **Pitfalls.** `graph_edit` supports `clamp_src` / `clamp_dst` on these graphs; `scale_edge` / `cut_edge` are not implemented for CLT features. The saved graph has `src_clt` / `dst_clt` in place of `src_sae` / `dst_sae`.
+
+**On image models.** As feature_graph, with an edge from every feature to the prediction.
 """
 
 HELP["train_crosscoder"] = r"""
@@ -1473,6 +1552,8 @@ HELP["train_crosscoder"] = r"""
 **Pitfalls.** The split into A-only / B-only is a learned decomposition, not ground truth; check contexts. Not measured in the report: no reference numbers on Qwen3-0.6B.
 
 **Next step.** `crosscoder_features` to browse more features.
+
+**On image models** (UNets and text-to-image transformers). Each text is a prompt (`n_texts` pictures, 64 unless set). A token is one place of the picture at one denoising step. Sources need the same grid and the same width: several layers, or one layer under `base` and `current` or `stack:<id>`. `lora:` and `model:` conditions do not work on pictures. Tables name a picture, step and place instead of a text context.
 """
 
 HELP["crosscoder_features"] = r"""
@@ -1489,6 +1570,8 @@ HELP["crosscoder_features"] = r"""
 **How to read the output.** Table columns: feature, rel_norm (B) (or per-source rel_norms with more than 2 sources), frequency, mean activation when active, one **cosine** column per steering vector used by the stacks in the sources, and up to three top contexts with the firing token in `[[ ]]`. B-only features are ranked by decoder size in B times frequency. The text summarises mean and max cosine over the listed features.
 
 **Next step.** Read the contexts to name a feature. To test a suspicion, rebuild the direction with `make_direction` and compare with `compare_to`, or check the circuit with `circuit_graph` / `circuit_diff`.
+
+**On image models** (UNets and text-to-image transformers). It shows the strongest pictures with the feature's map over each and the steps it fires at. There are no output words. Pictures are drawn for the first 8 features, from the condition where the feature is strongest. Datasets for `contrast` are prompts, averaged over every place; `last_n` does not apply.
 """
 
 # =====================================================================================
@@ -1535,6 +1618,8 @@ HELP["stack_head_curve"] = r"""
 **How to read the output.** The list of items added. Heads left at 1 add nothing.
 
 **Next step.** `edit_effect` to measure, `stack_save` to keep.
+
+**On image models.** Works on transformer blocks and on the UNet units that have self-attention.
 """
 
 HELP["stack_bypass"] = r"""
@@ -1636,6 +1721,8 @@ HELP["transcoder_features"] = r"""
 **Pitfalls.** Under about 10,000 tokens everything is rough, and the tool says so. Ablation is measured only on the top texts per feature, not on all data. A transcoder trained for one model only makes sense on that model.
 
 **Next step.** `feature_graph` with the same transcoder and feature ids, then `graph_edit` to ablate one for real.
+
+**On image models** (UNets and text-to-image transformers). Each text is a prompt (`max_texts` pictures, 16 unless set). It shows the strongest pictures with the feature's map over each and the steps it fires at. There are no output words. The table gives the explained variance lost without the feature and how much the picture changes when it is set to 0. There are no top tokens, no KL, no routing and no `separating`.
 """
 
 
@@ -2054,6 +2141,8 @@ HELP["save_trajectories"] = r"""
 
 **Pitfall.** The set holds a copy; deleting the artifact does not delete the runs.
 
+**On image models.** Trajectories of image models are saved the same way.
+
 **Next step.** Show it in the scene (eye in the library) next to a new run.
 """
 
@@ -2065,6 +2154,8 @@ HELP["rotation_spheres"] = r"""
 **How it works.** The prompts, split and positions are rebuilt from the artifact's config (same seed, so the samples are held-out ones), A and B (or A at l and l+1) are captured again at the fitted layers, R is taken as the nearest orthogonal matrix of the stored float16 R, and the planes come from the eigenvectors of (R + R^T)/2 + i c (R - R^T)/2.
 
 **How to read it.** theta near 180 degrees = that plane is reflected through, near 0 = untouched. The sphere dots are normalised, so only direction inside the subspace is shown; the share of the state's norm that lies in the subspace is reported in the expanded view (it is small for d = 1024: one plane is a tiny slice of the state).
+
+**On image models.** For a rotation of an image model, load that model: the pictures are made again from the saved settings.
 
 **Next step.** Open the rotation in the 3D scene and click a sphere.
 """
@@ -2096,6 +2187,8 @@ HELP["fit_rotation"] = r"""
 **Expanded form.** Click a sphere (or the inspector's expand button) for the big inspector: the FULL d x d matrix on a canvas (R or R - I, grey = 0, blue negative, orange positive, colour bar, wheel zoom, drag pan, hover reads row / column / value), the sphere view of any plane (slider from most to least rotated, decoded tokens of u, v, w, optional 4D view of two planes as a double rotation under stereographic projection), and below them the pooled views: heatmap with a block size, angle histogram, metrics with baselines, match over layers, decoded directions, patch result and "compare two layers" (R_l^T R_k = identity where the layers rotate alike).
 
 **Pitfall.** With fewer samples than d_model the SVD only fixes R on the span of the data; the rest is completed as close to the identity as possible, so the map is honest outside the data (it leaves those directions alone). Memory: fitting runs on CPU in float32 (about 4 MB per layer for d = 1024).
+
+**On image models.** On image models rows are places of pictures. Version A makes one picture per line of prompts; both sides are read on the same latents. model_b defaults to current (the Stack and LoRAs as set), model:<checkpoint> swaps the weights and puts them back. adjacent_layers needs the same width and grid. The patch test is the change of B's prediction when A's rotated activations (or A's as they are) replace B's at one layer. Axes are not decoded into words.
 
 **Next step.** `crosscoder_features` for what differs between the models; `activation_patching` at the layer where the identity baseline stops working.
 """
@@ -2160,11 +2253,13 @@ HELP["train_vae"] = r"""
 - `confirm`: **off first**: estimate of time and GPU memory. Tick to train.
 
 **How to read the output**
-- Held-out **explained variance** and, with the point replaced by the reconstruction, the **next-token KL** (vision sites: error of the projector output; image UNet: error of the final picture). Each next to **PCA of the same size** and the **zeroed** point. If PCA does as well, the text says so.
+- Held-out **explained variance** and, with the point replaced by the reconstruction, the **next-token KL** (vision sites: error of the projector output; image models: see **On pictures**). Each next to **PCA of the same size** and the **zeroed** point. If PCA does as well, the text says so.
 - **Active units**: latent units that change with the input. 0 active = posterior collapse: lower `beta` or raise `free_bits`.
 - Position 0 and tokens with very large norms are left as they are; the share is stated.
 
 **Next step.** `vae_size_sweep` for the curve over sizes, `vae_trajectory`, or `stack_vae`.
+
+**On pictures** (image UNet, text-to-image model). A token is one place of the picture at one denoising step. On a transformer or a text-guided UNet the dataset's texts are the prompts (at most 256). A transformer takes any block site (picture tokens only), a UNet only `block_out`. `denoise_steps`, `size` (0 = 256 or smaller), `guidance` and `record` (blank = 4 steps spread over the run) set how the pictures are made; fewer and smaller is faster. Damage is a change of the picture, never a KL over words: the RMS change of the picture and the error of the predicted noise on 2 held-out prompts. A UNet without a prompt ignores the dataset, `size` and `guidance`, keeps every step unless `record` is set, and reports the error of the final picture.
 """
 
 HELP["vae_size_sweep"] = r"""
@@ -2180,6 +2275,8 @@ HELP["vae_size_sweep"] = r"""
 **How to read the output.** Where the PCA line is on or above the VAE line, the VAE adds nothing there; the text names those sizes. Where both are flat, more numbers buy little.
 
 **Next step.** `train_vae` (or `keep`) at the size you pick.
+
+**On pictures.** As `train_vae`: damage is the change of the picture; each size is two more pictures (VAE and PCA) per held-out picture.
 """
 
 HELP["vae_trajectory"] = r"""
@@ -2198,6 +2295,8 @@ HELP["vae_trajectory"] = r"""
 - Position 0 is left out. Vision VAEs are not supported yet.
 
 **Next step.** `stack_add` to edit the model and run it again with `compare_stack`.
+
+**On pictures.** A path runs over the denoising steps: one place (`place` = row,column) or the mean of the picture, for every prompt and seed in `seeds`. It reports the first step at which each path is a quarter of a random distance from path 1, in the latent and in the raw activations. `new_tokens` does nothing. A UNet without a prompt uses only the seeds.
 """
 
 HELP["stack_vae"] = r"""
@@ -2212,6 +2311,8 @@ HELP["stack_vae"] = r"""
 **Pitfall.** A VAE fits the model and layer it was trained on. On another model of the same shape, such as a fine-tuned version, it still runs and the result says so; expect a worse fit.
 
 **Next step.** `generate`, `logit_lens`, `edit_effect`.
+
+**On pictures.** On a text-to-image transformer `all` means the picture tokens, which is what the VAE learnt.
 """
 
 HELP["load_vae"] = r"""
@@ -2248,6 +2349,8 @@ HELP["vae_steer"] = r"""
 - One direction and a few texts: treat small gaps as noise.
 
 **Next step.** `compare_coders`, or `generate` with the edit on the Stack.
+
+**On pictures.** The two sides are prompts. `pictures` of the neutral texts are drawn; damage is the change of the picture, the effect is always the projection at a later layer. `target`, `foil` and `max_new_tokens` do nothing. Needs a model with a prompt.
 """
 
 HELP["latent_map"] = r"""
@@ -2269,6 +2372,8 @@ HELP["latent_map"] = r"""
 - One prompt and two directions: do not read it as a general result.
 
 **Next step.** `latent_pick`, or Add to Stack from the pad.
+
+**On pictures.** Every cell is a whole picture; the background is how much it differs from the unedited one. The grid is 5 by 5 unless you set it, with few steps (8, transformers 6) at 256 px or smaller. The log states the time estimate after the first cell. `target` and `foil` do nothing. Needs a model with a prompt.
 """
 
 HELP["latent_pick"] = r"""
@@ -2285,6 +2390,8 @@ HELP["latent_pick"] = r"""
 - The continuation with the edit and without it. Both are greedy.
 
 **Next step.** `generate` with the edit on the Stack.
+
+**On pictures.** `generate` draws the picture at that spot next to the unedited one, with the map's seed and settings.
 """
 
 HELP["compare_coders"] = r"""
@@ -2304,4 +2411,6 @@ HELP["compare_coders"] = r"""
 - Text layers only.
 
 **Next step.** `feature_browser` on the SAE, or `vae_steer` with the VAE.
+
+**On pictures.** PCA is fitted on `pictures` prompts of the dataset; every method is judged by the same change of the picture and of the predicted noise on 2 held-out prompts, not by a KL.
 """

@@ -243,7 +243,7 @@ def _trace_unet() -> dict:
             "unembed": _node("conv_out", m.conv_out),
             "sites": {**UNET_SITE_HELP, **(TEXT_SITE_HELP if SESSION.is_text else {})}, "layers": layers,
             "unet": {"time": time, "skips": [dict(s) for s in SESSION._skips], "sample_size": cfg.sample_size,
-                     "in_channels": cfg.in_channels, "out_channels": cfg.out_channels,
+                     "in_channels": cfg.in_channels, "time_scale_shift": cfg.resnet_time_scale_shift, "out_channels": cfg.out_channels,
                      "train_steps": (SESSION.scheduler_config or {}).get("num_train_timesteps", 1000),
                      "scheduler": SESSION.info()["scheduler"], "levels": len(cfg.block_out_channels)}}
 

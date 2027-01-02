@@ -1,7 +1,7 @@
 // Left rail (live state: what is applied now), right rail (library: what exists) and the top-bar History popover.
 // Reads store.state only; mutating calls (toggle/remove/detach/cancel/clear) happen only inside click handlers.
 import {post, del, cancelJob, toggleEdit, removeEdit} from './api.js';
-import {store, editClass, stackWhere, stackSite, poll, loadDatasets, kindOk, modelKind, stepsText, unitOf} from './store.js';
+import {unitsText, store, editClass, stackWhere, stackSite, poll, loadDatasets, kindOk, modelKind, stepsText, unitOf} from './store.js';
 import {$, esc, toast, confirmDialog, shortModel, ago} from './ui.js';
 import {fileSection, fileActions, initFileLib, fileName, formatList} from './modelfile.js';
 
@@ -57,7 +57,8 @@ function artMeta(a) {
     case 'rotation': { const ms = Object.values(m.match || {}); parts.push(m.mode === 'adjacent_layers' ? 'adjacent' : 'A→B', layersText(m.layers), ms.length && `match ${Math.round(ms.reduce((x, y) => x + y, 0) / ms.length)}%`); break; }
     default: break;
   }
-  return parts.filter(Boolean).join(' · ');
+  const at = ['transcoder', 'clt', 'crosscoder', 'sae'].includes(a.type) ? unitsText(a) : '';
+  return [at && `shown at ${at}`, ...parts.filter(p => !at || !/^(L\d|\d+ layers)/.test(p))].filter(Boolean).join(' · ');
 }
 
 const matches = (...fields) => !filter || fields.some(f => String(f ?? '').toLowerCase().includes(filter));
@@ -68,7 +69,7 @@ function artRow(a) {
   return `<div class="row${eye ? ' has-act' : ''}" data-sel="${id}">
     <button class="main" data-act="go" data-id="${id}" title="${esc(a.name)}">
       <span class="l1"><span class="rid num">#${a.id}</span><span class="rname">${esc(a.name)}</span></span>
-      <span class="l2 num${a.type === 'vae' ? ' wrap' : ''}">${esc(artMeta(a)) || '&nbsp;'}</span></button>
+      <span class="l2 num${a.type === 'vae' || unitsText(a) ? ' wrap' : ''}">${esc(artMeta(a)) || '&nbsp;'}</span></button>
     ${eye ? `<button class="icon eye" data-act="eye" data-aid="${a.id}" aria-pressed="${on}"
       aria-label="Show ${esc(a.name)} in workspace" title="${on ? 'Shown in workspace: click to hide' : 'Show in workspace'}">${on ? '◉' : '○'}</button>` : ''}
   </div>`;
@@ -139,7 +140,7 @@ function stackRow(iv) {
   const cls = editClass(iv), id = `iv:${iv.id}`, paused = store.state.paused.includes(iv.id);
   const state = iv.enabled ? 'on' : paused ? 'paused' : 'off';
   return `<div class="row has-act2${iv.enabled ? '' : ' off'}" data-sel="${id}">
-    <button class="main" data-act="go" data-id="${id}" title="${esc(iv.label || iv.kind)}">
+    <button class="main" data-act="go" data-id="${id}" title="${esc(iv.label || iv.kind)}${iv.kind === 'bypass' ? ' — bypass: this part is skipped, its input passes straight on' : ''}">
       <span class="l1"><span class="tag ${cls}">${esc(iv.kind)}</span><span class="rname">${esc(iv.label || '')}</span></span>
       <span class="l2 num">#${iv.id} · ${stackWhere(iv)} ${esc(stackSite(iv))} ${iv.steps ? ` · steps ${stepsText(iv.steps)}` : ` · pos ${esc(iv.positions ?? 'all')}`}${iv.enabled ? '' : ` · ${state}`}</span></button>
     <button class="icon sw" data-act="ivtoggle" data-iid="${iv.id}" aria-pressed="${iv.enabled}" aria-label="Edit ${iv.id}: ${iv.enabled ? 'on, click to switch off' : 'off, click to switch on'}"
@@ -198,7 +199,7 @@ function runRow(r) {
 
 function rsec(key, title, count, body) {
   const isOpen = openLive.has(key);
-  return `<section class="sec" data-key="${key}"><h3><button data-act="rsec" data-key="${key}" aria-expanded="${isOpen}">
+  return `<section class="sec" data-key="${key}"><h3><button data-act="rsec" data-key="${key}"${key === 'stack' ? ' title="Stack: your list of temporary edits to the model; every tool can run with it"' : ''} aria-expanded="${isOpen}">
     <span class="chev" aria-hidden="true">${isOpen ? '▾' : '▸'}</span><span class="st">${title}</span>${count != null ? `<span class="cnt num">${count}</span>` : ''}</button></h3>
     ${isOpen ? `<div class="sbody">${body}</div>` : ''}</section>`;
 }

@@ -62,7 +62,7 @@ The same seed, steps and scheduler give the same starting noise, so differences 
 ## Limits
 
 - This page is about unconditional pixel models (`UNet2DModel`). For UNets with a prompt, see [ONE_SCENE.md](ONE_SCENE.md).
-- No SAEs on UNet activations and no attention maps yet. `/classic` shows the same tools as plain forms, without the U view.
+- SAEs and steering: see [IMAGE_TOOLS.md](IMAGE_TOOLS.md). No attention maps yet. `/classic` shows the same tools as plain forms, without the U view.
 - Language-model tools are hidden for a UNet.
 - `block_scan` runs units x step groups full loops; on a CPU use few steps. With 20 steps and 4 groups on ddpm-cifar10-32, `part=block` takes about 70 s on a laptop RTX 2050.
 - A difference on one seed is one example. Repeat with other seeds.

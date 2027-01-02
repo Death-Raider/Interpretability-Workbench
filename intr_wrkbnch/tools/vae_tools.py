@@ -7,7 +7,9 @@
   stack_vae      : put the replacement on the Stack
   load_vae       : bring in a saved VAE (folder or zip) without any model
 
-Vision sites report the projector's error and UNet blocks the error of the final picture instead of the KL.
+Vision sites report the projector's error instead of the KL. Image models with a prompt (text-guided UNets, text-to-image
+transformers; docs/PLAN_JOIN.md) learn from pictures of the dataset's prompts and report how much the picture and the predicted
+noise change. A UNet without a prompt reports the error of the final picture.
 Core code: intr_wrkbnch/core/vae.py. Latents of a VAE are not readable features (that is what an SAE is for).
 """
 from __future__ import annotations
@@ -24,6 +26,9 @@ from pydantic import BaseModel, Field
 from ..core import coders as C
 from ..core import datasets as D
 from ..core import db
+from ..core import dit
+from ..core import picture_acts as PA
+from ..core import pictures as PI
 from ..core import plots as P
 from ..core import vae as V
 from ..core import visacts as VA
@@ -33,16 +38,20 @@ from ..core.hooks import SITE_ORDER, STACK, Intervention, site_order
 from ..core.registry import tool
 from ..core.sae import load_artifact
 from ..core.session import SESSION
-from .coders_tools import (_check_layer, _estimate_result, _estimate_run, _estimate_text, _free, _is_cuda, _kl_rows,
-                           _split_images, _split_texts)
-from .sae_tools import _dev, _new_artifact_dir
-from .stack import parse_positions
+from .coders_tools import (_check_layer, _estimate_result, _estimate_run, _estimate_text, _free, _gen, _is_cuda, _kl_rows,
+                           _PictureTrain, _split_images, _split_texts)
+from .sae_tools import LM, PICTURE, _dev, _new_artifact_dir
+from .stack import parse_positions, parse_steps
+from .steer_pictures import _positions
 
 GROUP = "VAE"
 NOTE = "Latents of a VAE are not readable features. To find those, train an SAE."
-UNET_RUN_STEPS = 20              # denoising steps of the runs the activations come from
+UNET_RUN_STEPS = 20              # denoising steps of a UNet without a prompt, unless set
 UNET_PICTURES = 256              # most pictures to denoise for training
 UNET_HELD = 4
+DIT_HELD = 2                     # held-out prompts of a model with a prompt: one of its pictures takes long
+SIDE = 256                       # pictures the VAE tools make on a transformer, and at most on a text UNet
+KINDS = ("lm", "unet", "dit")
 COLORS = ["#4c78a8", "#f58518", "#54a24b", "#e45756", "#b279a2", "#72b7b2", "#ff9da6", "#9d755d"]
 
 Site = Literal["resid_pre", "attn_out", "mlp_in", "mlp_out", "resid_post", "vis_resid_pre", "vis_attn_out", "vis_mlp_in",
@@ -60,12 +69,16 @@ class _Point(BaseModel):
                               json_schema_extra={"unet_enum": ["same", "block_out"]})
 
 
-class _Train(BaseModel):
-    dataset: str = Field("corpus_mix", description="a text dataset, an image dataset for vision sites, ignored for an image UNet",
-                         json_schema_extra={"choices": "datasets"})
-    n_texts: int = Field(1500, ge=1, description=f"texts (vision sites: pictures; UNet: pictures to denoise, at most {UNET_PICTURES})")
+class _Train(_PictureTrain):
+    size: int = Field(0, ge=0, description="side of the pictures in pixels (0 = 256 or smaller; a UNet without a prompt ignores it)",
+                      json_schema_extra=PICTURE)
+    dataset: str = Field("corpus_mix", description="a text dataset (image models: its texts are the prompts), an image dataset for "
+                                                   "vision sites, ignored for an image UNet that takes no prompt",
+                         json_schema_extra={"choices": "datasets", "picture_default": "picture_prompts"})
+    n_texts: int = Field(1500, ge=1, description=f"texts (vision sites: pictures; image models: pictures to make, at most {UNET_PICTURES})",
+                         json_schema_extra={"picture_default": 64})
     max_tokens: int = Field(60000, ge=2, description="tokens (image patches, UNet pixels) to train on")
-    max_length: int = 64
+    max_length: int = Field(64, json_schema_extra=LM)
     hidden: int = Field(512, ge=0, description="width of the one hidden layer of encoder and decoder; 0 = a linear VAE")
     beta: float = Field(0.3, ge=0, description="weight of the KL term; higher = a smoother latent that keeps less")
     warmup: float = Field(0.3, ge=0, le=1, description="share of the steps over which beta rises from 0")
@@ -96,6 +109,100 @@ class SweepIn(_Train, _Sizes, _Point):
     pass
 
 
+# ---------------------------------------------------------------- pictures (the other VAE tools use these too)
+def _pictures() -> bool:
+    return SESSION.kind in ("unet", "dit")
+
+
+def picture_kw(inp=None, steps: int | None = None) -> dict:
+    """steps, size, guidance, seed of the pictures: the form's where set, else a small size and `steps` (None = the model's)."""
+    side = None
+    if SESSION.kind == "dit":
+        side = SIDE
+    elif SESSION.is_text:
+        from ..core import diffusion as DF
+        side = min(DF.native_size(), SIDE)
+    g = getattr(inp, "guidance", -1.0)
+    return {"steps": getattr(inp, "steps", 0) or steps, "size": getattr(inp, "size", 0) or side,
+            "guidance": None if g < 0 else g, "seed": getattr(inp, "seed", 0)}
+
+
+def n_steps(kw: dict) -> int:
+    from ..core import text_unet
+    return kw["steps"] or (dit.family().steps if SESSION.kind == "dit" else text_unet.STEPS if SESSION.is_text else 20)
+
+
+def picture_positions(spec: str):
+    """The Stack positions of a VAE edit: on a transformer "all" means the picture, which is what the VAE learnt."""
+    pos = _positions(spec)
+    return "image" if SESSION.kind == "dit" and pos == "all" else pos
+
+
+def picture_prompts(dataset: str, n: int, held: int = DIT_HELD) -> tuple[list[str], list[str]]:
+    """(training prompts, held-out prompts); a UNet without a prompt takes empty ones."""
+    if SESSION.kind == "unet" and not SESSION.is_text:
+        return [""] * n, [""] * held
+    texts = [t for t in D.texts(dataset, n + held) if t and t.strip()]
+    if len(texts) < held + 1:
+        raise ValueError(f"dataset {dataset!r} has {len(texts)} texts: at least {held + 1} prompts are needed")
+    return texts[:-held][:n], texts[-held:]
+
+
+def places(run, step: int, key: tuple, extra: list | None = None) -> torch.Tensor:
+    """(places, d): what the point holds at a step of `run`, with `extra` on and the Stack off."""
+    h = PI.at_step(run, step, [key], use_stack=False, extra=extra)[key]
+    return PA._grid(h[None] if h.dim() == 2 else h, key[0], getattr(run, "grid", None))[0].float()
+
+
+def picture_damage(ivs: list, prompts: list[str], seed: int, use_stack: bool = True, ctx=None,
+                   gen: dict | None = None) -> tuple[list, list]:
+    """Per list of edits in `ivs`: how much the picture changes (RMS, pixels 0-1), and the predicted noise (relative error at
+    the recorded steps of the unedited run), both as means over the prompts. gen: picture settings other than the usual ones."""
+    kw = {**picture_kw(), **(gen or {})}
+    record = kw.pop("record", None)
+    change, noise = [0.0] * len(ivs), [0.0] * len(ivs)
+    todo = [(i, j) for i in range(len(prompts)) for j in range(-1, len(ivs))]       # -1 = the plain picture
+    for i, j in ctx.progress(todo, desc="evaluate: plain picture, then one per replacement") if ctx else todo:
+        kw["seed"] = seed + i
+        if j < 0:
+            base = PI.render(prompts[i], use_stack=use_stack, **kw)
+            steps = PA.record_steps(record, len(base.run.timesteps))
+            want = [PI.at_step(base.run, s, [], use_stack, out=True)["noise"] for s in steps]
+            continue
+        extra = ivs[j]
+        change[j] += PI.change(base.picture, PI.render(prompts[i], use_stack=use_stack, extra=extra, **kw).picture) / len(prompts)
+        got = [PI.at_step(base.run, s, [], use_stack, extra=extra, out=True)["noise"] for s in steps]
+        noise[j] += sum(float((g - w).norm() / w.norm().clamp(min=1e-8)) for g, w in zip(got, want)) / len(steps) / len(prompts)
+    return change, noise
+
+
+def _picture_gen(inp) -> dict:
+    """The form's picture settings; the size, where not set, is the small one of these tools."""
+    gen = _gen(inp)
+    return {**gen, "size": gen["size"] or picture_kw()["size"]}
+
+
+def _steps(inp, w: dict) -> int:
+    return inp.denoise_steps or (n_steps(picture_kw()) if w["prompted"] else UNET_RUN_STEPS)
+
+
+def _kept(inp, w: dict) -> list[int]:
+    """The denoising steps to learn from. A UNet without a prompt keeps every step unless `record` says otherwise."""
+    record, n = parse_steps(inp.record), _steps(inp, w)
+    return list(range(n)) if record is None and not w["prompted"] else PA.record_steps(record, n)
+
+
+def _prompt_acts(inp, w: dict, prompts: list[str], seed: int, max_tokens: int, ctx=None) -> torch.Tensor:
+    """(places, sources, d): one picture per prompt, at the kept steps. Leaves the places of one picture in w["places"]."""
+    kept = _kept(inp, w)
+    per = max(1, math.ceil(min(max_tokens, 10 ** 9) / (len(prompts) * len(kept))))
+    with condition(inp.condition):
+        X, _, info = PA.collect(prompts, _pairs(w), **{**_picture_gen(inp), "seed": seed, "record": kept}, per_picture=per,
+                                use_stack=True, ctx=ctx)
+    w["places"] = math.prod(info["grid"])
+    return X if len(X) <= max_tokens else X[torch.randperm(len(X), generator=torch.Generator().manual_seed(seed))[:max_tokens]]
+
+
 # ---------------------------------------------------------------- where to read and write
 def _where(inp) -> dict:
     """Checked points of the run: modality, layer, lo, in_site, out_site, same, what, dev, d_in, d_out."""
@@ -117,6 +224,15 @@ def _where(inp) -> dict:
             raise ValueError("the output unit must not come before the input unit")
         if SESSION.layers[layer].meta["hw"] != SESSION.layers[lo].meta["hw"]:
             raise ValueError(f"units {layer} and {lo} have feature maps of different sizes: pick two of one resolution")
+        d_in, d_out = SESSION.site_dim(in_site, layer), SESSION.site_dim(out_site, lo)
+    elif SESSION.kind == "dit":
+        modality = "dit"
+        for L_, s_ in ((layer, in_site), (lo, out_site)):
+            PA.check_point(L_, s_)
+            if s_ not in SITE_ORDER or s_ == "cross_out":
+                raise ValueError(f"site {s_!r}: choose resid_pre, attn_out, mlp_in, mlp_out or resid_post")
+        if (lo, out_site) != (layer, in_site) and site_order(lo, out_site) <= site_order(layer, in_site):
+            raise ValueError(f"output (block {lo} {out_site}) must be the input point (block {layer} {in_site}) or come after it")
         d_in, d_out = SESSION.site_dim(in_site, layer), SESSION.site_dim(out_site, lo)
     elif in_site in VA.TC_SITES or out_site in VA.TC_SITES or D.is_images(inp.dataset):
         modality = "vision"
@@ -144,9 +260,10 @@ def _where(inp) -> dict:
             raise ValueError(f"output (L{lo} {out_site}) must be the input point (L{layer} {in_site}) or come after it")
         d_in = d_out = SESSION.d_model
     same = (lo, out_site) == (layer, in_site)
-    blk = {"text": "L", "vision": "vision block ", "unet": "unit "}[modality]
+    blk = {"text": "L", "vision": "vision block ", "unet": "unit ", "dit": "block "}[modality]
     what = f"{blk}{layer} {in_site}" + ("" if same else f" -> {blk}{lo} {out_site}")
-    return {"modality": modality, "layer": layer, "lo": lo, "in_site": in_site, "out_site": out_site, "same": same, "what": what,
+    prompted = modality == "dit" or (modality == "unet" and SESSION.is_text)          # pictures made from prompts
+    return {"prompted": prompted, "modality": modality, "layer": layer, "lo": lo, "in_site": in_site, "out_site": out_site, "same": same, "what": what,
             "dev": _dev(), "d_in": d_in, "d_out": d_out}
 
 
@@ -160,24 +277,31 @@ def _items(inp, w: dict):
         return _split_texts(inp.dataset, inp.n_texts)
     if w["modality"] == "vision":
         return _split_images(inp.dataset, inp.n_texts)
+    if w["prompted"]:
+        train, held = picture_prompts(inp.dataset, min(inp.n_texts, UNET_PICTURES))
+        return (train, inp.seed), (held, inp.seed + 1000)
     return (inp.seed, min(inp.n_texts, UNET_PICTURES)), (inp.seed + 1000, UNET_HELD)
 
 
 @torch.no_grad()
 def _unet_acts(inp, w: dict, seed: int, n: int, max_tokens: int, ctx=None) -> torch.Tensor:
-    """(tokens, sources, d) float16 from seeded denoising runs, every step. Every picture and step gives the same number of pixels."""
+    """(tokens, sources, d) float16 from seeded denoising runs of a UNet without a prompt. Every picture and kept step gives the
+    same number of pixels."""
     from ..core import diffusion as DF
     pairs = _pairs(w)
     hw = SESSION.layers[w["layer"]].meta["hw"]
     px = hw[0] * hw[1]
-    per = min(px, max(1, math.ceil(max_tokens / (n * UNET_RUN_STEPS))))
+    steps, kept = _steps(inp, w), set(_kept(inp, w))
+    per = min(px, max(1, math.ceil(max_tokens / (n * len(kept)))))
     g = torch.Generator().manual_seed(seed)
     out = []
     starts = range(0, n, 8)
     with condition(inp.condition):
         for i in (ctx.progress(starts, desc="denoise + collect") if ctx else starts):
-            run = DF.sample(seed=seed + i, steps=UNET_RUN_STEPS, n=min(8, n - i), use_stack=True, size=DF.native_size())
+            run = DF.sample(seed=seed + i, steps=steps, n=min(8, n - i), use_stack=True, size=DF.native_size())
             for s, t in enumerate(run.timesteps):
+                if s not in kept:
+                    continue
                 with STACK.run(use_stack=True, step=s, capture=pairs) as cap:
                     DF.call(run, run.xs[s].to(SESSION.device, SESSION.dtype), t)
                 sel = torch.rand(run.n, px, generator=g).argsort(1)[:, :per]
@@ -190,7 +314,10 @@ def _unet_acts(inp, w: dict, seed: int, n: int, max_tokens: int, ctx=None) -> to
 
 def _collect(inp, w: dict, items, ctx=None) -> tuple[torch.Tensor, torch.Tensor, float | None]:
     """Training data -> (x, y, outlier_norm). y is x for a same-point VAE. Attention sinks are dropped, as collect_aligned does."""
-    if w["modality"] == "unet":
+    if w["prompted"]:
+        X = _prompt_acts(inp, w, items[0], items[1], inp.max_tokens, ctx)
+        lim = V.OUTLIER_X * float(X[:, 0].float().norm(dim=-1).median()) if w["modality"] == "dit" else None
+    elif w["modality"] == "unet":
         X = _unet_acts(inp, w, items[0], items[1], inp.max_tokens, ctx)
         lim = None
     elif w["modality"] == "vision":
@@ -204,10 +331,12 @@ def _collect(inp, w: dict, items, ctx=None) -> tuple[torch.Tensor, torch.Tensor,
     return x, x if w["same"] else X[:, 1].contiguous(), lim
 
 
-def _heldout(inp, w: dict, items, lim) -> tuple[torch.Tensor, torch.Tensor, float]:
+def _heldout(inp, w: dict, items, lim, ctx=None) -> tuple[torch.Tensor, torch.Tensor, float]:
     """Held-out activations without the tokens a replacement leaves alone, and the share of those tokens."""
     first = 0
-    if w["modality"] == "unet":
+    if w["prompted"]:
+        X = _prompt_acts(inp, w, items[0], items[1], 50_000, ctx)
+    elif w["modality"] == "unet":
         X = _unet_acts(inp, w, items[0], items[1], 50_000)
     elif w["modality"] == "vision":
         X = VA.collect(items, _pairs(w))[0]
@@ -236,9 +365,11 @@ def _ev(m, x: torch.Tensor, y: torch.Tensor, dev) -> float:
 @torch.no_grad()
 def _behaviour(inp, w: dict, models: list, held, ctx=None) -> list[float]:
     """What the replacement does to the model, one number per VAE in `models`: next-token KL (text), relative error of the
-    projector output (vision) or of the final picture (UNet), against the unedited run."""
+    projector output (vision) or of the final picture (UNet without a prompt), against the unedited run. Models with a prompt:
+    the change of the picture; the errors of the predicted noise are left in w["noise"]."""
     dev = w["dev"]
-    ivs = [[Intervention("vae_replace", w["lo"], w["out_site"], "all", {"tc": m.to(dev).eval().requires_grad_(False)})] for m in models]
+    where = "image" if w["modality"] == "dit" else "all"
+    ivs = [[Intervention("vae_replace", w["lo"], w["out_site"], where, {"tc": m.to(dev).eval().requires_grad_(False)})] for m in models]
     total = [0.0] * len(models)
     if w["modality"] == "text":
         n = 0
@@ -262,17 +393,27 @@ def _behaviour(inp, w: dict, models: list, held, ctx=None) -> list[float]:
             for e, extra in zip(errs, ivs):
                 e.append(((torch.cat(list(VA.capture(enc, key, extra=extra)[key[0]])) - base).norm(dim=-1) / den).flatten())
         return [float(torch.cat(e).mean()) for e in errs]
+    if w["prompted"]:
+        with condition(inp.condition):
+            change, w["noise"] = picture_damage(ivs, held[0], held[1], ctx=ctx, gen=_picture_gen(inp))
+        return change
     from ..core import diffusion as DF
     seed, n = held
-    kw = {"seed": seed, "steps": UNET_RUN_STEPS, "n": n, "use_stack": True}
+    kw = {"seed": seed, "steps": _steps(inp, w), "n": n, "use_stack": True}
+    runs = [[]] + ivs
     with condition(inp.condition):
-        base = DF.sample(**kw).xs[-1]
-        den = base.flatten(1).norm(dim=1).clamp(min=1e-6)
-        return [float(((DF.sample(extra=extra, **kw).xs[-1] - base).flatten(1).norm(dim=1) / den).mean())
-                for extra in (ctx.progress(ivs, desc="evaluate") if ctx else ivs)]
+        out = [DF.sample(extra=extra, **kw).xs[-1]
+               for extra in (ctx.progress(runs, desc="evaluate: plain pictures, then one set per replacement") if ctx else runs)]
+    den = out[0].flatten(1).norm(dim=1).clamp(min=1e-6)
+    return [float(((x - out[0]).flatten(1).norm(dim=1) / den).mean()) for x in out[1:]]
 
 
-MEASURE = {"text": ("next-token KL", "kl"), "vision": ("projector output rel. error", "rel_err"), "unet": ("final picture rel. error", "rel_err")}
+def _measure(w: dict) -> tuple[str, str]:
+    return MEASURE["dit" if w["prompted"] else w["modality"]]
+
+
+MEASURE = {"text": ("next-token KL", "kl"), "vision": ("projector output rel. error", "rel_err"), "unet": ("final picture rel. error", "rel_err"),
+           "dit": ("picture change (RMS)", "change")}
 
 
 def _verdict(d_vae: float, d_pca: float, ev_vae: float, ev_pca: float, measure: str) -> tuple[str, str]:
@@ -298,14 +439,14 @@ def _collapse_text(active: int, d_lat: int) -> str:
 
 def _cfg(inp, w: dict, lim, n_tok: int) -> dict:
     return {"layer": w["layer"], "in_site": w["in_site"], "site": w["in_site"], "out_layer": w["lo"], "out_site": w["out_site"],
-            "model": SESSION.source, "dataset": "" if w["modality"] == "unet" else inp.dataset, "condition": inp.condition,
+            "model": SESSION.source, "dataset": "" if w["modality"] == "unet" and not w["prompted"] else inp.dataset, "condition": inp.condition,
             "seed": inp.seed, "outlier_norm": lim, "n_tokens": n_tok, **({} if w["modality"] == "text" else {"modality": w["modality"]})}
 
 
 def _name(inp, w: dict, d_lat: int) -> str:
-    b = {"text": "L", "vision": "B", "unet": "U"}[w["modality"]]
+    b = {"text": "L", "vision": "B", "unet": "U", "dit": "D"}[w["modality"]]
     out = "" if w["same"] else f"-{b}{w['lo']}{w['out_site']}"
-    data = "" if w["modality"] == "unet" else f"_{inp.dataset}"
+    data = "" if w["modality"] == "unet" and not w["prompted"] else f"_{inp.dataset}"
     return inp.name or f"vae_{b}{w['layer']}{w['in_site']}{out}_{d_lat}{data}"
 
 
@@ -327,7 +468,7 @@ def _save(vae, met: dict) -> tuple[int, dict]:
     return aid, meta
 
 
-def _estimate(inp, w: dict, train, d_lat: int, n_models: int) -> dict:
+def _estimate(inp, w: dict, train, held, d_lat: int, n_models: int) -> dict:
     """Sample, 50 training steps, extrapolation (as the other trainers do)."""
     dev = w["dev"]
 
@@ -336,18 +477,29 @@ def _estimate(inp, w: dict, train, d_lat: int, n_models: int) -> dict:
         V.train_vae(x, x if w["same"] else Xs[:, -1], d_lat, inp.hidden, inp.beta, inp.warmup, inp.free_bits, 50, inp.lr, bs, dev,
                     seed=inp.seed)
     n_vec = 1 if w["same"] else 2
-    if w["modality"] == "unet":
+    eval_sec = held_n = 0
+    n_eval = 2 * n_models + 1                                       # a VAE and a PCA per size, and zeroed
+    if w["modality"] in ("unet", "dit"):
+        unet = not w["prompted"]
+        total = train[1] if unet else len(train[0])
+        n = min(2 if unet else 1, total)
+        most = max(2, inp.max_tokens * n // total)
         t0 = time.time()
-        Xs = _unet_acts(inp, w, train[0], min(2, train[1]), max(2, inp.max_tokens * min(2, train[1]) // train[1]))
-        per_pic = (time.time() - t0) / min(2, train[1])
-        n_exp = int(min(inp.max_tokens, train[1] * UNET_RUN_STEPS * math.prod(SESSION.layers[w["layer"]].meta["hw"])))
+        Xs = _unet_acts(inp, w, train[0], n, most) if unet else _prompt_acts(inp, w, train[0][:n], train[1], most)
+        per_pic = (time.time() - t0) / n
+        kept = len(_kept(inp, w))
+        per_run = kept * (math.prod(SESSION.layers[w["layer"]].meta["hw"]) if unet else w["places"])
+        n_exp = int(min(inp.max_tokens, total * per_run))
+        held_n = held[1] if unet else len(held[0])
+        noise = 0 if unet else kept / _steps(inp, w)                # the predicted noise is compared at the kept steps
+        eval_sec = per_pic * held_n * (1 + (1 + n_eval) * (1 + noise))      # held-out collection, then the pictures
         base = 0
         if _is_cuda(dev):
             base = torch.cuda.memory_allocated()
             torch.cuda.reset_peak_memory_stats()
         t0 = time.time()
         steps50(Xs, min(inp.batch, len(Xs)))
-        t_step, collect_sec = (time.time() - t0) / 50, per_pic * train[1]
+        t_step, collect_sec = (time.time() - t0) / 50, per_pic * total
         row = n_vec * Xs.shape[-1] * 4
         mem = {"data_bytes": n_exp * row}
         if _is_cuda(dev):
@@ -360,7 +512,15 @@ def _estimate(inp, w: dict, train, d_lat: int, n_models: int) -> dict:
     what = f"VAE {w['what']} (latent {d_lat}, condition {inp.condition})"
     txt = _estimate_text(what, n_exp, collect_sec, t_step, inp.steps * n_models, mem, dev,
                          f"  {n_models} sizes, one after the other on one collection pass." if n_models > 1 else "")
-    return _estimate_result(txt, Xs, n_exp, collect_sec, t_step, mem)
+    if held_n:
+        total_sec = collect_sec + t_step * inp.steps * n_models + eval_sec
+        txt = txt.replace("(+ evaluation)", "(before evaluation)") + (
+            f"\n  evaluation: {held_n * (1 + n_eval)} held-out pictures ~{eval_sec / 60:.1f} min; total with it "
+            f"~{total_sec / 60:.1f} min.")
+    res = _estimate_result(txt, Xs, n_exp, collect_sec, t_step, mem)
+    if held_n:
+        res["data"]["eval_sec"] = eval_sec
+    return res
 
 
 # =====================================================================================
@@ -368,13 +528,13 @@ def _estimate(inp, w: dict, train, d_lat: int, n_models: int) -> dict:
 # =====================================================================================
 @tool("train_vae", GROUP, "Train VAE",
       "Train a small variational autoencoder on one point of the model and test it as a replacement, next to PCA of the same size "
-      "and the zeroed point. Run with confirm off first for a time + memory estimate.", TrainVAEIn, long=True, kinds=("lm", "unet"))
+      "and the zeroed point. Run with confirm off first for a time + memory estimate.", TrainVAEIn, long=True, kinds=KINDS, video=False)
 def train_vae(inp: TrainVAEIn, ctx):
     w = _where(inp)
     train, held = _items(inp, w)
     ctx.cleanup.append(_free)
     if not inp.confirm:
-        return _estimate(inp, w, train, inp.d_lat, 1)
+        return _estimate(inp, w, train, held, inp.d_lat, 1)
     x, y, lim = _collect(inp, w, train, ctx)
     ctx.log(f"collected {len(x)} tokens")
     vae, pca, hist, met = _fit(inp, w, x, y, lim, inp.d_lat, ctx, _cfg(inp, w, lim, len(x)))
@@ -382,27 +542,30 @@ def train_vae(inp: TrainVAEIn, ctx):
     del x, y
     aid, meta = _save(vae, met)
     ctx.log("evaluating on held-out data")
-    xh, yh, left = _heldout(inp, w, held, lim)
+    xh, yh, left = _heldout(inp, w, held, lim, ctx)
     zero = V.zero_map(w["d_in"], w["d_out"])
     zero.cfg.update(layer=w["layer"], in_site=w["in_site"], out_layer=w["lo"], out_site=w["out_site"], outlier_norm=lim)
     models = [vae, pca, zero]
     ev = [_ev(m, xh, yh, w["dev"]) for m in models]
     beh = _behaviour(inp, w, models, held, ctx)
-    label, key = MEASURE[w["modality"]]
+    label, key = _measure(w)
     code, sentence = _verdict(beh[0], beh[1], ev[0], ev[1], label)
     res = {"artifact": aid, "d_in": w["d_in"], "d_lat": inp.d_lat, "n_tokens": n_tok, **met,
            "heldout_explained_variance": ev[0], "pca_explained_variance": ev[1], "zero_explained_variance": ev[2],
            f"{key}_replace": beh[0], f"{key}_pca": beh[1], f"{key}_zero": beh[2], "kl_replace": beh[0], "kl_pca": beh[1],
            "kl_zero": beh[2], "left_alone": left, "collapsed": met["active_units"] == 0, "verdict": code,
-           "n_heldout": held[1] if w["modality"] == "unet" else len(held)}
+           "n_heldout": len(held[0]) if w["prompted"] else held[1] if w["modality"] == "unet" else len(held)}
+    if "noise" in w:
+        res.update(noise_err_replace=w["noise"][0], noise_err_pca=w["noise"][1], noise_err_zero=w["noise"][2])
     db.q("UPDATE artifacts SET meta=? WHERE id=?", (json.dumps({**meta, **res}), aid))
     vae.cfg.update({k: res[k] for k in V.METRICS if k in res})
     vae.save(db.get_artifact(aid)["path"])
     txt = (f"VAE artifact {aid}: {w['what']}, {w['d_in']} -> {inp.d_lat} numbers, {n_tok} tokens.\n"
            f"held-out explained variance: VAE {ev[0]:.3f}, PCA {ev[1]:.3f}, zeroed {ev[2]:.3f}\n"
            f"{label} with the point replaced: VAE {beh[0]:.4g}, PCA {beh[1]:.4g}, zeroed {beh[2]:.4g}\n"
-           f"{sentence}\n{_collapse_text(met['active_units'], inp.d_lat)} KL of the latent: {met['kl_nats']:.2f} nats per token.\n"
-           + (f"{left:.1%} of the held-out tokens are left as they are (position 0 and very large norms). " if w["modality"] != "unet" else "")
+           + ("" if "noise" not in w else "predicted noise, relative error: VAE {:.4g}, PCA {:.4g}, zeroed {:.4g}\n".format(*w["noise"]))
+           + f"{sentence}\n{_collapse_text(met['active_units'], inp.d_lat)} KL of the latent: {met['kl_nats']:.2f} nats per token.\n"
+           + (f"{left:.1%} of the held-out tokens are left as they are (position 0 and very large norms). " if w["modality"] not in ("unet", "dit") else "")
            + NOTE)
     plots = [P.lines({"val explained variance": hist["val_explained_variance"]}, x=hist["step"], title="VAE training", xlabel="step"),
              P.lines({"KL (nats)": hist["kl_nats"], "active units": hist["active_units"]}, x=hist["step"], title="The latent",
@@ -418,7 +581,7 @@ def train_vae(inp: TrainVAEIn, ctx):
 # =====================================================================================
 @tool("vae_size_sweep", GROUP, "VAE size sweep",
       "Train one VAE and one PCA per latent size on the same activations and plot how much each keeps: how few numbers does this "
-      "point need? Run with confirm off first for an estimate.", SweepIn, long=True, kinds=("lm", "unet"))
+      "point need? Run with confirm off first for an estimate.", SweepIn, long=True, kinds=KINDS, video=False)
 def vae_size_sweep(inp: SweepIn, ctx):
     try:
         sizes = sorted({int(s) for s in inp.sizes.replace(" ", "").split(",") if s})
@@ -432,7 +595,7 @@ def vae_size_sweep(inp: SweepIn, ctx):
     train, held = _items(inp, w)
     ctx.cleanup.append(_free)
     if not inp.confirm:
-        return _estimate(inp, w, train, sizes[-1], len(sizes))
+        return _estimate(inp, w, train, held, sizes[-1], len(sizes))
     x, y, lim = _collect(inp, w, train, ctx)
     ctx.log(f"collected {len(x)} tokens")
     cfg = _cfg(inp, w, lim, len(x))
@@ -443,19 +606,21 @@ def vae_size_sweep(inp: SweepIn, ctx):
     n_tok = len(x)
     del x, y
     ctx.log("evaluating on held-out data")
-    xh, yh, left = _heldout(inp, w, held, lim)
+    xh, yh, left = _heldout(inp, w, held, lim, ctx)
     zero = V.zero_map(w["d_in"], w["d_out"])
     zero.cfg.update(layer=w["layer"], in_site=w["in_site"], out_layer=w["lo"], out_site=w["out_site"], outlier_norm=lim)
     models = [m for f in fits for m in f[:2]] + [zero]
     ev = [_ev(m, xh, yh, w["dev"]) for m in models]
     beh = _behaviour(inp, w, models, held, ctx)
-    label, key = MEASURE[w["modality"]]
+    label, key = _measure(w)
     data = {"sizes": sizes, "ev_vae": ev[:-1:2], "ev_pca": ev[1:-1:2], "ev_zero": ev[-1], f"{key}_vae": beh[:-1:2],
             f"{key}_pca": beh[1:-1:2], f"{key}_zero": beh[-1], "active_units": [f[2]["active_units"] for f in fits],
             "kl_nats": [f[2]["kl_nats"] for f in fits], "n_tokens": n_tok, "left_alone": left, "artifact": None}
     codes = [_verdict(data[f"{key}_vae"][i], data[f"{key}_pca"][i], data["ev_vae"][i], data["ev_pca"][i], label)[0]
              for i in range(len(sizes))]
     data["verdicts"] = codes
+    if "noise" in w:
+        data.update(noise_err_vae=w["noise"][:-1:2], noise_err_pca=w["noise"][1:-1:2], noise_err_zero=w["noise"][-1])
 
     def at(code):
         return ", ".join(str(s) for s, c in zip(sizes, codes) if c == code)
@@ -469,7 +634,7 @@ def vae_size_sweep(inp: SweepIn, ctx):
     flat = [s for s, f in zip(sizes, fits) if f[2]["active_units"] == 0]
     if flat:
         lines.append(f"Posterior collapse at size(s) {', '.join(map(str, flat))}: no latent unit carries information.")
-    lines.append((f"{left:.1%} of the held-out tokens are left as they are. " if w["modality"] != "unet" else "") + NOTE)
+    lines.append((f"{left:.1%} of the held-out tokens are left as they are. " if w["modality"] not in ("unet", "dit") else "") + NOTE)
     arts = []
     if inp.keep:
         vae, _, met = fits[sizes.index(inp.keep)]
@@ -507,9 +672,10 @@ def _load_vae(aid: int):
     c = vae.cfg
     if any(c.get(k) is None for k in ("layer", "in_site", "out_layer", "out_site")):
         raise ValueError(f"VAE #{aid} does not say which layer and site it was trained on, so no text can be run through it")
-    unet = c.get("modality") == "unet"
-    if unet != (SESSION.kind == "unet"):
-        raise ValueError(f"VAE #{aid} was trained on {'an image UNet' if unet else 'a language model'}; load that kind of model")
+    mod = c.get("modality") if c.get("modality") in ("unet", "dit") else ""
+    if mod != (SESSION.kind if _pictures() else ""):
+        on = {"unet": "an image UNet", "dit": "a text-to-image transformer"}.get(mod, "a language model")
+        raise ValueError(f"VAE #{aid} was trained on {on}; load that kind of model")
     if c.get("modality") == "vision" and not SESSION.is_vlm:
         raise ValueError(f"VAE #{aid} reads a vision encoder: load a vision-language model")
     for L_, s_, d in ((c["layer"], c["in_site"], c["d_in"]), (c["out_layer"], c["out_site"], c["d_out"])):
@@ -531,18 +697,19 @@ def _other_model(vae) -> str:
 
 class StackVAEIn(BaseModel):
     vae: int = _VAE
-    positions: str = Field("all", description="all | last | prompt | gen | image | text | 3,4,-1")
+    positions: str = Field("all", description="all | last | prompt | gen | image | text | 3,4,-1. Pictures: all = the whole picture")
 
 
 @tool("stack_vae", GROUP, "Replace a point with its VAE",
       "Add a Stack edit: the VAE's output point is replaced by what the VAE makes of its input point.", StackVAEIn,
-      kinds=("lm", "unet"))
+      kinds=KINDS, video=False)
 def stack_vae(inp: StackVAEIn, ctx):
     vae = _load_vae(inp.vae)
     c = vae.cfg
-    iv = ctx.stack.add(Intervention("vae_replace", c["out_layer"], c["out_site"], parse_positions(inp.positions), {"tc": vae},
+    pos = picture_positions(inp.positions) if _pictures() else parse_positions(inp.positions)
+    iv = ctx.stack.add(Intervention("vae_replace", c["out_layer"], c["out_site"], pos, {"tc": vae},
                                     f"VAE #{inp.vae} @{c['out_layer']} {c['out_site']}"))
-    blk = {"vision": "vision block ", "unet": "unit "}.get(c.get("modality"), "L")
+    blk = {"vision": "vision block ", "unet": "unit ", "dit": "block "}.get(c.get("modality"), "L")
     return {"text": f"added: {blk}{c['out_layer']} {c['out_site']} := VAE #{inp.vae} ({c['d_lat']} numbers) of {blk}{c['layer']} {c['in_site']}"
                     + (f"\n{note}" if (note := _other_model(vae)) else ""),
             "data": [iv.describe()]}
@@ -551,9 +718,14 @@ def stack_vae(inp: StackVAEIn, ctx):
 class TrajIn(BaseModel):
     vae: int = _VAE
     prompts: str = Field("The capital of France is\nThe capital of Japan is", description="one prompt per line; the first is the reference",
-                         json_schema_extra={"multiline": True})
-    new_tokens: int = Field(20, ge=0, le=512, description="tokens to generate (greedy); 0 = only read the prompt")
+                         json_schema_extra={"multiline": True, "picture_default": "a photo of a cat\na photo of a dog"})
+    new_tokens: int = Field(20, ge=0, le=512, description="tokens to generate (greedy); 0 = only read the prompt", json_schema_extra=LM)
     compare_stack: bool = Field(True, description="with an active Stack: also run every prompt without it")
+    seeds: str = Field("0", description="seeds, e.g. 0,1: every prompt is drawn with every seed", json_schema_extra=PICTURE)
+    place: str = Field("mean", description="mean = the whole picture, or one place: row,column", json_schema_extra=PICTURE)
+    steps: int = Field(0, ge=0, description="denoising steps (0 = the model's own)", json_schema_extra=PICTURE)
+    size: int = Field(0, ge=0, description="side of the pictures in pixels (0 = 256 or smaller)", json_schema_extra=PICTURE)
+    guidance: float = Field(-1.0, description="how strongly the prompt steers (-1 = the model's own)", json_schema_extra=PICTURE)
 
 
 @torch.no_grad()
@@ -572,6 +744,28 @@ def _path(vae, prompt: str, new_tokens: int, use_stack: bool) -> dict:
     raw = torch.cat([h[0] for h in cap[key]])
     ids = ids[:len(raw)].tolist()
     return {"ids": ids[1:], "n_prompt": n - 1, "raw": raw[1:]}
+
+
+def _picture_path(vae, prompt: str, seed: int, inp, use_stack: bool) -> dict:
+    """One place (or the mean of the picture) at every denoising step. -> {"raw", "mu", "sd" (steps, d), "labels", "picture"}."""
+    key = (vae.cfg["layer"], vae.cfg["in_site"])
+    kw = {**picture_kw(inp), "seed": seed}
+    n = n_steps(kw)
+    X, _, info = PA.collect([prompt], [key], record=range(n), use_stack=use_stack, **kw)
+    X = X[:, 0].float().reshape(n, -1, X.shape[-1])
+    h, w = info["grid"]
+    if inp.place.strip().lower() not in ("", "mean"):
+        try:
+            r, c = (int(v) for v in inp.place.split(","))
+        except ValueError:
+            raise ValueError(f"place must be mean or row,column, got {inp.place!r}")
+        if not (0 <= r < h and 0 <= c < w):
+            raise ValueError(f"place {inp.place!r} is outside the {h} x {w} grid")
+        X = X[:, r * w + c:r * w + c + 1]
+    mu, logvar = (t.float().cpu() for t in vae.encode_dist(X.reshape(-1, X.shape[-1]).to(vae.b_in.device)))
+    mean = lambda t: t.reshape(n, -1, t.shape[-1]).mean(1)
+    return {"raw": X.mean(1), "mu": mean(mu), "sd": mean((0.5 * logvar).exp()), "labels": [f"step {s}" for s in range(n)],
+            "picture": info["pictures"][0]}
 
 
 def _pca3(clouds: list[torch.Tensor]) -> list[list]:
@@ -606,19 +800,37 @@ def _rank_corr(a: list, b: list) -> float | None:
 
 
 @tool("vae_trajectory", GROUP, "VAE trajectories",
-      "Follow generations as paths in a VAE's latent and in the raw activation space, and see where they part.", TrajIn, long=True)
+      "Follow generations as paths in a VAE's latent and in the raw activation space, and see where they part. On pictures a "
+      "path runs over the denoising steps.", TrajIn, long=True, kinds=KINDS, video=False)
 def vae_trajectory(inp: TrajIn, ctx):
     vae = _load_vae(inp.vae)
     if vae.cfg.get("modality") == "vision":
         raise ValueError("vae_trajectory follows text tokens: trajectories on pictures are not available yet")
+    pic = _pictures()
     prompts = [p.strip() for p in inp.prompts.splitlines() if p.strip()]
+    seeds = [0]
+    if pic:
+        try:
+            seeds = [int(s) for s in inp.seeds.replace(" ", "").split(",") if s] or [0]
+        except ValueError:
+            raise ValueError(f"seeds must be whole numbers separated by commas, got {inp.seeds!r}")
+        if not SESSION.is_text and SESSION.kind == "unet":
+            prompts = [""]
     if not prompts:
         raise ValueError("give at least one prompt")
     edits = sum(i.enabled for i in STACK.stack)
     modes = ([False, True] if inp.compare_stack else [True]) if edits else [False]
-    todo = [(p, s) for s in modes for p in prompts]
-    raws, mus, sds, paths = [], [], [], []
-    for prompt, stacked in ctx.progress(todo, desc="trajectories"):
+    todo = [(p, seed, s) for s in modes for p in prompts for seed in seeds]
+    raws, mus, sds, paths, shots = [], [], [], [], []
+    for prompt, seed, stacked in ctx.progress(todo, desc="trajectories"):
+        if pic:
+            r = _picture_path(vae, prompt, seed, inp, stacked)
+            raws.append(r["raw"])
+            mus.append(r["mu"])
+            sds.append(r["sd"])
+            shots.append(r["picture"])
+            paths.append({"prompt": prompt, "seed": seed, "stack": stacked, "tokens": r["labels"], "n_prompt": 0})
+            continue
         r = _path(vae, prompt, inp.new_tokens, stacked)
         if not r["ids"]:
             raise ValueError(f"prompt {prompt!r} has a single token and new_tokens is 0: nothing to follow")
@@ -629,11 +841,16 @@ def vae_trajectory(inp: TrajIn, ctx):
         paths.append({"prompt": prompt, "stack": stacked, "tokens": SESSION.token_labels(r["ids"]), "n_prompt": r["n_prompt"],
                       "ids": r["ids"]})
     lat_scale, raw_scale = _mean_distance(torch.cat(mus)), _mean_distance(torch.cat(raws))
-    split, ref = [], paths[0]["ids"]
+    split, ref = [], paths[0].get("ids")
     for i, (pth, lat, raw) in enumerate(zip(paths, _pca3(mus), _pca3(raws))):
         n = min(len(mus[i]), len(mus[0]))
         pth.update(latent=lat, raw=raw, dist_latent=((mus[i][:n] - mus[0][:n]).norm(dim=-1) / lat_scale).tolist(),
                    dist_raw=((raws[i][:n] - raws[0][:n]).norm(dim=-1) / raw_scale).tolist())
+        if pic:                                 # the first step more than a quarter of a random distance from path 1
+            for space in ("latent", "raw"):
+                pth[f"split_{space}"] = next((t for t, d in enumerate(pth[f"dist_{space}"]) if d > .25), None)
+            split.append(pth["split_latent"])
+            continue
         ids = pth.pop("ids")
         first = next((t for t, (a, b) in enumerate(zip(ids, ref)) if a != b), None)
         split.append(first if first is not None or len(ids) == len(ref) else min(len(ids), len(ref)))
@@ -641,20 +858,28 @@ def vae_trajectory(inp: TrajIn, ctx):
     sd = torch.cat(sds)
     floor = float(sd.norm(dim=-1).mean()) / lat_scale
     colors = [COLORS[i % len(COLORS)] for i in range(len(paths))]
-    names = [f"{i + 1}. {p['prompt'][:30]}" + (" [Stack]" if p["stack"] else "") for i, p in enumerate(paths)]
+    names = [f"{i + 1}. {p['prompt'][:30]}" + (f" (seed {p['seed']})" if pic else "") + (" [Stack]" if p["stack"] else "")
+             for i, p in enumerate(paths)]
     plots = []
     for space, title in (("latent", "Paths in the VAE latent (joint PCA)"), ("raw", "The same paths in the raw activations (joint PCA)")):
         groups = {names[i]: {**{a: [pt[k] for pt in p[space]] for k, a in enumerate("xyz")}, "text": p["tokens"],
                              "line": {"color": colors[i]}, "marker": {"size": 3, "color": colors[i]}} for i, p in enumerate(paths)}
         plots.append(P.scatter3d(groups, title=title, mode="lines+markers"))
-    text = [f"{len(paths)} path(s) through L{vae.cfg['layer']} {vae.cfg['in_site']} (position 0 left out), latent of "
-            f"{vae.cfg['d_lat']} numbers."]
+    at = f"L{vae.cfg['layer']} {vae.cfg['in_site']} (position 0 left out)" if not pic else \
+        f"{'unit' if SESSION.kind == 'unet' else 'block'} {vae.cfg['layer']} {vae.cfg['in_site']} over the denoising steps ({inp.place})"
+    text = [f"{len(paths)} path(s) through {at}, latent of {vae.cfg['d_lat']} numbers."]
     if len(paths) > 1:
         for space in ("latent", "raw"):
             plots.append(P.lines({names[i]: p[f"dist_{space}"] for i, p in enumerate(paths) if i},
-                                 title=f"Distance to path 1, {space} space (1 = two random tokens)", xlabel="token"))
-        where = [f"path {i + 1} at token {s}" for i, s in enumerate(split) if i and s is not None]
-        text.append("First different token from path 1: " + (", ".join(where) if where else "none, the tokens are the same") + ".")
+                                 title=f"Distance to path 1, {space} space (1 = two random {'points' if pic else 'tokens'})",
+                                 xlabel="step" if pic else "token"))
+        where = [f"path {i + 1} at {'step' if pic else 'token'} {s}" for i, s in enumerate(split) if i and s is not None]
+        if pic:
+            raw_at = [f"path {i + 1} at step {p['split_raw']}" for i, p in enumerate(paths) if i and p["split_raw"] is not None]
+            text.append("Parts from path 1 (a quarter of a random distance) in the latent: " + (", ".join(where) or "never")
+                        + "; in the raw activations: " + (", ".join(raw_at) or "never") + ".")
+        else:
+            text.append("First different token from path 1: " + (", ".join(where) if where else "none, the tokens are the same") + ".")
     else:
         text.append("Give a second prompt, or put an edit on the Stack, to compare paths.")
     text.append(f"The latent's own uncertainty is about {floor:.2f} of a random distance: smaller differences than that mean nothing.")
@@ -662,11 +887,17 @@ def vae_trajectory(inp: TrajIn, ctx):
         text.append(f"Rank correlation of the latent and raw distance curves: {rho:.3f}." +
                     (" The latent shows nothing the raw space does not." if rho > 0.95 else ""))
     text += [n for n in (_other_model(vae),) if n] + [NOTE]
-    rows = [[names[i], len(p["tokens"]), "" if split[i] is None else split[i], "".join(p["tokens"][p["n_prompt"]:])[:80]]
-            for i, p in enumerate(paths)]
+    said = lambda v: "" if v is None else v
+    if pic:
+        plots.insert(0, PI.strip(shots, [f"path {i + 1}" for i in range(len(shots))], "the finished pictures"))
+        columns = ["path", "steps", "parts at (latent)", "parts at (raw)"]
+        rows = [[names[i], len(p["tokens"]), said(p["split_latent"]), said(p["split_raw"])] for i, p in enumerate(paths)]
+    else:
+        columns = ["path", "tokens", "splits at", "generated"]
+        rows = [[names[i], len(p["tokens"]), said(split[i]), "".join(p["tokens"][p["n_prompt"]:])[:80]] for i, p in enumerate(paths)]
     data = {"vae": inp.vae, "layer": vae.cfg["layer"], "site": vae.cfg["in_site"], "paths": paths, "split": split, "colors": colors,
             "floor": floor, "posterior_sd": float(sd.mean()), "rank_correlation": rho}
-    return {"text": "\n".join(text), "plots": plots, "data": data, "table": P.table(["path", "tokens", "splits at", "generated"], rows)}
+    return {"text": "\n".join(text), "plots": plots, "data": data, "table": P.table(columns, rows)}
 
 
 # =====================================================================================

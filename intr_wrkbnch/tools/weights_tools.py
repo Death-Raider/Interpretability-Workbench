@@ -17,8 +17,11 @@ from ..core import datasets as D
 from ..core import plots as P
 from ..core import weights as W
 from ..core.hooks import STACK
+from ..core import picture_acts as PA
+from ..core.picture_form import KINDS, LM, PICTURE, _PictureIn
 from ..core.registry import tool
 from ..core.session import SESSION
+from . import weights_pictures as WP
 from .stack import parse_layers
 
 G = "Weights"
@@ -90,25 +93,37 @@ def _rel_sizes(d: dict, layer: int, keys) -> list[float]:
 
 # =====================================================================================
 class LandIn(BaseModel):
-    layers: str = Field("14", description="one grid per layer: '14' | '10,14,20'")
+    layers: str = Field("14", description="one grid per layer: '14' | '10,14,20'. Image UNets: units moved together in one grid "
+                                          "(blank = the middle one)", json_schema_extra={"picture_default": ""})
     d1: str = Field("random:0", description=WDIR_HELP, json_schema_extra={"choices": "wdirs"})
     d2: str = Field("random:1", description="blank = 1-D sweep along d1 only", json_schema_extra={"choices": "wdirs"})
     norm: Norm = Field("filter", description="filter = per-tensor unit x weight norm (notebook); none = raw (model: alpha 1 = that checkpoint)")
     orthogonalise: bool = Field(True, description="remove d1's component from d2 (per tensor)")
-    alpha: str = Field("-1,1", description="range along d1")
-    beta: str = Field("-1,1", description="range along d2")
-    steps: int = Field(11, description="grid points per axis (11x11 = 121 forward passes per layer)")
-    dataset: str = Field("probe_words", json_schema_extra={"choices": "datasets:probe"})
-    max_rows: int = 64
-    metric: Literal["first_prob", "seq_logprob", "kl"] = Field("first_prob", description="kl = KL(base || perturbed) at the answer position")
+    alpha: str = Field("-1,1", description="range along d1", json_schema_extra={"picture_default": "-0.2,0.2"})
+    beta: str = Field("-1,1", description="range along d2", json_schema_extra={"picture_default": "-0.2,0.2"})
+    steps: int = Field(11, description="grid points per axis (11x11 = 121 forward passes per layer)",
+                       json_schema_extra={"picture_default": 5})
+    dataset: str = Field("probe_words", json_schema_extra={"choices": "datasets:probe", **LM})
+    max_rows: int = Field(64, json_schema_extra=LM)
+    metric: Literal["first_prob", "seq_logprob", "kl"] = Field("first_prob", description="kl = KL(base || perturbed) at the answer position",
+                                                               json_schema_extra=LM)
+    prompt: str = Field("a photo of a cat", description="the picture's prompt", json_schema_extra=PICTURE)
+    denoise_steps: int = Field(0, ge=0, description="denoising steps of the picture (0 = the model's own)", json_schema_extra=PICTURE)
+    size: int = Field(0, ge=0, description="side of the picture in pixels (0 = the model's own)", json_schema_extra=PICTURE)
+    guidance: float = Field(-1.0, description="how strongly the prompt steers (-1 = the model's own)", json_schema_extra=PICTURE)
+    seed: int = Field(0, ge=0, description="seed of the picture", json_schema_extra=PICTURE)
+    record: str = Field("", description="denoising steps to measure at (blank = 4 spread over the run)", json_schema_extra=PICTURE)
     use_stack: bool = False
 
 
 @tool("perturb_landscape", G, "Weight-perturbation landscape",
       "W = W0 + a*d1 + b*d2 on one decoder layer; scores a probe set at every grid point (per category). "
-      "Directions: random, another checkpoint (e.g. model:Qwen/Qwen3-0.6B-Base), a gradient, or a saved wdir.",
-      LandIn, long=True)
+      "Directions: random, another checkpoint (e.g. model:Qwen/Qwen3-0.6B-Base), a gradient, or a saved wdir. "
+      "Image UNets: the weights of units move; height = change of the prediction, with pictures at the corners and the centre.",
+      LandIn, long=True, kinds=KINDS)
 def perturb_landscape(inp: LandIn, ctx):
+    if PA.is_picture_model():
+        return WP.perturb_landscape(inp, ctx)
     rows = D.rows(inp.dataset, inp.max_rows)
     if not rows or "input" not in rows[0]:
         raise ValueError("needs a probe dataset (input/target/category)")
@@ -164,17 +179,27 @@ def perturb_landscape(inp: LandIn, ctx):
 
 
 # =====================================================================================
-class WDirIn(BaseModel):
-    source: str = Field("model:Qwen/Qwen3-0.6B-Base", description=WDIR_HELP, json_schema_extra={"choices": "wdirs"})
-    layers: str = Field("all", description="layers stored now ('all' | '10-20' | '3'); any other layer is rebuilt from the same recipe when used")
+_GRAD_PROMPTS = Field("a photo of a cat\na photo of a dog", description="prompts of a grad direction on an image UNet, one per "
+                      "line (the first 4)", json_schema_extra={"multiline": True, **PICTURE})
+
+
+class WDirIn(_PictureIn):
+    source: str = Field("model:Qwen/Qwen3-0.6B-Base", description=WDIR_HELP,
+                        json_schema_extra={"choices": "wdirs", "picture_default": "random:0"})
+    layers: str = Field("all", description="layers stored now ('all' | '10-20' | '3'); any other layer is rebuilt from the same recipe when used "
+                                           "(image models: blank = the middle one)", json_schema_extra={"picture_default": ""})
+    prompts: str = _GRAD_PROMPTS
     norm: Norm = "none"
     name: str = ""
 
 
 @tool("weight_direction", G, "Make weight direction",
       "Build and save a per-layer weight direction (wdir artifact) from another checkpoint, a probe gradient or random; "
-      "shows how big it is relative to each layer's weights.", WDirIn, long=True)
+      "shows how big it is relative to each layer's weights. Image models: units or blocks; a gradient only on UNets.",
+      WDirIn, long=True, kinds=KINDS)
 def weight_direction(inp: WDirIn, ctx):
+    if PA.is_picture_model():
+        return WP.weight_direction(inp, ctx)
     layers = parse_layers(inp.layers)
     dirs, rel_rows = {}, []
     kinds = None
@@ -192,18 +217,22 @@ def weight_direction(inp: WDirIn, ctx):
 
 
 # =====================================================================================
-class WCmpIn(BaseModel):
+class WCmpIn(_PictureIn):
     directions: str = Field("model:Qwen/Qwen3-0.6B-Base\ngrad:probe_words\nrandom:0",
                             description="one weight direction per line (" + WDIR_HELP + ")",
-                            json_schema_extra={"multiline": True})
-    layers: str = "0,4,8,12,16,20,24,27"
+                            json_schema_extra={"multiline": True, "picture_default": "random:0\nrandom:1"})
+    layers: str = Field("0,4,8,12,16,20,24,27", description="image models: blank = 4 spread over the model",
+                        json_schema_extra={"picture_default": ""})
+    prompts: str = _GRAD_PROMPTS
     detail_layer: int = Field(-1, description="also show per-tensor cosines at this layer (-1 = off)")
 
 
 @tool("weight_compare", G, "Compare weight directions",
       "Cosine similarity between weight directions (e.g. what fine-tuning changed vs a probe gradient vs random), per layer.",
-      WCmpIn, long=True)
+      WCmpIn, long=True, kinds=KINDS)
 def weight_compare(inp: WCmpIn, ctx):
+    if PA.is_picture_model():
+        return WP.weight_compare(inp, ctx)
     specs = [s.strip() for s in inp.directions.splitlines() if s.strip()]
     if len(specs) < 2:
         raise ValueError("give at least two directions")
@@ -233,13 +262,17 @@ def weight_compare(inp: WCmpIn, ctx):
 
 # =====================================================================================
 class WDiffIn(BaseModel):
-    other: str = Field("Qwen/Qwen3-0.6B-Base", description="HF id / link / folder of a checkpoint with the same architecture")
+    other: str = Field("Qwen/Qwen3-0.6B-Base", description="HF id / link / folder of a checkpoint with the same architecture "
+                                                           "(image UNet: a diffusers model; transformer: a model file)",
+                       json_schema_extra={"picture_default": ""})
 
 
 @tool("weight_diff", G, "Weight diff vs another checkpoint",
       "Relative change |W_other - W| / |W| for every tensor of every layer: where did training change the model?",
-      WDiffIn, long=True)
+      WDiffIn, long=True, kinds=KINDS)
 def weight_diff(inp: WDiffIn, ctx):
+    if PA.is_picture_model():
+        return WP.weight_diff(inp, ctx)
     ref = inp.other.strip()
     rows, keys = [], None
     for L in ctx.progress(range(SESSION.n_layers), desc="layers"):

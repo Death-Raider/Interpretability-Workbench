@@ -52,7 +52,8 @@ Each VAE is measured next to two references, all through the same replacement:
 - **The zeroed point**: how much damage there is to save.
 
 Text points report held-out explained variance and next-token KL. Vision points report the error of the projector output, UNet points the
-error of the final picture (activations and pictures come from 20-step DDIM runs).
+error of the final picture. A UNet without a prompt uses 20-step DDIM runs unless `denoise_steps` is set. A UNet with a prompt
+works like a text-to-image transformer: pictures of the dataset's prompts, and the change of the picture as the damage.
 
 **Active units** are the latent units that change with the input. None active means posterior collapse: lower `beta` or raise `free_bits`.
 

@@ -1263,6 +1263,12 @@ def parts_text(which: str = "x"):
     return _parts(lambda p: p.text_added(which))
 
 
+@app.get("/api/parts/text/resid")
+@_locked
+def parts_text_resid(which: str = "x", word: int = -1):
+    return _parts(lambda p: p.text_resid(which, word))
+
+
 @app.get("/api/parts/vae")
 @_locked
 def parts_vae(which: str = "x"):
@@ -1423,6 +1429,24 @@ def dit_maps(step: int = 0, f: int = 0):
     added, text = _need_dit().views(step)["maps"]
     blocks = _unit_maps({(l, ""): _latent_frame(a, f)[None] for l, a in enumerate(added)}, [(l, "") for l in range(len(added))])
     return {"step": step, "blocks": blocks, "text": text.tolist()}
+
+
+@app.get("/api/dit/resid")
+@_locked
+@_needs_run
+def dit_resid(step: int = 0, row: int | None = None, col: int | None = None, word: int | None = None):
+    """The residual stream after every block at one token (a picture square or a prompt word), each as a vector for the
+    scene's matrix tiles, like /api/model/resid_img."""
+    import base64
+    import numpy as np
+    got = _need_dit().resid(step, row, col, word)
+    layers = []
+    for x in got.pop("vectors"):
+        v = None if x is None else x.numpy()
+        f = None if v is None else v.astype(np.float32)
+        layers.append(None if v is None else {"n": int(v.size), "norm": float(np.linalg.norm(f)), "p99": float(np.percentile(np.abs(f), 99)) or 1.0,
+                                              "b64": base64.b64encode(v.tobytes()).decode()})
+    return {"step": step, **got, "layers": layers}
 
 
 @app.get("/api/dit/words")

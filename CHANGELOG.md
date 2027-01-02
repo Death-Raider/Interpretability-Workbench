@@ -4,6 +4,42 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [2.1.0] - 2027-01-02
+
+The tools for language models work on UNets and image transformers. Language models behave as before. See `docs/IMAGE_TOOLS.md`.
+
+### Added
+
+On UNets and image transformers:
+
+- SAEs and steering: `collect_activations`, `train_sae`, `sae_overview`, `feature_browser`, `feature_search`, `load_sae`, `make_direction`, `steer_sweep`, `steer_curve`, `edit_effect`, and the Stack kind `sae_clamp`.
+- Trained blocks: `train_transcoder`, `train_crosscoder`, `train_clt`, `train_vae`, `vae_size_sweep` and their browsers, `vae_trajectory`, `vae_steer`, `compare_coders`, and `latent_map` with a picture in every cell.
+- LoRAs: `lora_import` and `lora_apply` on image transformers, `lora_compare`, and `distil_stack` on text-guided UNets.
+- Circuits: `activation_patching`, `attribution_patching`, `head_ablation_scan`, `neuron_attribution`, `circuit_diff`, `circuit_graph`, `feature_graph`, `clt_graph`.
+- Views: `attention`, `layer_stats`, `activation_pca_3d`, `layer_trajectory_3d`.
+- Weights and comparison: `perturb_landscape` (UNets), `weight_direction`, `weight_compare`, `weight_diff`, `snapshot`, `compare_snapshots`, `direction_transfer`, `fit_rotation`, `rotation_spheres`.
+- Buttons for these tools where a unit or block is opened, in folds, with the layer filled in.
+
+Also on language models:
+
+- Stack kind `tc_replace`: a transcoder in place of the MLP.
+
+### Changed
+
+- Easier first use: layer labels sit on a bracket under their own layer, the layer slider works in the component view, the logit lens states the next word in one line, attention and MLP windows open on a weight matrix, the first screen has a "Load a model" button, and short explanations for the words on screen.
+- The text encoder and the VAE decoder unfold into joined 3D plates instead of separate flat tiles: the decoder drawn like the image VAE (with the latent, and a unit opens into its parts), the encoder like a language model's layers, with the residual stream at the picked word (`/api/parts/text/resid`). The bars per word moved to the layer's window.
+- An opened UNet unit shows where its inputs come from and what they do: the denoising step and the shared time embedding (a block beside the U with its sizes and weights) and, on text-guided UNets, the prompt words (a plate that opens the text encoder) and q, k and v.
+- Image transformers: the prompt cache on disk also keeps what every text encoder layer did, so a repeated prompt shows it too. Older cache files are encoded once more.
+- On text-guided UNets the VAE decoder sits on the line between the UNet and the output picture.
+- Forms show only the fields that fit the loaded model, and layer defaults that exist in it.
+- `train_vae` and `vae_size_sweep` on a text-guided UNet learn from pictures of the dataset's prompts. Before, they used pictures made without a prompt. New fields: `denoise_steps`, `size`, `guidance`, `record`.
+- On image models, `iwb.run` uses the same defaults as the forms, and dataset fields default to the new built-in `picture_prompts`.
+
+### Fixed
+
+- Image transformers: "Residuals" works. After every block it shows the stream at one square of the picture or one picked word (`/api/dit/resid`). A block's view no longer draws a bare bar under the blocks, the card of the closer views has both pictures and a heading and leaves out the chat template's tokens, and fewer labels lie on each other. Video models keep the button dimmed.
+- A block opens with one click or two and fills the view; its window has "Switch this MLP / attention off" at the top, which acts at once; clicking a block in the Model view goes to that block.
+
 ## [2.0.0] - 2027-01-02
 
 The whole text-to-image path in one scene, with one Stack. Other models behave as before. See `docs/ONE_SCENE.md`.
@@ -272,7 +308,8 @@ First release, on PyPI as `interpretability-workbench`.
 - Verification against TransformerLens on Qwen3-0.6B: 48 of 48 comparisons within tolerance ([docs/VERIFICATION.md](docs/VERIFICATION.md)).
 - The in-app Learning tab with lessons, and guides for every tool.
 
-[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.5.1...v2.0.0
 [1.5.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.4.1...v1.5.0

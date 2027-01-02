@@ -1,13 +1,13 @@
 // Floating inspectors: one window per selected object (UI_SPEC "Inspector"). Talks to the rest of the UI only via store.js.
 import {addToQueue} from './queue.js';
 import {api, post, del, runTool, toggleEdit, removeEdit} from './api.js';
-import {store, parseId, editClass, stackWhere, stackSite, loadArtifacts, poll, PLE, layerItems, kindOk, stepsText, hasUnits, isDit} from './store.js';
+import {store, parseId, editClass, stackWhere, stackSite, loadArtifacts, poll, PLE, layerItems, kindOk, stepsText, hasUnits, isDit, modelSide, pointActions, trainedOn, unitOf} from './store.js';
 import {esc, toast, confirmDialog} from './ui.js';
 import {md, renderResult, toolForm, collectForm, darkLayout} from './render.js';
 import {mountMatrix, mountSphere} from './rotview.js';
 import {weightView} from './wview.js';
 import {outputView} from './outview.js';
-import {buildUnit} from './unet.js';
+import {buildUnit, buildTime} from './unet.js';
 import {buildPart} from './parts.js';
 import {buildImgUnit, buildLatent} from './imgvae.js';
 import {buildFileBlock, buildFileInfo} from './modelfile.js';
@@ -23,7 +23,7 @@ let clickedIn = null;                                  // the window the current
 
 const st = () => store.state;
 const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html !== undefined) e.innerHTML = html; return e; };
-const val = v => v !== null && typeof v === 'object' ? `<code>${esc(JSON.stringify(v))}</code>`
+const val = v => Array.isArray(v) && v.length > 12 ? `<details><summary>${v.length} items</summary><code>${esc(JSON.stringify(v))}</code></details>` : v !== null && typeof v === 'object' ? `<code>${esc(JSON.stringify(v))}</code>`
   : typeof v === 'number' && !Number.isInteger(v) ? esc(+v.toPrecision(6)) : esc(v);
 const kv = rows => `<table class="insp-kv">${rows.filter(r => r[1] !== undefined && r[1] !== null).map(([k, v]) => `<tr><th>${esc(k)}</th><td>${v}</td></tr>`).join('')}</table>`;
 const shapeOf = s => `[${s.join(' × ')}]`;
@@ -93,9 +93,10 @@ function closeWin(w) {
 }
 
 /** Place near the object (never covering it when avoidable), else dock at the right of the scene. */
+const underBar = () => document.querySelector('#scene .sc-ctl')?.getBoundingClientRect().bottom ?? 0;      // a window never opens over the toolbar (its layer slider, Back)
 function place(w) {
   const sc = document.getElementById('scene')?.getBoundingClientRect() ?? {left: 0, top: 0, right: innerWidth, bottom: innerHeight};
-  const area = {l: sc.left + 4, t: Math.max(sc.top, 0) + 4, r: sc.right - 4, b: Math.min(sc.bottom, innerHeight) - 4};
+  const area = {l: sc.left + 4, t: Math.max(sc.top, underBar()) + 4, r: sc.right - 4, b: Math.min(sc.bottom, innerHeight) - 4};
   const est = Math.min(380, area.b - area.t), rect = store.partAnchor?.(w.key) ?? store.anchorOf?.(w.key) ?? null;
   const clampT = t => Math.max(area.t, Math.min(t, area.b - est));
   let pos = null;
@@ -127,7 +128,7 @@ function makeRoom(w) {
   if (w.el.classList.contains('big') || innerWidth <= 760 || !w.body.querySelector('.insp-tensor, .ov')) return;
   const sc = document.getElementById('scene')?.getBoundingClientRect() ?? {top: 0, bottom: innerHeight}, l = w.el.offsetLeft, t = w.el.offsetTop, bottom = Math.min(sc.bottom, innerHeight) - 12;
   const rect = store.partAnchor?.(w.key) ?? store.anchorOf?.(w.key) ?? null, beside = !rect || l + WIDTH < rect.left || l > rect.right;
-  let top = Math.max(sc.top + 12, bottom - 720);
+  let top = Math.max(sc.top + 12, underBar() + 4, bottom - 720);
   if (!beside && rect.bottom + 12 <= t) top = Math.max(top, rect.bottom + 12);
   if (top >= t) return;
   w.el.style.top = `${top}px`; w.el.style.maxHeight = `${bottom - top}px`;
@@ -139,6 +140,7 @@ function open(key, spec) {
   if (w) { if (spec) { w.spec = spec; build(w); } focusWin(w); return w; }
   w = wins.find(x => !x.pinned);
   if (!w) { if (wins.length >= MAX_WINDOWS) closeWin(wins[0]); w = makeWin(); }
+  const stay = w.key?.startsWith('mod:') && key.startsWith('mod:') && w.key.split(':')[2] === key.split(':')[2];      // the same part of another layer: the window stays where it is (the scene has made room for it there)
   w.key = key; w.spec = spec || {}; w.el.dataset.key = key;
   const keepBig = clickedIn === w && w.el.classList.contains('big');     // opened from inside this window (not from the scene or the library)
   w.el.classList.remove('min');
@@ -146,7 +148,7 @@ function open(key, spec) {
   w.el.querySelector('[data-a=min]').setAttribute('aria-pressed', 'false');
   w.el.querySelector('[data-a=big]').setAttribute('aria-pressed', keepBig);
   w.el.querySelector('[data-a=big]').setAttribute('aria-label', keepBig ? 'Restore inspector size' : 'Expand inspector');
-  place(w); build(w); makeRoom(w); focusWin(w);
+  if (!stay) place(w); build(w); makeRoom(w); focusWin(w);
   return w;
 }
 
@@ -168,6 +170,7 @@ async function build(w) {
   const live = () => w.token === t;
   try {
     if (p.kind === 'mod' && st().structure?.kind === 'unet') buildUnit(w, p, {section, setTitle, kv, actions, openAction, weightView});
+    else if (p.kind === 'timeemb' && st().structure?.kind === 'unet') buildTime(w, {section, setTitle, weightView});
     else if (p.kind === 'mod' && st().structure?.kind === 'image_vae') buildImgUnit(w, p, {section, setTitle, kv, actions, openAction, weightView});
     else if (p.kind === 'latent' && st().structure?.kind === 'image_vae') buildLatent(w, +key.split(':')[1], {section, setTitle, kv, actions});
     else if (['mod', 'resid'].includes(p.kind) && st().structure?.kind === 'file') buildFileBlock(w, p, {section, setTitle, kv, weightView});
@@ -239,17 +242,32 @@ function openAction(w, pane, {tool: name, inputs, note}) {
   w.run = go;
 }
 
-/** Actions section: one button per {tool, inputs, label, note}; picking one opens its form below. */
+/** Actions section: one button per {tool, inputs, label, note}; picking one opens its form below.
+ *  list may be a function: then the buttons follow new and deleted artifacts (the open form stays). */
 function actions(w, list) {
   const sec = section(w, 'Actions'), row = el('div', 'insp-actions'), pane = el('div', 'insp-pane');
-  const avail = list.filter(a => st().tools[a.tool] && kindOk(st().tools[a.tool]));
-  if (!avail.length) { sec.append(el('p', 'muted', 'No tools available for this object.')); return; }
-  for (const a of avail) {
-    const b = el('button', '', esc(a.label || st().tools[a.tool].title)); b.type = 'button'; b.setAttribute('aria-pressed', 'false');
-    b.onclick = () => { row.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); openAction(w, pane, a); pane.querySelector('input,select,textarea,button')?.focus?.(); };
-    row.append(b);
-  }
-  sec.append(row, pane);
+  let shown = null;
+  const draw = () => {
+    let avail = (typeof list === 'function' ? list() : list).filter(a => st().tools[a.tool] && kindOk(st().tools[a.tool]));
+    const picture = modelSide() === 'picture', name = a => a.label || st().tools[a.tool].title;
+    if (picture) avail = avail.filter((a, i) => avail.findIndex(b => name(b) === name(a)) === i);       // a point action stands in for the plain one
+    const key = JSON.stringify(avail), fold = picture && avail.length > 10 ? a => a.group || (a.tool.startsWith('stack_') ? 'Stack edits' : null) : () => null, folds = new Map();
+    if (key === shown) return;
+    const on = row.querySelector('[aria-pressed="true"]')?.textContent;
+    shown = key; row.replaceChildren();
+    if (!avail.length) row.append(el('p', 'muted', 'No tools available for this object.'));
+    for (const a of avail) {
+      const b = el('button', '', esc(name(a))); b.type = 'button'; b.setAttribute('aria-pressed', b.textContent === on);
+      const g = fold(a);
+      if (g && !folds.has(g)) { const d = el('details', 'insp-fold', `<summary>${esc(g)}</summary>`); folds.set(g, d); }
+      b.onclick = () => { row.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); openAction(w, pane, a); pane.querySelector('input,select,textarea,button')?.focus?.(); };
+      (g ? folds.get(g) : row).append(b);
+      if (g && b.textContent === on) folds.get(g).open = true;
+    }
+    row.append(...folds.values());
+  };
+  draw(); sec.append(row, pane);
+  if (typeof list === 'function') { const off = store.on('artifacts', () => (sec.isConnected ? draw() : off())); }
 }
 
 function buildTool(w, name) {
@@ -337,6 +355,13 @@ function tensorView(name, shape, w) {
 // a VAE on one point (output = input; the form can point it at a later one)
 const trainVae = (inputs, label) => ({tool: 'train_vae', label, inputs: {out_site: 'same', ...inputs}});
 
+/** A transformer block of a picture model: the point actions of (L, site) replace the plain ones of the same tools. */
+function atPoint(L, site, list) {
+  const own = site ? pointActions(L, site) : [], names = new Set(own.map(a => a.tool));
+  const no = isDit(st().structure) ? 'neuron_attribution' : null;        // it needs gradients, which a compressed transformer has none of
+  return [...own, ...list.filter(a => a.tool !== no && (!names.has(a.tool) || a.tool === 'stack_add'))];
+}
+
 const KIND_ACTIONS = L => ({
   attn: [{tool: 'attention', inputs: {layer: L}}, {tool: 'head_ablation_scan', inputs: {layers: String(L)}},
          {tool: 'stack_add', label: 'Stack: ablate heads', inputs: {kind: 'ablate_heads', layers: String(L), site: 'attn_heads'}},
@@ -347,7 +372,7 @@ const KIND_ACTIONS = L => ({
           {tool: 'word_maps', inputs: {layers: String(L)}}, {tool: 'dit_block_scan'}],
   mlp: [{tool: 'neuron_attribution', inputs: {layers: String(L)}}, {tool: 'train_transcoder', inputs: {layer: L}}, trainVae({layer: L, in_site: 'mlp_out'}),
         {tool: 'stack_add', label: 'Stack: zero neurons', inputs: {kind: 'zero', layers: String(L), site: 'mlp_neurons'}},
-        {tool: 'stack_bypass', label: 'Stack: skip MLP / MoE', inputs: {layers: String(L), part: 'mlp'}}, {tool: 'dit_block_scan'}],
+        {tool: 'stack_bypass', label: st().structure?.layers?.some(l => l.modules.some(x => x.moe)) ? 'Stack: skip MLP / MoE' : 'Stack: skip MLP', inputs: {layers: String(L), part: 'mlp'}}, {tool: 'dit_block_scan'}],
 });
 
 // router scores (tokens x experts) for the MoE block of layer L: prompt, token picker, and the score matrix. Shown only in the router's / MoE block's own inspector.
@@ -383,6 +408,16 @@ function weightsOrOutput(w, m, full, L, outSite) {
   const vis = outSite?.[0].startsWith('vis_') || outSite?.[0] === 'proj_out';
   const tog = outSite ? section(w, 'View', 'ov-toggle') : null;
   const tensorSecs = Object.entries(m.params || {}).map(([k, shape]) => { const sec = section(w, `Tensor · ${k}`); sec.append(weightView(`${full}.${k}`, shape, w)); return sec; });
+  if (!tensorSecs.length && (outSite ? m.kind !== 'group' : isDit(st().structure) && (m.kind === 'attn' || m.kind === 'mlp'))) {                 // an attention / MLP block holds no numbers itself: its weight matrices, the first one open
+    const parts = (m.children || []).filter(c => c.params?.weight?.length === 2);
+    if (parts.length) {
+      const sec = section(w, 'Weight matrices');
+      sec.innerHTML += `<div class="ov-seg wm-pick" role="group" aria-label="Which weight matrix">${parts.map((c, i) => `<button type="button" data-i="${i}">${esc(c.name.slice(c.name.indexOf('.') + 1))}</button>`).join('')}</div><p class="faint">pick the matrix to look at</p><div></div>`;
+      const btns = [...sec.querySelectorAll('.wm-pick button')], box = sec.lastElementChild;
+      const pick = i => { btns.forEach((b, k) => { b.classList.toggle('on', k === i); b.setAttribute('aria-pressed', String(k === i)); }); box.replaceChildren(weightView(`${isDit(st().structure) ? `model.layers.${L}.${parts[i].name}` : parts[i].name.startsWith(`${m.name}.`) && full.endsWith(m.name) ? full.slice(0, -m.name.length) + parts[i].name : `${full}.${parts[i].name}`}.weight`, parts[i].params.weight, w)); };
+      btns.forEach((b, i) => { b.onclick = () => pick(i); }); pick(0); tensorSecs.push(sec);
+    }
+  }
   if (!outSite) return;
   const osec = section(w, `Output · ${outSite[2]}`); let ov = null;
   tog.innerHTML = '<div class="ov-seg" role="group" aria-label="What to show"><button type="button" data-v="w">Weights</button><button type="button" data-v="o">Output</button></div>'
@@ -397,6 +432,28 @@ function weightsOrOutput(w, m, full, L, outSite) {
   show(!tensorSecs.length ? 'o' : viewPref);
 }
 
+/** "Switch this MLP off" by the facts: the same prefilled Stack form as under Actions; once it is on the Stack, the way back. */
+function offSwitch(w, sec, L, part) {
+  const what = part === 'mlp' ? 'MLP' : 'attention', row = el('div', 'insp-actions');
+  sec.append(row);
+  let busy = false;
+  const mine = i => i.kind === 'bypass' && +i.layer === L && i.params?.part === part;
+  const switchOff = async () => {                     // at once: a switched-off edit of this part is turned on again, else a new one is added
+    busy = true; draw();
+    try { const old = st().stack.find(mine); if (old) await toggleEdit(old.id); else await runTool('stack_bypass', {layers: String(L), part}); await poll(); }
+    catch (e) { toast(e.message, 'err'); }
+    busy = false; if (row.isConnected) draw();
+  };
+  const draw = () => {
+    const iv = st().stack.find(i => i.enabled && mine(i));
+    const b = el('button', iv ? '' : 'primary', busy ? 'switching off…' : iv ? 'Switch it on again' : `Switch this ${what} off`); b.type = 'button'; b.disabled = busy;
+    b.onclick = iv ? () => toggleEdit(iv.id).then(poll).catch(e => toast(e.message, 'err')) : switchOff;
+    row.replaceChildren(...(iv && !busy ? [el('span', '', `This ${what} is switched off (edit #${iv.id} on the Stack).`)] : []), b);
+  };
+  draw();
+  const off = store.on('stack', () => { if (!row.isConnected) return off(); draw(); });
+}
+
 function buildModel(w, p) {
   const s = st().structure, L = p.layer;
   let m = null, title = '';
@@ -409,13 +466,13 @@ function buildModel(w, p) {
   if (p.kind === 'resid') {
     facts.insertAdjacentHTML('beforeend', kv([['layer', L], ['d_model', s.residual_stream.d_model], ['role', esc(s.residual_stream.note)]]) +
       '<h5>Sites</h5>' + kv(Object.entries(s.sites).map(([k, v]) => [k, esc(v)])));
-    return actions(w, [{tool: 'logit_lens'}, {tool: 'layer_stats'}, {tool: 'make_direction', inputs: {layer: L}},
+    return actions(w, () => atPoint(L, 'resid_post', [{tool: 'logit_lens'}, {tool: 'layer_stats'}, {tool: 'make_direction', inputs: {layer: L}},
       {tool: 'steer_sweep', inputs: {layers: String(L)}}, {tool: 'collect_activations', inputs: {layer: L}},
       trainVae({layer: L, in_site: 'resid_post'}),
       {tool: 'dit_step_lens'}, {tool: 'word_maps', inputs: {layers: String(L)}}, {tool: 'frame_maps', inputs: {blocks: String(L)}}, {tool: 'dit_block_scan'},
       {tool: 'stack_add', label: 'Stack: add here', inputs: {layers: String(L), site: 'resid_post'}},
       {tool: 'stack_bypass', label: 'Stack: skip this layer', inputs: {layers: String(L), part: 'block'}},
-      ...(st().model?.vlm ? [{tool: 'image_lens', label: 'Image lens (this layer)', inputs: {site: 'resid_post', layer: L}}, {tool: 'image_attention', label: 'Image attention (this layer)', inputs: {layer: L}}] : [])]);
+      ...(st().model?.vlm ? [{tool: 'image_lens', label: 'Image lens (this layer)', inputs: {site: 'resid_post', layer: L}}, {tool: 'image_attention', label: 'Image attention (this layer)', inputs: {layer: L}}] : [])]));
   }
   if (!m) { facts.insertAdjacentHTML('beforeend', `<p class="muted">Module ${esc(p.path)} not found in layer ${L} of the measured structure.</p>`); return; }
   const full = p.kind !== 'mod' ? m.name : m.kind === 'group' ? `model.layers.${L} · ${m.children.map(c => c.name).join(', ')}` : `model.layers.${L}.${p.path}`;
@@ -423,6 +480,7 @@ function buildModel(w, p) {
   facts.insertAdjacentHTML('beforeend', kv([['module', `<code>${esc(full)}</code>`], ['type', esc(m.type)], ['kind', esc(m.kind)],
     ['ran in forward pass', m.ran === undefined ? undefined : m.ran ? 'yes' : 'no'], ...heads,
     ...Object.entries(m.params || {}).map(([k, v]) => [k, shapeOf(v)])]));
+  if (p.kind === 'mod' && !p.path.includes('.') && ['attn', 'mlp'].includes(m.kind) && st().tools.stack_bypass) offSwitch(w, facts, L, m.kind);
   if (m.children?.length) {
     const ch = el('div', 'insp-children');
     for (const c of m.children) {
@@ -448,8 +506,8 @@ function buildModel(w, p) {
     if (sub) return actions(w, list);
     return actions(w, [...list, ...(KIND_ACTIONS(L)[m.kind] || [])]);
   }
-  actions(w, KIND_ACTIONS(L)[s.model?.cross && m.name === 'attn2' ? 'cross' : m.kind] || (m.kind === 'proj' || m.kind === 'norm'
-    ? [{tool: 'weight_direction', inputs: {}}, {tool: 'weight_compare', inputs: {layers: String(L)}}] : []));
+  actions(w, () => atPoint(L, {attn: 'attn_out', mlp: 'mlp_out'}[m.kind], KIND_ACTIONS(L)[s.model?.cross && m.name === 'attn2' ? 'cross' : m.kind] || (m.kind === 'proj' || m.kind === 'norm'
+    ? [{tool: 'weight_direction', inputs: modelSide() === 'picture' ? {layers: String(L)} : {}}, {tool: 'weight_compare', inputs: {layers: String(L)}}] : [])));
 }
 
 /** Vision-language models: a vision-encoder block (or one of its modules) or the projector, by real parameter name. Facts + stored weights; a block's MLP
@@ -531,7 +589,7 @@ function buildModelInfo(w) {
   f.insertAdjacentHTML('beforeend', m?.loaded
     ? kv([['source', esc(m.source)], ['class', esc(m.class)], ['device', esc(m.device)], ['dtype', esc(m.dtype)], ['layers', m.n_layers], ['d_model', m.d_model],
           ['heads', ['unet', 'image_vae'].includes(m.kind) ? null : m.kind === 'dit' ? m.n_heads : `${m.n_heads} (${m.n_kv_heads} KV)`], ['vocab', m.vocab], ['text encoder', m.text_encoder ? esc(m.text_encoder) : null], ['VAE', m.vae ? esc(m.vae) : null], ['parameters', m.params_M == null && m.kind === 'dit' ? null : `${m.params_M} M`]])
-    : '<p class="muted">No model loaded. Use load_model below.</p>');
+    : '<p class="muted">No model loaded. Use "Load model" below.</p>');
   actions(w, [{tool: 'model_info'}, {tool: 'load_model'}, {tool: 'generate'}, {tool: 'safety_eval'}, {tool: 'text_to_image'}, {tool: 'text_to_video'}]);
 }
 
@@ -641,18 +699,19 @@ const graphAction = a => { const d = laterDict(a); return d ? {tool: 'feature_gr
   : {tool: 'feature_graph', inputs: {src_sae: a.id}, note: 'No SAE or transcoder exists at a later layer yet: train one after this layer to use as the target.'}; };
 
 const ART_ACTIONS = a => {
-  const id = a.id, m = a.meta || {}, ref = String(id);
+  const id = a.id, m = a.meta || {}, ref = String(id), data = trainedOn(a);
   switch (a.type) {
     case 'model': return [{tool: 'load_model', label: 'Load this model', inputs: {source: a.path}}];
     case 'moe_patch': return [{tool: 'stack_moe_patch', label: 'Apply (add to Stack)', inputs: {artifact: id}}, {tool: 'moe_bake', label: 'Save as model', inputs: {artifact: id}}];
     case 'sae': return [{tool: 'feature_browser', inputs: {sae: id, acts: m.acts_artifact}}, {tool: 'feature_search', inputs: {sae: id}},
-                        {tool: 'sae_overview', inputs: {sae: id, acts: m.acts_artifact}}, {tool: 'sae_feature_report', inputs: {sae: id}}, graphAction(a)];
-    case 'transcoder': return [{tool: 'transcoder_features', inputs: {transcoder: id}}, graphAction(a)];
+                        {tool: 'sae_overview', inputs: {sae: id, acts: m.acts_artifact}}, {tool: 'sae_feature_report', inputs: {sae: id, ...data}}, graphAction(a)];
+    case 'transcoder': return [{tool: 'transcoder_features', inputs: {transcoder: id, ...data}}, graphAction(a)];
     case 'vae': return [{tool: 'vae_trajectory', inputs: {vae: id}}, {tool: 'stack_vae', inputs: {vae: id}},
+      ...(modelSide() === 'picture' && m.out_layer === m.layer && m.out_site === m.in_site ? [{tool: 'vae_steer', inputs: {vae: id}}, {tool: 'latent_map', inputs: {vae: id}}] : []),
                         {tool: 'vae_size_sweep', inputs: {layer: m.layer, in_site: m.in_site, out_layer: m.out_layer != null && m.out_layer != m.layer ? m.out_layer : -1,
                           out_site: m.out_site === m.in_site && !(m.out_layer >= 0 && m.out_layer != m.layer) ? 'same' : m.out_site, dataset: m.dataset}}];
     case 'clt': { const ls = a.meta?.layers || [];
-      return [{tool: 'clt_features', inputs: {clt: id}}, {tool: 'clt_feature_report', inputs: {clt: id}}, {tool: 'clt_graph', inputs: {clt: id, ...(ls.length > 1 ? {src_layer: ls[0], dst_layer: ls.at(-1)} : {})}}]; }
+      return [{tool: 'clt_features', inputs: {clt: id}}, {tool: 'clt_feature_report', inputs: {clt: id, ...data}}, {tool: 'clt_graph', inputs: {clt: id, ...(ls.length > 1 ? {src_layer: ls[0], dst_layer: ls.at(-1)} : {})}}]; }
     case 'crosscoder': return [{tool: 'crosscoder_features', inputs: {crosscoder: id}}];
     case 'lora': return [{tool: 'lora_apply', label: 'Apply LoRA', inputs: {action: 'apply', lora: id}},
                          ...(store.state.activeLoras.includes(id) ? [{tool: 'lora_apply', label: 'Switch on', inputs: {action: 'enable', lora: id}},
@@ -660,12 +719,12 @@ const ART_ACTIONS = a => {
                                                                      {tool: 'lora_apply', label: 'Set strength', inputs: {action: 'strength', lora: id}}] : []),
                          {tool: 'lora_apply', label: 'Remove LoRA', inputs: {action: 'remove', lora: id}},
                          {tool: 'lora_compare', inputs: {loras: ref}},
-                         {tool: 'weight_compare', inputs: {directions: `lora:${id}\nrandom:0`}}];
-    case 'vector': return [{tool: 'direction_tokens', inputs: {direction: `vector:${id}`}}, {tool: 'steer_sweep', inputs: {direction: `vector:${id}`}},
+                         ...(modelSide() === 'picture' ? [] : [{tool: 'weight_compare', inputs: {directions: `lora:${id}\nrandom:0`}}])];       // no LoRA directions on a picture model
+    case 'vector': return [{tool: 'direction_tokens', inputs: {direction: `vector:${id}`}}, {tool: 'steer_sweep', inputs: {direction: `vector:${id}`, ...(modelSide() === 'picture' && m.layer !== undefined ? {layers: String(m.layer)} : {})}},
                            {tool: 'stack_add', inputs: {direction: `vector:${id}`, layers: m.layer === undefined ? undefined : String(m.layer)}}];
     case 'acts': return [{tool: 'train_sae', inputs: {acts: id}}, {tool: 'sae_overview', inputs: {acts: id}}];
     case 'stack': return [{tool: 'stack_load', inputs: {stack: id}}];
-    case 'snapshot': return [{tool: 'compare_snapshots', inputs: {snapshot_a: id}}, {tool: 'activation_pca_3d', inputs: {snapshot: id}}];
+    case 'snapshot': return [{tool: 'compare_snapshots', inputs: {snapshot_a: id}}, ...(m.picture ? [] : [{tool: 'activation_pca_3d', inputs: {snapshot: id}}])];
     case 'graph': return [{tool: 'graph_view', inputs: {graph: id}}, {tool: 'graph_edit', inputs: {graph: id}}];
     case 'wdir': return [{tool: 'weight_compare', inputs: {directions: `wdir:${id}\nrandom:0`}}];
     default: return [];
@@ -677,8 +736,8 @@ const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).
 function rotationDetail(w, a) {
   const sec = section(w, 'Rotation detail', 'rot-detail'), layers = (a.meta?.layers || []).map(Number);
   if (!layers.length) { sec.append(el('p', 'muted', 'This rotation has no fitted layers.')); return; }
-  const ui = el('div', 'rot-ui'), out = el('div', 'rot-out');
-  ui.innerHTML = `<label>layer <select class="rot-layer">${layers.map(l => `<option>${l}</option>`).join('')}</select></label>
+  const ui = el('div', 'rot-ui'), out = el('div', 'rot-out'), name = l => (a.model === st().model?.source && unitOf(l)?.label) || l;      // a UNet's layers are named units
+  ui.innerHTML = `<label>layer <select class="rot-layer">${layers.map(l => `<option value="${l}">${esc(name(l))}</option>`).join('')}</select></label>
     <label>show <select class="rot-kind"><option value="abs">|R − I|</option><option value="rmi">R − I (signed)</option><option value="r">R (signed)</option></select></label>
     <label>block <select class="rot-block"><option>16</option><option selected>8</option><option>4</option><option>2</option></select></label>`;
   const ex = el('div', 'rv-ex');
@@ -727,7 +786,7 @@ function rotationDetail(w, a) {
     try { data ??= await api(`/api/artifacts/${a.id}/rotation`); hm = await api(`/api/artifacts/${a.id}/rotation/${l}?kind=${selK.value}&block=${selB.value}`); }
     catch (e) { out.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
     if (mine !== seq) return;
-    const m = data.metrics.layers[l], P = data.metrics.patch?.layers?.[l], row = (n, s) => `<tr><td>${n}</td><td>${pct(s.match)}</td><td>${s.cos.toFixed(3)}</td><td>${(100 * s.rel_err).toFixed(1)}%</td><td>${s.r2.toFixed(3)}</td></tr>`;
+    const picture = data.config?.picture, m = data.metrics.layers[l], P = data.metrics.patch?.layers?.[l], row = (n, s) => `<tr><td>${n}</td><td>${pct(s.match)}</td><td>${s.cos.toFixed(3)}</td><td>${(100 * s.rel_err).toFixed(1)}%</td><td>${s.r2.toFixed(3)}</td></tr>`;
     out.innerHTML = `<table class="rx rot-met"><tr><th>held-out (${m.n_heldout} rows, chance ${pct(m.chance)})</th><th>match</th><th>cosine</th><th>rel. error</th><th>R²</th></tr>
       ${row('fitted rotation', m.map)}${row('identity (no change)', m.identity)}${row('random rotation', m.random)}</table>
       <p>‖R − I‖ (0 = identity, 1 = unrelated) <b>${m.dist_identity.toFixed(3)}</b> · mean rotation angle <b>${m.mean_angle_deg.toFixed(1)}°</b> · scale s <b>${m.scale.toFixed(3)}</b> · fitted on ${m.n} rows (rank ${m.rank})${m.diff_next != null ? ` · distance to the next fitted layer's R: <b>${(+m.diff_next).toFixed(2)}</b>` : ''}</p>`;
@@ -742,12 +801,15 @@ function rotationDetail(w, a) {
        shapes: [{type: 'line', x0: l, x1: l, y0: 0, y1: 1, yref: 'paper', line: {color: css('--accent'), dash: 'dot'}}]});
     grid.append(hd, ad, md_); hgo(); ago(); mgo();
     const dirs = (m.dirs || []).map((d, i) => `<tr><td>${i + 1}</td><td>${d.angle_deg.toFixed(0)}°</td><td>${(d.plus || []).map(t => `<code>${esc(JSON.stringify(t))}</code>`).join(' ')}</td><td>${(d.minus || []).map(t => `<code>${esc(JSON.stringify(t))}</code>`).join(' ')}</td></tr>`).join('');
-    out.insertAdjacentHTML('beforeend', `<h5>Most rotated directions, decoded through the unembedding</h5><div class="rx-scroll"><table class="rx"><tr><th>#</th><th>angle</th><th>+ end tokens</th><th>− end tokens</th></tr>${dirs}</table></div>`);
-    out.insertAdjacentHTML('beforeend', P ? `<h5>Patch test</h5><p>Mapped A's subject-token state into B on a different-subject prompt: B answered with A's answer in <b>${P.mapped_pct.toFixed(1)}%</b> of ${data.metrics.patch.n_pairs} pairs with the fitted map vs <b>${P.identity_pct.toFixed(1)}%</b> with no map (P(answer) ${P.p_mapped.toFixed(3)} vs ${P.p_identity.toFixed(3)}). ${esc(data.metrics.patch_note || '')}</p>` : '<h5>Patch test</h5><p class="muted">not run for this layer.</p>');
-    const cmp = el('div', 'rot-cmp'); cmp.innerHTML = `<h5>Compare two layers</h5><label>R<sub>l</sub>ᵀ R<sub>k</sub>, l = <select class="ca">${layers.map(x => `<option>${x}</option>`).join('')}</select> k = <select class="cb">${layers.map((x, i) => `<option ${i === layers.length - 1 ? 'selected' : ''}>${x}</option>`).join('')}</select></label> <button type="button">Compare</button><div class="cres"></div>`;
+    if (!picture) out.insertAdjacentHTML('beforeend', `<h5>Most rotated directions, decoded through the unembedding</h5><div class="rx-scroll"><table class="rx"><tr><th>#</th><th>angle</th><th>+ end tokens</th><th>− end tokens</th></tr>${dirs}</table></div>`);
+    const pc = m.patch_change;
+    out.insertAdjacentHTML('beforeend', picture ? `<h5>Patch test</h5>` + (pc ? `<p>Change of B's prediction when A's activations replace B's here (0 = none): <b>${(+pc.mapped).toPrecision(3)}</b> with the fitted map, <b>${(+pc.identity).toPrecision(3)}</b> as they are.</p>` : '<p class="muted">not run for this layer.</p>')
+      : P ? `<h5>Patch test</h5><p>Mapped A's subject-token state into B on a different-subject prompt: B answered with A's answer in <b>${P.mapped_pct.toFixed(1)}%</b> of ${data.metrics.patch.n_pairs} pairs with the fitted map vs <b>${P.identity_pct.toFixed(1)}%</b> with no map (P(answer) ${P.p_mapped.toFixed(3)} vs ${P.p_identity.toFixed(3)}). ${esc(data.metrics.patch_note || '')}</p>` : '<h5>Patch test</h5><p class="muted">not run for this layer.</p>');
+    const cmp = el('div', 'rot-cmp'); cmp.innerHTML = `<h5>Compare two layers</h5><label>R<sub>l</sub>ᵀ R<sub>k</sub>, l = <select class="ca">${layers.map(x => `<option value="${x}">${esc(name(x))}</option>`).join('')}</select> k = <select class="cb">${layers.map((x, i) => `<option value="${x}" ${i === layers.length - 1 ? 'selected' : ''}>${esc(name(x))}</option>`).join('')}</select></label> <button type="button">Compare</button><div class="cres"></div>`;
     out.append(cmp);
     cmp.querySelector('button').onclick = async () => {
       const A = cmp.querySelector('.ca').value, B = cmp.querySelector('.cb').value, res = cmp.querySelector('.cres'); res.textContent = 'loading…';
+      if (picture && unitOf(+A)?.ch_out !== unitOf(+B)?.ch_out) return void (res.textContent = 'These two layers differ in width: their rotations cannot be compared.');
       try {
         const c = await api(`/api/artifacts/${a.id}/rotation/compare?a=${A}&b=${B}&block=${selB.value}`);
         res.innerHTML = `<p>‖R<sub>${A}</sub>ᵀR<sub>${B}</sub> − I‖ = <b>${c.dist_identity.toFixed(3)}</b> (0 = the two layers rotate the same way; large = they rotate differently)</p>`;
@@ -786,7 +848,8 @@ function buildArt(w, id) {
   bar.append(dl, rm);
   if (a.type === 'vae') { const solo = el('button', 'primary', 'Open on its own'); solo.type = 'button'; solo.onclick = () => openVae(a.id); bar.prepend(solo); }
   if (a.type === 'vae' && canPad(a.meta)) { const lp = el('button', '', 'Latent pad'); lp.type = 'button'; lp.onclick = () => openVae(a.id, {pad: true}); bar.prepend(lp); }
-  if (['transcoder', 'sae', 'vae', 'crosscoder', 'graph', 'trajectory', 'rotation'].includes(a.type)) {       // in the 3D scene or not (same as the library eye)
+  const unitSet = ['trajectory', 'rotation'].includes(a.type) && hasUnits(st().structure);      // a UNet's 3D view draws no lines or tiles: the window does
+  if (['transcoder', 'sae', 'vae', 'crosscoder', 'graph', 'trajectory', 'rotation'].includes(a.type) && !unitSet) {       // in the 3D scene or not (same as the library eye)
     const vis = el('button', '', ''); vis.type = 'button';
     const label = () => { if (!vis.isConnected && vis.dataset.done) return off(); vis.dataset.done = '1'; vis.textContent = store.isShown(a) ? 'Hide from scene' : 'Show in scene'; };
     const off = store.on('overlays', label);
@@ -796,7 +859,21 @@ function buildArt(w, id) {
   f.append(bar);
   if (a.type === 'vae') f.append(el('p', 'muted', 'Latents of a VAE are not readable features. To find those, train an SAE.'));
   if (a.type === 'rotation') rotationDetail(w, a);
+  if (a.type === 'trajectory' && modelSide() === 'picture') pictureSet(w, a);
   actions(w, ART_ACTIONS(a));
+}
+
+/** The paths of a saved set from a picture model (through the layers or the denoising steps), as 3D plots. */
+async function pictureSet(w, a) {
+  const sec = section(w, 'Paths'), set = await api(`/api/artifacts/${a.id}/trajectory`).catch(() => null);
+  const plots = (set?.items || []).filter(i => i.data?.picture).map(({name, data: d}) => ({
+    data: d.paths.map(p => { const color = d.colors[p.prompt % d.colors.length], [x, y, z] = [0, 1, 2].map(i => p.pcs.map(c => c[i]));
+      return {type: 'scatter3d', mode: 'lines+markers', name: d.prompts[p.prompt] + (p.stack ? ' [stack]' : ''), x, y, z, text: d.ticks,
+        line: {color, width: 4, ...(p.stack ? {dash: 'dash'} : {})}, marker: {size: 3, color}}; }),
+    layout: {title: {text: `${name}: ${d.ticks[0]} to ${d.ticks.at(-1)}`, font: {size: 13}}, height: 340, margin: {l: 0, r: 0, t: 40, b: 0}, showlegend: true, legend: {orientation: 'h'}},
+  }));
+  if (!plots.length) return sec.remove();
+  renderResult({plots}, sec.appendChild(el('div')));
 }
 
 // ---- runs
@@ -830,7 +907,7 @@ async function buildRun(w, id, live) {
     const tr = el('button', '', ''), sv = el('button', '', 'Save as trajectory set'); tr.type = sv.type = 'button';
     const lab = () => { if (!tr.isConnected) return off(); tr.textContent = store.overlayOf('run', +id) ? 'Hide from 3D view' : 'Show in 3D view (above the layers)'; };
     const off = store.on('overlays', lab);
-    tr.onclick = () => store.overlayToggle('run', +id); lab(); bar.append(tr);
+    tr.onclick = () => store.overlayToggle('run', +id); lab(); if (!hasUnits(st().structure)) bar.append(tr);
     sv.title = "Copy this run's lines into a saved trajectory artifact so they survive run-log cleanup";
     sv.onclick = async () => { sv.disabled = true; try { await store.saveTrajectorySet([+id]); } catch (e) { toast(e.message, 'error'); } finally { sv.disabled = false; } };
     bar.append(sv);

@@ -35,6 +35,9 @@ TOOLS: dict[str, "ToolSpec"] = {}
 JOBS: dict[str, "Job"] = {}
 
 
+RUN_FIELDS = ("region", "denoise_steps", "steps", "size", "guidance", "seed", "record")       # of a tool that also makes pictures
+
+
 @dataclass
 class ToolSpec:
     name: str
@@ -50,12 +53,28 @@ class ToolSpec:
     text: bool = False              # kind "unet": True = only text-guided UNets
 
     def schema(self) -> dict:
+        schema = self.Inputs.model_json_schema()
+        props = schema.get("properties", {})             # how a picture is made comes after what the tool is about
+        schema["properties"] = dict(sorted(props.items(), key=lambda kv: kv[0] in RUN_FIELDS and kv[1].get("on") == "picture"))
         return {"name": self.name, "group": self.group, "title": self.title, "desc": self.desc,
                 "long": self.long, "needs_model": self.needs_model,
                 "kinds": None if self.kinds is None else list(self.kinds),
                 **({} if self.video is None else {"video": self.video}),
                 **({"text": True} if self.text else {}),
-                "schema": self.Inputs.model_json_schema()}
+                "schema": schema}
+
+    def inputs(self, raw: dict | None) -> BaseModel:
+        """The validated inputs. On an image model a field the caller left out takes its `picture_default`, as the form shows it,
+        and does not count as set. Not when that would switch off a field the caller did set (show_if)."""
+        inp = self.Inputs(**(raw or {}))
+        if SESSION.kind not in ("unet", "dit"):
+            return inp
+        extra = {k: f.json_schema_extra or {} for k, f in self.Inputs.model_fields.items()}
+        needs = {k: v for given in inp.model_fields_set for k, v in extra[given].get("show_if", {}).items()}
+        for k, e in extra.items():
+            if k not in inp.model_fields_set and "picture_default" in e and e["picture_default"] in needs.get(k, [e["picture_default"]]):
+                inp.__dict__[k] = e["picture_default"]          # setattr would add it to model_fields_set
+        return inp
 
     def check_kind(self):
         """Refuse a model of the wrong kind. Nothing loaded passes: the tool's own require() says so."""
@@ -240,7 +259,7 @@ def run_tool(name: str, raw_inputs: dict) -> dict:
     if name not in TOOLS:
         raise KeyError(f"unknown tool {name!r}")
     spec = TOOLS[name]
-    inputs = spec.Inputs(**(raw_inputs or {}))
+    inputs = spec.inputs(raw_inputs)
     run_id = db.insert(
         "INSERT INTO runs(tool,inputs,stack,model,status,started) VALUES(?,?,?,?,?,?)",
         (name, inputs.model_dump_json(), json.dumps(STACK.describe()), SESSION.source, "running", time.time()))

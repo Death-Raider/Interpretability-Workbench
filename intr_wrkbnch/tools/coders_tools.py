@@ -26,12 +26,14 @@ from ..core import coders as C
 from ..core import visacts as VA
 from ..core import datasets as D
 from ..core import db
+from ..core import picture_acts as PA
 from ..core import plots as P
 from ..core.conditions import condition, parse as parse_condition
 from ..core.hooks import SITE_ORDER, STACK, Intervention, site_order
 from ..core.registry import tool
 from ..core.session import SESSION
-from .sae_tools import _clean, _dev, _new_artifact_dir
+from .sae_tools import KINDS, LM, PICTURE, _clean, _dev, _new_artifact_dir, _picture, picture_feature
+from .stack import parse_steps
 
 GROUP = "Coders"
 N_HELD = 30
@@ -94,12 +96,15 @@ def _estimate_text(what: str, n_expected: int, t_collect: float, t_step: float, 
     return "\n".join(lines)
 
 
-def _estimate_run(train_texts, srcs, inp, dev, n_vec: int, train_steps, vision: bool = False):
+def _estimate_run(train_texts, srcs, inp, dev, n_vec: int, train_steps, vision: bool = False, sample=None):
     """Collect a small sample, time 50 training steps (train_steps(Xs, batch)), extrapolate memory + time to the full run.
-    Returns (Xs, n_expected, collect_sec, sec_per_step, mem). vision: train_texts are (name, path) pictures, srcs (layer, site, cond)."""
-    n_s = min(8 if vision else 40, len(train_texts))
+    Returns (Xs, n_expected, collect_sec, sec_per_step, mem). vision: train_texts are (name, path) pictures, srcs (layer, site, cond).
+    sample(texts) -> Xs: how an image model collects (srcs is then unused)."""
+    n_s = min(2 if sample else 8 if vision else 40, len(train_texts))
     t0 = time.time()
-    if vision:
+    if sample:
+        Xs = sample(train_texts[:n_s])
+    elif vision:
         Xs = VA.collect(train_texts[:n_s], [(L_, s_) for L_, s_, _ in srcs], outlier_x=8.0)[0]
     else:
         Xs, _, _ = C.collect_aligned(train_texts[:n_s], srcs, 10 ** 9, inp.max_length)
@@ -135,32 +140,61 @@ def _kl_rows(a: torch.Tensor, b: torch.Tensor) -> float:
     return float((la.exp() * (la - lb)).sum(-1).mean())
 
 
+class _PictureTrain(BaseModel):
+    """How the pictures a dictionary learns from are made, on an image model (`steps` is the training steps here)."""
+    denoise_steps: int = Field(0, ge=0, description="denoising steps of each picture (0 = the model's own)", json_schema_extra=PICTURE)
+    size: int = Field(0, ge=0, description="side of the pictures in pixels (0 = the model's own; image transformers: 256)",
+                      json_schema_extra=PICTURE)
+    guidance: float = Field(-1.0, description="how strongly the prompt steers (-1 = the model's own)", json_schema_extra=PICTURE)
+    record: str = Field("", description="denoising steps to learn from, e.g. 5,10 or 4-8 (blank = 4 spread over the run)",
+                        json_schema_extra=PICTURE)
+
+
+def _gen(inp) -> dict:
+    return {"steps": inp.denoise_steps or None, "size": inp.size or None,
+            "guidance": None if inp.guidance < 0 else inp.guidance, "seed": inp.seed, "record": parse_steps(inp.record)}
+
+
+def _picture_data(inp) -> tuple[list[str], list[str], dict, int]:
+    """(training prompts, held-out prompts, generation settings, places kept per picture and step). n_texts = pictures (64 unless set)."""
+    n = inp.n_texts if "n_texts" in inp.model_fields_set else 64
+    train, held = C.picture_prompts(inp.dataset, n)
+    gen = _gen(inp)
+    per = max(1, 4 * inp.max_tokens // (len(train) * len(gen["record"] or range(PA.RECORDED))))
+    return train, held, gen, per
+
+
 # =====================================================================================
 # 1. train_transcoder
 # =====================================================================================
 # a transcoder reads / writes one of these points; the vis_* ones (vision-encoder blocks) are hidden by the form for text-only models
 TCSite = Literal["resid_pre", "attn_out", "mlp_in", "mlp_out", "resid_post",
+                 "block_in", "res_out", "ff_in", "ff_out", "block_out",          # image UNets
                  "vis_resid_pre", "vis_attn_out", "vis_mlp_in", "vis_mlp_out", "vis_resid_post"]
 
 
-class TCIn(BaseModel):
+_UNET_TC = ["mlp_in", "mlp_out", "ff_in", "ff_out", "block_in", "res_out", "attn_out", "block_out"]
+_LM_TC = [s for s in TCSite.__args__ if s not in ("block_in", "res_out", "ff_in", "ff_out", "block_out")]
+
+
+class TCIn(_PictureTrain):
     layer: int = Field(14, description="input layer: the transcoder reads (layer, in_site); default = that MLP's input (after the norm). "
                                        "For vision sites (vis_*): the vision-encoder block")
-    in_site: TCSite = Field("mlp_in", description="where it reads: resid_pre | attn_out | mlp_in | mlp_out | resid_post; with a vision-language "
+    in_site: TCSite = Field("mlp_in", json_schema_extra={"enum": _LM_TC, "unet_enum": _UNET_TC}, description="where it reads: resid_pre | attn_out | mlp_in | mlp_out | resid_post; with a vision-language "
                                                   "model also vis_mlp_in (an image-encoder block's MLP input) and the other vis_* sites")
     more_layers: str = Field("", description="extra layers, e.g. 5,7: one separate transcoder per layer, all with these settings. The "
                                              "activations of every layer are collected in ONE pass, then the transcoders train one by one")
     out_layer: int = Field(-1, description="layer it predicts at; -1 = same as layer. A later layer makes a SPAN transcoder "
                                            "(e.g. L4 mlp_in -> L6 mlp_out); the layers between are skipped over")
-    out_site: TCSite = Field("mlp_out", description="what it predicts: resid_pre | attn_out | mlp_in | mlp_out | resid_post "
+    out_site: TCSite = Field("mlp_out", json_schema_extra={"enum": _LM_TC, "unet_enum": _UNET_TC}, description="what it predicts: resid_pre | attn_out | mlp_in | mlp_out | resid_post "
                                                     "(must come later than the input point); vision: vis_mlp_out etc., the same block family as in_site")
     skip: bool = Field(False, description="add a dense linear skip term (y_hat = decoder(z) + x_in @ W_skip, 'skip transcoder'); "
                                           "reports how much variance the skip term alone explains vs the sparse part")
     dataset: str = Field("corpus_mix", description="a text dataset, or an image dataset when the sites are vision sites (vis_*)",
-                         json_schema_extra={"choices": "datasets"})
-    n_texts: int = Field(1500, description="texts (or images, for vision sites)")
+                         json_schema_extra={"choices": "datasets", "picture_default": "picture_prompts"})
+    n_texts: int = Field(1500, description="texts (or images, for vision sites)", json_schema_extra={"picture_default": 64})
     max_tokens: int = Field(60000, description="tokens (or image patches, for vision sites) to train on")
-    max_length: int = 64
+    max_length: int = Field(64, json_schema_extra=LM)
     expansion: int = Field(4, description="n_features = d_model * expansion")
     k: int = 32
     steps: int = 3000
@@ -193,18 +227,22 @@ def _eval_transcoder(tc, out_layer: int, out_site: str, cond: str, held: list[st
 
 
 @torch.no_grad()
-def _heldout_ev(tc, X: torch.Tensor, dev) -> float:
+def _heldout_ev(tc, X, dev) -> float:
+    """X (N, 2, d), or [inputs, outputs] of different widths."""
     tc = tc.to(dev)
-    x, y = X[:, 0].to(dev).float(), X[:, 1].to(dev).float()
+    x, y = (X[:, 0], X[:, 1]) if torch.is_tensor(X) else X
+    x, y = x.to(dev).float(), y.to(dev).float()
     yh = tc(x)[0].to(dev)
     return float(1 - (yh - y).pow(2).sum() / (y - y.mean(0)).pow(2).sum())
 
 
 @tool("train_transcoder", GROUP, "Train transcoder",
       "Train a TopK transcoder for one MLP (input -> output) and test it as a replacement: next-token KL vs deleting the MLP. "
-      "Run with confirm off first for a time + memory estimate.", TCIn, long=True)
+      "Run with confirm off first for a time + memory estimate.", TCIn, long=True, kinds=KINDS)
 def train_transcoder_tool(inp: TCIn, ctx):
     SESSION.require()
+    if _picture():
+        return _train_picture_transcoder(inp, ctx)
     vision = inp.in_site in VA.TC_SITES or inp.out_site in VA.TC_SITES or D.is_images(inp.dataset)
     if vision:
         return _train_vision_transcoder(inp, ctx)
@@ -254,6 +292,93 @@ def train_transcoder_tool(inp: TCIn, ctx):
             ctx.log(f"transcoder {n + 1} of {len(layers)}: layer {L_}")
         one = inp.model_copy(update={"layer": L_, "name": f"{inp.name}_L{L_}" if inp.name and len(layers) > 1 else inp.name})
         results.append(_train_one_transcoder(one, ctx, lo_, _drop_outliers(X_all[:, cols]), _drop_outliers(H_all[:, cols]), held, span, dev))
+    if len(results) == 1:
+        return results[0]
+    return {"text": "\n\n".join(r["text"] for r in results), "plots": [pl for r in results for pl in r["plots"]],
+            "data": {f"L{L_}": r["data"] for L_, r in zip(layers, results)}, "artifacts": [a for r in results for a in r["artifacts"]],
+            "table": P.table(["metric"] + [f"L{L_}" for L_ in layers],
+                             [[row[0]] + [r["table"]["rows"][i][1] for r in results] for i, row in enumerate(results[0]["table"]["rows"])])}
+
+
+def _train_picture_transcoder(inp: TCIn, ctx):
+    """train_transcoder on an image UNet or image transformer: a token is one place at one denoising step."""
+    PA.require()
+    layers = list(dict.fromkeys([inp.layer] + [int(x) for x in inp.more_layers.replace(" ", "").split(",") if x]))
+    if len(layers) > 1 and inp.out_layer >= 0:
+        raise ValueError("more_layers trains one transcoder inside each layer: leave out_layer at -1")
+    parse_condition(inp.condition)
+    points = []
+    for L_ in layers:
+        _check_layer(L_)
+        lo = L_ if inp.out_layer < 0 else inp.out_layer
+        _check_layer(lo)
+        si, so = inp.in_site, inp.out_site
+        if (si, so) == ("mlp_in", "mlp_out"):
+            si, so = C.mlp_pair(L_)[0], C.mlp_pair(lo)[1]
+        si, so = PA.check_point(L_, si)[1], PA.check_point(lo, so)[1]
+        if (lo, C.SITE_ORDER_IN_UNIT.get(so, 5)) <= (L_, C.SITE_ORDER_IN_UNIT.get(si, 5)):
+            raise ValueError(f"output (layer {lo} {so}) must be at a later layer, or the same layer and a later site, than "
+                             f"the input (layer {L_} {si})")
+        points.append((L_, si, lo, so))
+    train, held, gen, per = _picture_data(inp)
+    dev = _dev()
+    widths = lambda pt: (SESSION.site_dim(pt[1], pt[0]), SESSION.site_dim(pt[3], pt[2]))
+    pairs = lambda pt: [(pt[0], pt[1], inp.condition), (pt[2], pt[3], inp.condition)]
+    if not inp.confirm:
+        d_in = widths(points[0])[0]
+        sample = lambda ps: torch.cat(C.collect_pictures(ps, pairs(points[0]), **gen)[0], 1)
+        Xs, n_exp, collect_sec, t_step, mem = _estimate_run(
+            train, [], inp, dev, 1,
+            lambda Xs, bs: C.train_transcoder(Xs[:, :d_in], Xs[:, d_in:], d_in * inp.expansion, inp.k, 50, inp.lr, bs, dev,
+                                              skip=inp.skip, seed=inp.seed), sample=sample)
+        txt = _estimate_text(f"transcoder layer {points[0][0]} {points[0][1]} -> layer {points[0][2]} {points[0][3]} "
+                             f"({d_in * inp.expansion} features, k={inp.k}, {len(train)} pictures)", n_exp, collect_sec, t_step,
+                             inp.steps, mem, dev)
+        return _estimate_result(txt, Xs, n_exp, collect_sec, t_step, mem)
+
+    results = []
+    for L_, si, lo, so in points:
+        cols = C.collect_pictures(train, pairs((L_, si, lo, so)), per, ctx=ctx, **gen)[0]
+        keep = C.sample_rows(len(cols[0]), inp.max_tokens, inp.seed)
+        x, y = cols[0][keep], cols[1][keep]
+        Xh = C.collect_pictures(held, pairs((L_, si, lo, so)), per, **{**gen, "seed": inp.seed + len(train)})[0]
+        ctx.log(f"layer {L_}: {len(x)} places from {len(train)} pictures")
+        tc, hist, met = C.train_transcoder(x, y, x.shape[1] * inp.expansion, inp.k, inp.steps, inp.lr, inp.batch, dev, ctx,
+                                           skip=inp.skip, seed=inp.seed)
+        name = (f"{inp.name}_L{L_}" if len(layers) > 1 else inp.name) if inp.name else f"tc_L{L_}{si}-L{lo}{so}_{inp.dataset}"
+        cfg = {"layer": L_, "out_layer": lo, "in_site": si, "out_site": so, "skip": inp.skip, "model": SESSION.source,
+               "dataset": inp.dataset, "condition": inp.condition, "n_tokens": len(x), "expansion": inp.expansion,
+               "seed": inp.seed, "modality": "picture", "name": name}
+        tc.cfg.update(cfg)
+        tc.cfg["site"] = si
+        aid, folder = _new_artifact_dir("transcoder", name, {**cfg, "k": inp.k, "d_sae": tc.cfg["d_sae"], **met}, SESSION.source)
+        tc.save(folder)
+        ev_held = _heldout_ev(tc, Xh, dev)
+        ctx.log("pictures with the transcoder in the model, and with that point zeroed")
+        tc = tc.to(dev).eval().requires_grad_(False)
+        where = "image" if SESSION.kind == "dit" else "all"             # it learned picture tokens only
+        change = C.picture_damage(held, {**gen, "seed": inp.seed + len(train)}, inp.condition,
+                                  {"replace": [Intervention("tc_replace", lo, so, where, {"tc": tc})],
+                                   "zero": [Intervention("zero", lo, so, where, {})]})
+        ratio = change["replace"] / max(change["zero"], 1e-12)
+        res = {"artifact": aid, "val_explained_variance": met["val_explained_variance"], "heldout_explained_variance": ev_held,
+               "picture_change_replace": change["replace"], "picture_change_zero": change["zero"], "change_ratio": ratio,
+               "n_tokens": len(x), "n_heldout_texts": len(held), "never_fired": met["never_fired_last_window"]}
+        res.update({k: met[k] for k in ("skip_only_explained_variance", "sparse_only_explained_variance") if k in met})
+        db.q("UPDATE artifacts SET meta=? WHERE id=?", (json.dumps({**cfg, "k": inp.k, "d_sae": tc.cfg["d_sae"], **res}), aid))
+        steps_x = [round((i + 1) * inp.steps / len(hist["fvu"])) for i in range(len(hist["fvu"]))]
+        txt = (f"transcoder artifact {aid}: layer {L_} {si} -> layer {lo} {so}, {tc.cfg['d_sae']} features, k={inp.k}, {len(x)} places, "
+               f"condition {inp.condition}.\nexplained variance of {so}: val {met['val_explained_variance']:.3f}, held-out pictures {ev_held:.3f}\n"
+               f"change of {len(held)} held-out pictures (0-1): that point replaced by the transcoder {change['replace']:.4f}  vs  "
+               f"zeroed {change['zero']:.4f}  (transcoder = {ratio:.1%} of the damage of zeroing it)\n"
+               f"never-fired features in the last window: {met['never_fired_last_window']:.1%}")
+        rows = [["val explained variance", round(met["val_explained_variance"], 4)], ["held-out explained variance", round(ev_held, 4)],
+                ["picture change, replaced", round(change["replace"], 5)], ["picture change, zeroed", round(change["zero"], 5)]]
+        results.append({"text": txt, "data": res, "artifacts": [aid], "table": P.table(["metric", "value"], rows),
+                        "plots": [P.lines({"val FVU (1 - explained variance)": hist["fvu"], "never-fired fraction": hist["dead_frac"]},
+                                          x=steps_x, title="transcoder training", xlabel="step")]})
+        del tc
+        _free()
     if len(results) == 1:
         return results[0]
     return {"text": "\n\n".join(r["text"] for r in results), "plots": [pl for r in results for pl in r["plots"]],
@@ -419,6 +544,7 @@ def _train_one_transcoder(inp: TCIn, ctx, lo: int, X: torch.Tensor, Xh: torch.Te
 # crosscoder feature browsing (shared helpers)
 # =====================================================================================
 TOPN = 3
+PICTURED = 8                    # features whose pictures the browsers draw
 
 
 @torch.no_grad()
@@ -490,7 +616,11 @@ class _Contexts:
             self._ids[ti] = SESSION.encode(self.texts[ti], max_length=self.max_length)["input_ids"][0].tolist()
         return self._ids[ti]
 
+    pic = None              # core.coders.PictureData of a dictionary trained on an image model
+
     def context(self, tok_row: int, left: int = 5, right: int = 2) -> str:
+        if self.pic:
+            return self.pic.where(tok_row)
         ti, pos, _ = self.toks[tok_row]
         ids = self._text_ids(ti)
         parts = []
@@ -510,9 +640,14 @@ class _Browse(_Contexts):
         self.aid, self.folder = aid, Path(a["path"])
         self.cc = C.load_crosscoder(aid, "cpu")
         self.stats = load_file(str(self.folder / "feat_stats.safetensors"))
+        self.sources = [tuple(s) for s in self.cc.cfg["sources"]]
+        if (self.folder / "pictures.json").exists():
+            self.pic = C.PictureData(self.folder)
+            return super().__init__([], 0, [])
+        if _picture():
+            raise ValueError(f"crosscoder {aid} was trained on a language model: load that model to browse it")
         j = json.loads((self.folder / "texts.json").read_text())
         super().__init__(j["texts"], j["max_length"], j["toks"])
-        self.sources = [tuple(s) for s in self.cc.cfg["sources"]]
 
     def select(self, mode: str, n: int, A: int = 0, B: int = 1) -> tuple[list[int], str]:
         freq = self.stats["freq"]
@@ -629,14 +764,14 @@ def _diff_summary(br: _Browse, n: int = 15) -> tuple[str, list, dict]:
 # =====================================================================================
 # 2. train_crosscoder
 # =====================================================================================
-class CCIn(BaseModel):
+class CCIn(_PictureTrain):
     sources: str = Field("14 resid_post base\n20 resid_post base",
                          description="one per line: '<layer> <site> <condition>'; two sources = model diffing (A, B)",
                          json_schema_extra={"multiline": True})
-    dataset: str = Field("corpus_mix", json_schema_extra={"choices": "datasets"})
-    n_texts: int = 1500
+    dataset: str = Field("corpus_mix", json_schema_extra={"choices": "datasets", "picture_default": "picture_prompts"})
+    n_texts: int = Field(1500, json_schema_extra={"picture_default": 64})
     max_tokens: int = 60000
-    max_length: int = 64
+    max_length: int = Field(64, json_schema_extra=LM)
     expansion: int = 4
     k: int = 32
     steps: int = 3000
@@ -653,7 +788,7 @@ class CCIn(BaseModel):
 @tool("train_crosscoder", GROUP, "Train crosscoder",
       "One sparse dictionary over several (layer, site, condition) sources. With 2 sources it is model diffing: which "
       "features exist only in the edited model, and do they align with the steering vector? Estimate first (confirm off).",
-      CCIn, long=True)
+      CCIn, long=True, kinds=KINDS)
 def train_crosscoder_tool(inp: CCIn, ctx):
     SESSION.require()
     sources = C.parse_sources(inp.sources)
@@ -663,26 +798,48 @@ def train_crosscoder_tool(inp: CCIn, ctx):
         _check_layer(L)
         parse_condition(c)
     dev = _dev()
-    d, S = SESSION.d_model, len(sources)
-    n_feat = d * inp.expansion
-    train_texts, _ = _split_texts(inp.dataset, inp.n_texts)
+    S, picture, sample = len(sources), _picture(), None
+    if picture:
+        PA.require()
+        sources = [(*PA.check_point(L, s), c) for L, s, c in sources]
+        train_texts, _, gen, per = _picture_data(inp)
+        names = [f"layer {L} {s}" for L, s, _ in sources]
+        n_feat = SESSION.site_dim(sources[0][1], sources[0][0]) * inp.expansion
+
+        def sample(ps):
+            cols = C.collect_pictures(ps, sources, **gen)[0]
+            C.same_width(cols, names)
+            return torch.stack(cols, 1)
+    else:
+        n_feat = SESSION.d_model * inp.expansion
+        train_texts, _ = _split_texts(inp.dataset, inp.n_texts)
 
     if not inp.confirm:                                                   # ---- estimate
         Xs, n_exp, collect_sec, t_step, mem = _estimate_run(
             train_texts, sources, inp, dev, S,
-            lambda Xs, bs: C.train_crosscoder(Xs, n_feat, inp.k, 50, inp.lr, bs, dev, shared_bias=inp.shared_bias, seed=inp.seed))
+            lambda Xs, bs: C.train_crosscoder(Xs, n_feat, inp.k, 50, inp.lr, bs, dev, shared_bias=inp.shared_bias, seed=inp.seed),
+            sample=sample)
         txt = _estimate_text(f"crosscoder over {S} sources ({n_feat} features, k={inp.k})", n_exp, collect_sec, t_step,
                              inp.steps, mem, dev, "  (collection runs the model once per distinct condition per text)")
         return _estimate_result(txt, Xs, n_exp, collect_sec, t_step, mem)
 
-    X, toks, st = C.collect_aligned(train_texts, sources, inp.max_tokens, inp.max_length, ctx=ctx)
-    ctx.log(f"collected {st['n_tokens']} tokens x {S} sources ({st['dropped_outliers']} outliers dropped)")
+    if picture:
+        cols, refs, info, pictures = C.collect_pictures(train_texts, sources, per, ctx=ctx, **gen)
+        C.same_width(cols, names)
+        everything = torch.stack(cols, 1)
+        X = everything[C.sample_rows(len(everything), inp.max_tokens, inp.seed)]
+        toks = []
+        ctx.log(f"collected {len(everything)} places x {S} sources, training on {len(X)}")
+    else:
+        X, toks, st = C.collect_aligned(train_texts, sources, inp.max_tokens, inp.max_length, ctx=ctx)
+        ctx.log(f"collected {st['n_tokens']} tokens x {S} sources ({st['dropped_outliers']} outliers dropped)")
     cc, hist, met = C.train_crosscoder(X, n_feat, inp.k, inp.steps, inp.lr, inp.batch, dev, ctx, shared_bias=inp.shared_bias, seed=inp.seed)
     cc.cfg.update({"name": inp.name or "cc_" + "_".join(f"L{L}{s.split('_')[0]}{'' if c == 'base' else '-' + c.replace(':', '')}"
                                                          for L, s, c in sources),
                    "sources": [list(s) for s in sources], "model": SESSION.source, "dataset": inp.dataset,
-                   "n_tokens": int(len(X)), "expansion": inp.expansion, "seed": inp.seed})
-    stats = _feature_stats(cc, X, dev)
+                   "n_tokens": int(len(X)), "expansion": inp.expansion, "seed": inp.seed,
+                   **({"modality": "picture", "picture": gen} if picture else {})})
+    stats = _feature_stats(cc, everything if picture else X, dev)
     n_tok = int(len(X))
     mean_shift = None
     if S == 2:                                  # data-based shift B - A (model space), independent of the crosscoder
@@ -690,11 +847,16 @@ def train_crosscoder_tool(inp: CCIn, ctx):
         mean_shift = {"norm": float(sh.norm()), "mean_norm_A": float(X[:, 0].float().norm(dim=-1).mean())}
         for lab, v in _stack_vectors(sources):
             mean_shift[lab] = float(sh @ v / sh.norm().clamp(min=1e-12) / v.norm().clamp(min=1e-12))
-    del X
     aid, folder = _new_artifact_dir("crosscoder", cc.cfg["name"],
                                     {k: cc.cfg[k] for k in ("sources", "k", "model", "dataset", "n_tokens", "d_sae", "seed")}, SESSION.source)
     cc.save(folder)
-    _save_browse(folder, stats, train_texts, toks, inp.max_length)
+    if picture:
+        save_file({k: v.contiguous() for k, v in stats.items()}, str(folder / "feat_stats.safetensors"))
+        C.save_codes(folder, {"": (cc.encode, everything)}, inp.k, refs, info, pictures)
+        del everything
+    else:
+        _save_browse(folder, stats, train_texts, toks, inp.max_length)
+    del X
     ev = met["val_explained_variance_per_source"]
     steps_x = [round((i + 1) * inp.steps / len(hist["fvu_mean"])) for i in range(len(hist["fvu_mean"]))]
     plots = [P.lines({"val FVU (mean over sources)": hist["fvu_mean"], "never-fired fraction": hist["dead_frac"]},
@@ -733,7 +895,7 @@ class CFIn(BaseModel):
                            json_schema_extra={"optional": True, "choices": "datasets"})
     dataset_b: str = Field("", description="... vs these texts (e.g. harmful vs harmless prompts)",
                            json_schema_extra={"optional": True, "choices": "datasets"})
-    last_n: int = Field(8, description="contrast: only the last N tokens of each text (0 = all); for chat prompts the "
+    last_n: int = Field(8, json_schema_extra=LM, description="contrast: only the last N tokens of each text (0 = all); for chat prompts the "
                         "last tokens are the template after the instruction, where e.g. refusal is decided")
     max_texts: int = 120
     direction: str = Field("", description="optional: cosine of each feature's decoder (per source) with this direction, "
@@ -743,15 +905,20 @@ class CFIn(BaseModel):
 def _dataset_acts(br: "_Browse", name: str, last_n: int, max_texts: int, ctx) -> torch.Tensor:
     """Mean crosscoder feature activation over the last `last_n` tokens of each text in `name` -> (n_feat,)"""
     texts = D.texts(name, max_texts)
-    X, toks, _ = C.collect_aligned(texts, list(br.sources), max_tokens=10 ** 9, max_length=br.max_length,
-                                   outlier_x=1e9, ctx=ctx)
-    last = {}
-    for ti, pos, _ in toks:
-        last[ti] = max(last.get(ti, 0), pos)
-    keep = torch.tensor([last_n <= 0 or pos > last[ti] - last_n for ti, pos, _ in toks])
+    if br.pic:                                      # prompts: every place of their pictures
+        if not _picture():
+            raise ValueError("load the image model this crosscoder was trained on to compare two datasets")
+        cols = C.collect_pictures([t for t in texts if t and t.strip()], list(br.sources), ctx=ctx, **br.cc.cfg["picture"])[0]
+        Xk = torch.stack(cols, 1)
+    else:
+        X, toks, _ = C.collect_aligned(texts, list(br.sources), max_tokens=10 ** 9, max_length=br.max_length,
+                                       outlier_x=1e9, ctx=ctx)
+        last = {}
+        for ti, pos, _ in toks:
+            last[ti] = max(last.get(ti, 0), pos)
+        Xk = X[torch.tensor([last_n <= 0 or pos > last[ti] - last_n for ti, pos, _ in toks])]
     cc = br.cc.to(SESSION.device)
     tot = torch.zeros(cc.cfg["d_sae"])
-    Xk = X[keep]
     for i in range(0, len(Xk), 2048):
         tot += cc.encode(Xk[i:i + 2048].to(SESSION.device)).float().sum(0).cpu()
     br.cc.to("cpu")
@@ -760,7 +927,7 @@ def _dataset_acts(br: "_Browse", name: str, last_n: int, max_texts: int, ctx) ->
 
 @tool("crosscoder_features", GROUP, "Crosscoder features",
       "Browse a crosscoder: B-only / A-only / shared features (2 sources) or explicit ids, with top contexts and "
-      "cosine with the stack vectors of its conditions.", CFIn, needs_model=True, long=True)
+      "cosine with the stack vectors of its conditions.", CFIn, needs_model=True, long=True, kinds=KINDS)
 def crosscoder_features(inp: CFIn, ctx):
     SESSION.require()
     br = _Browse(inp.crosscoder)
@@ -793,7 +960,8 @@ def crosscoder_features(inp: CFIn, ctx):
             rb = rn[:, 1]
             groups = {"A-only-ish (rel_norm<0.3)": (rb < 0.3) & alive, "shared (0.3-0.7)": (rb >= 0.3) & (rb <= 0.7) & alive,
                       "B-only-ish (>0.7)": (rb > 0.7) & alive}
-            txt += f"\ncontrast {inp.dataset_a} - {inp.dataset_b} (last {inp.last_n} tokens), by group:"
+            over = "every place" if br.pic else f"last {inp.last_n} tokens"
+            txt += f"\ncontrast {inp.dataset_a} - {inp.dataset_b} ({over}), by group:"
             for g, mk in groups.items():
                 if int(mk.sum()):
                     top = d[mk].topk(min(5, int(mk.sum()))).values
@@ -820,5 +988,18 @@ def crosscoder_features(inp: CFIn, ctx):
         if feats:
             vals = [float(c[f]) for f in feats]
             txt += f"\n{lab}: mean {sum(vals) / len(vals):.3f}, max {max(vals):.3f}"
-    return {"text": txt, "table": tab, "data": {"features": feats,
-                                                "acts": {k: v.tolist() for k, v in acts.items()} if acts else None}}
+    res = {"text": txt, "table": tab, "data": {"features": feats,
+                                               "acts": {k: v.tolist() for k, v in acts.items()} if acts else None}}
+    if br.pic:
+        # each feature over the pictures of the condition where its decoder is largest
+        conds = list(dict.fromkeys(c for _, _, c in br.sources))
+        rn, plots, examples = br.cc.rel_norms(), [], {}
+        for f in feats[:PICTURED]:
+            c = conds.index(br.sources[int(rn[f].argmax())][2])
+            got, examples[f] = picture_feature(br.pic.acts(c), br.pic.z(f), f, 5)
+            plots += got
+        res["plots"] = plots
+        res["data"]["pictures"] = examples
+        if len(feats) > PICTURED:
+            res["text"] += f"\npictures are drawn for the first {PICTURED} features; give ids in mode to see others"
+    return res

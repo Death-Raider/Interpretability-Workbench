@@ -189,7 +189,7 @@ def test_positions_and_directions():
     STACK.clear()
     for bad, msg in (({"positions": "last"}, "language models"), ({"kind": "patch"}, "language models"),
                      ({"kind": "add", "direction": "paste", "pasted": "1 2"}, "32 channels"),
-                     ({"kind": "add", "direction": "sae:1:0"}, "not available"), ({"site": "vis_attn_out"}, "has no site"),
+                     ({"kind": "add", "direction": "cc:1:0"}, "not available"), ({"site": "vis_attn_out"}, "has no site"),
                      ({"site": "attn_out", "layers": "0"}, "has no site"), ({"steps": "4-1"}, "steps must"),
                      ({"kind": "zero", "dims": "99"}, "channels")):
         res = run_tool("stack_add", {"kind": "zero", "layers": "0", **bad})

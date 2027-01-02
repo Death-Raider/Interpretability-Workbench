@@ -39,10 +39,10 @@ def parse_numbers(text: str) -> torch.Tensor:
     return torch.tensor(nums)
 
 
-def resolve_direction(spec: str, pasted: str = "") -> torch.Tensor:
-    """Returns a float32 CPU tensor of shape (d_model,)."""
+def resolve_direction(spec: str, pasted: str = "", width: int | None = None) -> torch.Tensor:
+    """Returns a float32 CPU tensor of shape (d_model,), or (width,): the layers of an image UNet differ."""
     spec = (spec or "").strip()
-    d = SESSION.d_model
+    d = width or SESSION.d_model
     if spec.startswith("vector:"):
         v = load_vector(int(spec.split(":")[1]))
     elif spec.startswith("sae:"):
@@ -67,5 +67,6 @@ def resolve_direction(spec: str, pasted: str = "") -> torch.Tensor:
         raise ValueError(f"bad direction spec {spec!r} (vector:<id> | sae:<id>:<f> | cc:<id>:<f>[:<source>] | random[:seed] | dim:<i> | paste)")
     v = v.float().flatten()
     if v.numel() != d:
-        raise ValueError(f"direction has {v.numel()} dims, model has {d}")
+        raise ValueError(f"direction has {v.numel()} dims, " + (f"model has {d}" if width is None or not SESSION.has_units else
+                         f"the layer is {d} wide: a direction only fits layers of the width it was made at"))
     return v

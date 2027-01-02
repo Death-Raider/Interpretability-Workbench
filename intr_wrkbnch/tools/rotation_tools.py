@@ -27,8 +27,11 @@ from ..core import rotation as RT
 from ..core import rotplanes as RP
 from ..core.conditions import condition
 from ..core.hooks import STACK, Intervention
+from ..core import picture_acts as PA
+from ..core.picture_form import KINDS, LM, PICTURE
 from ..core.registry import tool
 from ..core.session import SESSION
+from . import rotation_pictures as RPI
 from .stack import parse_layers
 
 SEED_DATASET = "country_capitals"
@@ -52,25 +55,32 @@ class RotIn(BaseModel):
     mode: Literal["across_models", "adjacent_layers"] = Field(
         "across_models", description="across_models: A layer l -> B layer l.  adjacent_layers: layer l -> layer l+1 inside model A (model B unused)")
     model_a: str = Field("base", description="condition for the source states: base | current | stack:<id> | lora:<id> | model:<hf id> (joined with +)")
-    model_b: str = Field("model:Qwen/Qwen3-0.6B-Base", description="condition for the target states (same architecture as the loaded model). Default = the pretrained checkpoint",
-                         json_schema_extra={"show_if": {"mode": ["across_models"]}})
-    layers: str = Field("4,12,20", description="all | 4-20 | 4,8,12  (adjacent_layers: l maps to l+1)")
+    model_b: str = Field("model:Qwen/Qwen3-0.6B-Base", description="condition for the target states (same architecture as the loaded model). Default = the pretrained checkpoint. Image models: default current (the Stack and LoRAs as set)",
+                         json_schema_extra={"show_if": {"mode": ["across_models"]}, "picture_default": "current"})
+    layers: str = Field("4,12,20", description="all | 4-20 | 4,8,12  (adjacent_layers: l maps to l+1). Image models: blank = 3 spread over the model",
+                        json_schema_extra={"picture_default": ""})
     site: str = Field("resid_post", json_schema_extra={"choices": "sites"}, description="a site that is d_model wide (resid_post, resid_pre, attn_out, mlp_out, mlp_in)")
     positions: Literal["last", "subject", "all_tokens"] = Field(
-        "all_tokens", description="which token positions are samples: the last token; the subject token span (needs a probe dataset whose category is the subject, or pasted 'prompt || answer || subject' lines); every token except position 0")
-    dataset: str = Field(SEED_DATASET, json_schema_extra={"choices": "datasets"}, description="prompts: any dataset (probe input / corpus text / contrast a+b). Shipped: country_capitals")
-    prompts: str = Field("", json_schema_extra={"multiline": True},
-                         description="optional pasted prompts, one per line, 'prompt || answer || subject' (answer and subject optional); overrides the dataset")
-    max_texts: int = Field(70, description="use at most this many prompts of the dataset")
-    max_length: int = Field(64, description="truncate prompts to this many tokens")
-    max_rows: int = Field(6000, description="cap on the number of token samples")
+        "all_tokens", description="which token positions are samples: the last token; the subject token span (needs a probe dataset whose category is the subject, or pasted 'prompt || answer || subject' lines); every token except position 0",
+        json_schema_extra=LM)
+    dataset: str = Field(SEED_DATASET, json_schema_extra={"choices": "datasets", **LM}, description="prompts: any dataset (probe input / corpus text / contrast a+b). Shipped: country_capitals")
+    prompts: str = Field("", json_schema_extra={"multiline": True, "picture_default": RPI.PROMPTS},
+                         description="optional pasted prompts, one per line, 'prompt || answer || subject' (answer and subject optional); overrides the dataset. Image models: one picture per line")
+    max_texts: int = Field(70, description="use at most this many prompts of the dataset", json_schema_extra=LM)
+    max_length: int = Field(64, description="truncate prompts to this many tokens", json_schema_extra=LM)
+    max_rows: int = Field(6000, description="cap on the number of samples (token or place states)")
     heldout_frac: float = Field(0.25, description="fraction of PROMPTS held out for the scores (never tokens of a training prompt)")
     seed: int = 0
     centre: bool = Field(False, description="subtract each side's training mean first (default off: a pure rotation + one global scale)")
     patch_test: bool = Field(True, description="across_models only: write the mapped A state at the subject token into B and check B answers with A's fact", json_schema_extra={"show_if": {"mode": ["across_models"]}})
-    patch_pairs: int = Field(24, description="number of held-out (slot prompt, source prompt) pairs in the patch test", json_schema_extra={"show_if": {"mode": ["across_models"]}})
+    patch_pairs: int = Field(24, description="number of held-out (slot prompt, source prompt) pairs in the patch test", json_schema_extra={"show_if": {"mode": ["across_models"]}, **LM})
     spheres: bool = Field(True, description="also compute the canonical (Schur) decomposition of every R: its top rotation planes with angles, and the held-out states projected onto each plane's 3D invariant subspace (planes.npz + spheres.json in the artifact; drawn as spheres in the scene)")
     name: str = ""
+    steps: int = Field(0, ge=0, description="denoising steps of each picture (0 = the model's own)", json_schema_extra=PICTURE)
+    size: int = Field(0, ge=0, description="side of the pictures in pixels (0 = the model's own; image transformers: 256)",
+                      json_schema_extra=PICTURE)
+    guidance: float = Field(-1.0, description="how strongly the prompt steers (-1 = the model's own)", json_schema_extra=PICTURE)
+    record: str = Field("", description="denoising steps to look at (blank = 4 spread over the run)", json_schema_extra=PICTURE)
 
 
 # ------------------------------------------------------------------------------------------------ prompts and positions
@@ -259,7 +269,7 @@ def _sample_label(encs, rows, r: int) -> str:
     return SESSION.tok.decode(ids[-10:]).replace("\n", "\\n")
 
 
-def _write_planes(folder, layers, Rs, scales, mus, states, labels, across, n_planes: int, ctx):
+def _write_planes(folder, layers, Rs, scales, mus, states, labels, across, n_planes: int, ctx, decode: bool = True):
     """Canonical decomposition + 3D/4D projections of the held-out samples for each layer, written next to the artifact's files.
     states(l) -> (X, Y) float64 (n, d): A's states and B's states (A at l+1 for adjacent_layers) of the sample rows."""
     per = {}
@@ -272,7 +282,7 @@ def _write_planes(folder, layers, Rs, scales, mus, states, labels, across, n_pla
         Xm = scales[l] * ((X - mu_a) if mu_a is not None else X) @ R.T + (mu_b if mu_b is not None else 0)
         pts = RP.layer_points(tp, X, Xm, Y)
         k = len(tp["theta"])
-        dv = _decode(np.concatenate([tp["U"], tp["V"], tp["W"]]))
+        dv = _decode(np.concatenate([tp["U"], tp["V"], tp["W"]])) if decode else [([], [])] * (3 * k)    # pictures have no tokens
         tokens = [{"u": {"plus": dv[i][0], "minus": dv[i][1]}, "v": {"plus": dv[k + i][0], "minus": dv[k + i][1]},
                    "w": {"plus": dv[2 * k + i][0], "minus": dv[2 * k + i][1]}} for i in range(k)]
         per[l] = {"tp": tp, "points": pts, "tokens": tokens}
@@ -291,13 +301,17 @@ class SphIn(BaseModel):
 @tool("rotation_spheres", "Compare", "Rotation planes and spheres",
       "Compute (and cache in the artifact folder) the canonical decomposition of a fitted rotation: top rotation planes with angles, "
       "decoded axes and the held-out states projected onto each plane's 3D invariant sphere. Needed for old rotations; new fits do it themselves.",
-      SphIn, long=True)
+      SphIn, long=True, kinds=KINDS)
 def rotation_spheres(inp, ctx):
     SESSION.require()
     ra = RT.RotationArtifact(inp.rotation)
     if (ra.folder / "spheres.json").exists() and not inp.recompute:
         return {"text": f"rotation #{inp.rotation} already has spheres.json (recompute=True to redo).", "data": {"cached": True}}
     cfg = ra.config
+    if bool(cfg.get("picture")) != PA.is_picture_model():
+        raise ValueError(f"rotation #{inp.rotation} was fitted on {cfg.get('model')}: load that model")
+    if cfg.get("picture"):
+        return RPI.rotation_spheres(inp, ra, ctx)
     rin = RotIn(**{k: cfg[k] for k in RotIn.model_fields if k in cfg})
     across = rin.mode == "across_models"
     fitted = ra.layers()
@@ -340,10 +354,13 @@ def _bars(title, x, series: dict, ylabel):
 
 @tool("fit_rotation", "Compare", "Fit rotation map",
       "Fit one rotation + one global scale per layer that maps model A's hidden states onto model B's (or layer l onto l+1); "
-      "held-out match %, baselines, angle spectra and a patch test.", RotIn, long=True)
+      "held-out match %, baselines, angle spectra and a patch test. Image models: rows are places of pictures; the patch "
+      "test is the change of the prediction.", RotIn, long=True, kinds=KINDS)
 def fit_rotation(inp: RotIn, ctx):
     import random
     SESSION.require()
+    if PA.is_picture_model():
+        return RPI.fit_rotation(inp, ctx)
     d, nL = SESSION.d_model, SESSION.n_layers
     if SESSION.site_dim(inp.site) != d:
         raise ValueError(f"site {inp.site} is {SESSION.site_dim(inp.site)} wide, not d_model={d}: a rotation needs a d_model-wide site")
