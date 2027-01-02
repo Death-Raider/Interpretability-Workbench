@@ -53,3 +53,24 @@ Not on pictures (23): `generate`, `set_image`, `token_probs`, `direction_tokens`
 
 Done when, on `segmind/tiny-sd`: an SAE trained in under 5 minutes has features whose maps follow objects, clamping one visibly changes the picture at that place, and a
 direction from two lists of prompts moves the picture as named. Then the same on one DiT at 256 px. No tool changes its result on a language model.
+
+## 2.0.2 in detail (trained blocks)
+
+Everywhere: activations through `picture_acts.collect`, pictures through `core/pictures.py`, and the field markers `"on": "lm"|"picture"` from 2.0.1. A "token" is one place at one step.
+Two points can be joined only if they have the same grid; otherwise a plain ValueError that names both grids. Nothing changes on a language model.
+
+Coders
+- `train_transcoder`: in → out of one layer. DiT: `mlp_in` → `mlp_out`. UNet: the input and output of the unit's MLP where it has one, else `block_in` → `res_out`. The Stack kind that puts it in the model works there too.
+- `train_crosscoder`: sources = several layers with the same grid, or the same layer with and without the Stack. `train_clt`: layers with the same grid (on a DiT any range; on a UNet neighbours at one resolution).
+  Stack kinds `clt_replace` and `clt_clamp` work on the same layers.
+- `transcoder_features`, `sae_feature_report`, `crosscoder_features`, `clt_features`, `clt_feature_report`: strongest pictures with the feature's map over them, and the steps it fires at, like `feature_browser`. No output words.
+
+VAE and LoRA
+- DiTs get `train_vae`, `vae_size_sweep`, `stack_vae` as UNets have them. Damage is the change of the picture and of the predicted noise, never a KL over words.
+- `vae_trajectory`: a path = one place (or the mean of the picture) over the denoising steps, for two or more prompts or seeds; where they split, in the latent and in raw space.
+- `vae_steer`, `latent_map`, `latent_pick`: the pad's background is how much the picture changes at that spot (few steps, small size, states its time estimate); hovering shows the nearest picture already made. `compare_coders`: the same damage measure for all.
+- `lora_import`, `lora_apply`: LoRAs for Qwen-Image 2.1 and MOSS-Image, as hooks on the block's linear layers, so compressed weights stay as they are. `lora_compare`: one strip, the plain model and each LoRA, same seeds.
+- `distil_stack`: a LoRA that makes the model without the Stack predict what it predicts with it: mean squared error on the prediction at random steps. UNets only; on compressed transformers the tool says in one sentence that they cannot be trained here.
+
+Done when: on `segmind/tiny-sd` each tool runs in under 5 minutes, putting a trained coder in the model changes the picture less than zeroing that point does, and a distilled LoRA gives a picture closer to the edited one than the plain one is.
+On MOSS-Image at 256 px: a VAE or transcoder on one block trains and its replacement runs.
