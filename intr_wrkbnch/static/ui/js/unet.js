@@ -10,6 +10,9 @@ import {legendPanel} from './legend.js';
 import {Glow, VAE_COLOR, VAE_PARTS, VAE_LEGEND} from './scene.js';
 import {decode} from './wview.js';
 import {decodeF32, colorKey} from './viewkit.js';
+import {heat, difference} from './dit.js';
+import {textRun} from './utext.js';
+import {createParts, partLook} from './parts.js';
 
 const FOV = 35, MS = 450, PIC = 15, VK = 1.1, SEE = ['blocks', 'feature maps', 'weights'];
 const HOME = new THREE.Vector3(-0.44, 0.2, 1).normalize();       // three-quarter from the front-left, like the text scene, a bit flatter: the U reads as a U
@@ -53,7 +56,7 @@ export const lineOf = (pts, color, opacity) => new THREE.Line(new THREE.BufferGe
 export const corners = b => [b.min.x, b.max.x].flatMap(X => [b.min.y, b.max.y].flatMap(Y => [b.min.z, b.max.z].map(Z => new THREE.Vector3(X, Y, Z))));
 
 /** o = {root, stage, canvas, labelsEl, tip, bar (bottom bar), signal, buildLabels(), pickables()} */
-export function stageKit({root, stage, canvas, labelsEl, tip, bar, signal, buildLabels, pickables}) {
+export function stageKit({root, stage, canvas, labelsEl, tip, bar, signal, buildLabels, pickables, onFrame}) {
   const renderer = new THREE.WebGLRenderer({canvas, antialias: true});
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   const scene = new THREE.Scene();
@@ -86,7 +89,7 @@ export function stageKit({root, stage, canvas, labelsEl, tip, bar, signal, build
       if (k < 1) requestRender(); else tween = null;
     }
     if (glow) { try { glow.render(scene, camera); } catch (e) { glow.dispose(); glow = null; renderer.setRenderTarget(null); renderer.render(scene, camera); } } else renderer.render(scene, camera);
-    placeLabels();
+    placeLabels(); onFrame?.();
   }
   controls.addEventListener('change', () => { if (!tween) requestRender(); });
   const userCam = () => { tween = null; userMoved = true; };
@@ -153,6 +156,7 @@ export function stageKit({root, stage, canvas, labelsEl, tip, bar, signal, build
     node.className = `sl ${cls}`; node.textContent = text; if (title) node.title = title;
     if (oid) { node.type = 'button'; node.dataset.oid = oid; node.tabIndex = -1; }
     labelsEl.append(node); labels.push({node, pos, prio, keep});
+    return node;
   }
   const labelsDirty = () => { labelsStale = true; requestRender(); };
   function placeLabels() {
@@ -165,7 +169,7 @@ export function stageKit({root, stage, canvas, labelsEl, tip, bar, signal, build
     });
     for (const s of [...show].sort((a, b) => b.l.prio - a.l.prio)) {
       const node = s.l.node; node.hidden = s.off; if (s.off) continue;
-      const w = s.l.w ||= node.offsetWidth, h = s.l.h ||= node.offsetHeight, x = node.classList.contains('un-pic') ? Math.max(w / 2 + 2, Math.min(W - w / 2 - 2, s.x)) : s.x;      // picture names stay on screen
+      const w = s.l.w ||= node.offsetWidth, h = s.l.h ||= node.offsetHeight, x = node.classList.contains('un-pic') || node.classList.contains('part') ? Math.max(w / 2 + 2, Math.min(W - w / 2 - 2, s.x)) : s.x;      // picture names stay on screen
       const box = [x - w / 2, s.y, x + w / 2, s.y + h];
       if (!s.l.keep && taken.some(t => box[0] < t[2] + 2 && box[2] > t[0] - 2 && box[1] < t[3] && box[3] > t[1])) { node.hidden = true; continue; }
       taken.push(box); node.style.transform = `translate(${Math.round(box[0])}px, ${Math.round(s.y)}px)`;
@@ -238,7 +242,11 @@ export function arrowFocus(e, labelsEl) {
 // ---------------------------------------------------------------- an opened unit: its real parts, left to right, with what is added where
 
 export const leafs = mods => mods.flatMap(m => m.children?.length ? leafs(m.children) : [m]);
-export const partLabel = p => p.replace(/^(resnet|attn|sampler)\./, '').replace(/\.0$/, '').replace('to_', '').replace('time_emb_proj', 'time emb').replace('group_norm', 'attn norm').replace('conv_shortcut', 'shortcut 1×1');
+export const partLabel = p => /transformer_blocks\./.test(p) ? /\.to_([qkv])$/.exec(p)?.[1] ?? (/to_out/.test(p) ? 'out' : /net\.0/.test(p) ? 'ff in' : /net\.2$/.test(p) ? 'ff out' : /norm\d$/.test(p) ? 'norm' : p.split('.').at(-1))
+  : p.replace(/^(resnet|attn|sampler)\./, '').replace(/\.0$/, '').replace('to_', '').replace('time_emb_proj', 'time emb').replace('group_norm', 'attn norm').replace('conv_shortcut', 'shortcut 1×1').replace('proj_in', 'proj in').replace('proj_out', 'proj out');
+
+/** A text UNet's sites -> the group of an opened unit's parts they sit in. */
+const SITE_GROUP = {res_out: 'res', res_neurons: 'res', attn_out: 'attn1', attn_heads: 'attn1', cross_out: 'attn2', ff_out: 'ff'};
 
 /** The parts of unit i as plates in a new group of `scene`; the plates are added to `pick`. -> {i, w, group, parts, marks, k} */
 export function buildParts({i, u, layer, plate, scene, pick}) {
@@ -254,7 +262,47 @@ export function buildParts({i, u, layer, plate, scene, pick}) {
   const put = (m, px, py, kind, h, w) => {
     const mesh = plate(w, h, h, FILL[kind], EDGE[kind]); mesh.position.set(px, py, 0); group.add(mesh);
     mesh.userData.oid = `mod:${i}:${m.name}`; mesh.userData.part = m; mesh.userData.t = w; mesh.userData.s = h;
-    list.push({mesh, m, x: px, y: py - h / 2}); pick.push(mesh);
+    list.push({mesh, m, x: px, y: py - h / 2, group: groupOf(m.name)}); pick.push(mesh);
+  };
+  const text = parts.some(m => m.name.includes('.transformer_blocks.'));      // a text UNet's unit with attention
+  const groupOf = name => /\.(attn1|norm1)\b/.test(name) ? 'attn1' : /\.(attn2|norm2)\b/.test(name) && name.startsWith('attn') ? 'attn2' : /\.(ff|norm3)\b/.test(name) ? 'ff' : name.startsWith('resnet') ? 'res' : 'attn';
+  let tile = null;
+  const head = (hx, label, path, hy = 7.8) => marks.push({x: hx, y: hy, text: label, oid: `mod:${i}:${path}`});
+  /** Norm, then q / k / v (or the feed-forward's two layers), each sub-block adding onto the stream. */
+  const transformer = () => {
+    const gap = (m, kind) => { const norm = /norm/.test(m.name), w = norm ? .35 : .9, d = /net\.2$/.test(m.name) ? 5 : 2.4; line([[x, 0, 0], [x + d, 0, 0]]); x += d; put(m, x + w / 2, 0, norm ? 'norm' : kind, norm ? 3.6 : 4.8, w); x += w; };
+    const add = from => { line([[x, 0, 0], [x + 2, 0, 0]]); x += 2; ring(x, '+'); line([[from, 0, 0], [from, 6.6, 0], [x, 6.6, 0], [x, .6, 0]], EDGE.attn, .45); x += .55; };
+    const own = re => attn.concat(qkv, out).filter(m => re.test(m.name));
+    own(/^attn\.(norm|proj_in)$/).forEach(m => gap(m, 'attn'));
+    const blocks = [...new Set(parts.map(m => /^attn\.transformer_blocks\.\d+/.exec(m.name)?.[0]).filter(Boolean))];
+    for (const b of blocks) {
+      for (const [a, norm, label] of [['attn1', 'norm1', 'attn1 · picture'], ['attn2', 'norm2', 'attn2 · prompt']]) {
+        const mine = own(new RegExp(`^${b}\\.(${a}|${norm})(\\.|$)`)); if (!mine.length) continue;
+        line([[x, 0, 0], [x + 1.4, 0, 0]]); x += 1.4; const from = x;
+        mine.filter(m => m.name === `${b}.${norm}`).forEach(m => gap(m, 'attn'));
+        line([[x, 0, 0], [x + 1.4, 0, 0]]); x += 1.4; const fork = x; x += 2.4;
+        const three = mine.filter(m => /to_[qkv]$/.test(m.name)), cross = a === 'attn2';
+        three.forEach((m, j) => {
+          const y = (1 - j) * 5, fromPrompt = cross && !/to_q$/.test(m.name);
+          if (fromPrompt) line([[fork, -9.4, 0], [x - .6, y, 0], [x + .6, y, 0], [x + 2.8, 0, 0]], EDGE.emb, .85);
+          else line([[fork, 0, 0], [x, y, 0], [x + .6, y, 0], [x + 2.8, 0, 0]], EDGE.attn, .7);
+          put(m, x + .3, y, cross && fromPrompt ? 'emb' : 'attn', 2.2, .6);
+        });
+        if (cross) { marks.push({x: fork, y: -9.6, text: 'prompt words'}); tile = {x: x + 1.5, y: -14}; }
+        x += 2.8;
+        mine.filter(m => /to_out/.test(m.name)).forEach(m => gap(m, 'attn'));
+        head((from + x) / 2, label, `${b}.${a}`, cross ? 11.4 : 7.8);
+        add(from);
+      }
+      const ff = own(new RegExp(`^${b}\\.(ff|norm3)(\\.|$)`));
+      if (ff.length) {
+        line([[x, 0, 0], [x + 1.4, 0, 0]]); x += 1.4; const from = x;
+        ff.sort((p, q) => /norm/.test(q.name) - /norm/.test(p.name)).forEach(m => gap(m, 'attn'));
+        head((from + x) / 2, 'feed-forward', `${b}.ff`);
+        add(from);
+      }
+    }
+    own(/^attn\.proj_out$/).forEach(m => gap(m, 'attn'));
   };
   const chain = (m, kind) => {
     const norm = /norm/.test(m.name), w = norm ? .35 : .9, h = norm ? 3.6 : 4.8;
@@ -278,8 +326,15 @@ export function buildParts({i, u, layer, plate, scene, pick}) {
     short.forEach(m => put(m, mid, top, 'res', 2.4, .6));
     if (!short.length) marks.push({x: mid, y: top + .9, text: 'shortcut (unchanged input)'});
     x += .55;
+    if (text) head((start + x) / 2, 'resnet', 'resnet');
   }
-  if (qkv.length || out.length) {
+  if (text) {
+    line([[x, 0, 0], [x + 1.2, 0, 0]]); x += 1.2; const from = x;
+    transformer();
+    line([[x, 0, 0], [x + 2.4, 0, 0]]); x += 2.4; ring(x, '+ attention');
+    line([[from, 0, 0], [from, 13.6, 0], [x, 13.6, 0], [x, .6, 0]], EDGE.attn, .65);
+    x += .55;
+  } else if (qkv.length || out.length) {
     line([[x, 0, 0], [x + 1.2, 0, 0]]); x += 1.2; const from = x;
     attn.forEach(m => chain(m, 'attn'));
     line([[x, 0, 0], [x + 1.4, 0, 0]]); x += 1.4; const fork = x; x += 2.2;
@@ -295,9 +350,10 @@ export function buildParts({i, u, layer, plate, scene, pick}) {
   list.forEach(p => { p.mesh.position.x += shift; p.x += shift; });
   group.children.filter(c => c.geometry?.type === 'TorusGeometry').forEach(c => { c.position.x += shift; });
   marks.forEach(m => { m.x += shift; });
+  if (tile) tile.x += shift;
   lines.forEach(l => { group.add(lineOf(l.pts.map(p => p.setX(p.x + shift)), l.color, l.opacity)); });
   scene.add(group);
-  return {i, w, group, parts: list, marks, k: 0};
+  return {i, w, group, parts: list, marks, tile, text, k: 0};
 }
 
 // ---------------------------------------------------------------- the view
@@ -336,7 +392,13 @@ function createView(el) {
   const legend = legendPanel(root, root.querySelector('[data-act=legend]'), KEYS);
 
   const pick = [];
-  const kit = stageKit({root, stage, canvas, labelsEl, tip, bar, signal: abort.signal, buildLabels: () => buildLabels(), pickables: () => pick.filter(visibleChain)});
+  const textual = !!S0.model?.text;                                  // a text-guided UNet: a prompt box, its words, attention to them
+  const tx = textual ? textRun({root, model: S0.model, signal: abort.signal, changed: () => wordsChanged(), covered: () => !!open || parts?.open === 'text', done: () => refreshState()}) : null;
+  if (tx) bar.remove();
+  const row = tx ? tx.steps : bar;
+  let parts = null;                                                  // the text encoder and the VAE decoder (js/parts.js)
+  const kit = stageKit({root, stage, canvas, labelsEl, tip, bar: tx ? {offsetHeight: 1} : bar, signal: abort.signal, buildLabels: () => buildLabels(),
+    pickables: () => pick.filter(visibleChain), onFrame: () => tx?.frame(camera, picOut.spr, stage)});
   const {renderer, scene, camera, controls, cell, plate, face, ray, cast, hitPoint, requestRender, flyTo, userCam, label, labelsDirty} = kit;
 
   // ---------- geometry of the plates
@@ -381,6 +443,10 @@ function createView(el) {
     if (img) g.drawImage(img, 4, 4, 248, 248);
     else { g.fillStyle = css('--text-3'); g.font = '22px sans-serif'; g.textAlign = 'center'; g.fillText('no run yet', 128, 136); }
     g.strokeStyle = css('--block-edge'); g.lineWidth = 4; g.strokeRect(2, 2, 252, 252);
+    if (img && p.map) {                                              // where the picture looks at the picked word
+      g.fillStyle = 'rgba(10, 10, 10, .45)'; g.fillRect(4, 4, 248, 248);
+      g.drawImage(heat(p.map.w, p.map.h, p.map.v, t => Math.round(225 * Math.pow(t, 1.2))), 4, 4, 248, 248);
+    }
     p.tex.needsUpdate = true; requestRender();
   }
   const picIn = picture('in'), picOut = picture('out');
@@ -477,7 +543,47 @@ function createView(el) {
     const gap = PIC / 2 + 6;
     picIn.spr.position.set(nodes[0].x - gap, 0, 0); picOut.spr.position.set(nodes.at(-1).x + gap + 6, 0, 0);
     if (open) { const o = nodes[open.i + 1]; open.group.position.set(o.x, o.y, 0); open.group.scale.set(Math.max(.01, k), 1, 1); }
-    placeVaes(); relink(); requestRender();
+    placeVaes(); relink(); drawParts(); requestRender();
+  }
+
+  // ---------- the text encoder and the VAE decoder: closed boxes under the input and under the output link, unfolding outwards
+  const partGroup = new THREE.Group(); scene.add(partGroup);
+  let partWires = [];
+  const partSpot = name => {
+    const y = -PIC / 2 - Math.max(7.5, 36 * (2 * halfW + 2.4 * PIC) / (stage.clientWidth || 900));       // lower on a small stage: room for the picture's name
+    return name === 'text' ? {x: picIn.spr.position.x - 1, y, z: 0, s: 5, dir: -1, grow: 'down'} : {x: nodes.at(-1).x + 7, y, z: 0, s: 5, dir: 1, grow: 'down'};
+  };
+  function drawParts() {
+    if (!parts) return;
+    for (const m of partWires) { const j = pick.indexOf(m); if (j >= 0) pick.splice(j, 1); }
+    kit.disposeTree(partGroup); partGroup.clear(); partWires = [];
+    if (open) return;                                                // an opened unit has the stage to itself
+    parts.build(); parts.mark(st.selection, hover);
+    if (parts.ready) read.textContent = parts.open ? '' : homeText();
+    const has = n => partWires.some(m => m.userData.part_ === n) && parts.open !== n;
+    const wire = (a, b) => partGroup.add(lineOf([a, b], '#cfc9bd', .4)), at = (o, dx, dy) => new THREE.Vector3(o.x + dx, o.y + dy, 0);
+    if (has('text')) wire(at(partSpot('text'), 2.5, 0), at(convIn, 0, -convIn.s / 2));
+    if (has('vae')) { const p = partSpot('vae'); wire(at(convOut, 0, -convOut.s / 2), at(p, -2.5, 0)); wire(at(p, 2.5, 0), picOut.spr.position.clone().add(new THREE.Vector3(-PIC / 2, -PIC / 2, 0))); }
+  }
+  const redrawParts = () => { drawParts(); labelsDirty(); requestRender(); };
+  if (textual) {
+    parts = createParts({key: S0.model.source, host: {
+      plate({x, y, z, w, h, d, part, oid, cls, off}) {
+        const look = partLook(part), m = plate(d, w, h, look.fill, look.edge);
+        m.rotation.y = Math.PI / 2; m.scale.y = h / w; m.position.set(x, y, z);                // thin towards the camera
+        if (cls) { m.material.emissive.set(css(cls === 'mixed' ? '--text-2' : `--${cls}`)); m.material.emissiveIntensity = off ? .08 : .45; }
+        Object.assign(m.userData, {oid, cls, part_: part}); partGroup.add(m); pick.push(m); partWires.push(m); return m;
+      },
+      add: o => partGroup.add(o),
+      label: (pos, text, o) => label(text, () => pos, {cls: o.cls, oid: o.oid, title: o.title, prio: o.fixed ? 10 : o.cls?.startsWith('badge') ? 8 : 6}),
+      spot: partSpot, rebuild: redrawParts, render: requestRender,
+      frame: pts => { kit.userMoved = true; framePoints(pts, new THREE.Vector3(0, .1, 1).normalize(), true); tx.place(); },
+      pose: () => ({t: controls.target.clone(), p: camera.position.clone(), moved: kit.userMoved}),
+      fly: q => { tx.place(); if (!q.moved) return frameHome(); flyTo(q.t, q.p.distanceTo(q.t), q.p.clone().sub(q.t)); },
+      opened: () => { if (open) setOpen(null, false); read.textContent = ''; },
+      ran: () => !!state?.has_run, which: () => compare === 'plain' && shown() ? 'plain' : 'x', word: () => wordName(),
+    }});
+    store.partAnchor = id => { const m = parts.anchor(id); return m ? boxOnScreen([m]) : null; };
   }
 
   // ---------- opening a unit: its real parts, left to right, with what is added where
@@ -489,22 +595,24 @@ function createView(el) {
     scene.remove(open.group); kit.disposeTree(open.group); open = null;
   }
   function setOpen(i, frameIt = true) {
+    if (i != null) parts?.fold(false);
     cancelAnimationFrame(openRaf);
     if (i != null && open?.i === i) { if (frameIt) frameOpen(); return; }
     const from = open && i != null ? null : open;
-    if (i != null) { dropOpen(); open = buildOpen(i); openedAt = performance.now(); }
+    if (i != null) { dropOpen(); open = buildOpen(i); openedAt = performance.now(); addTile(); }
     else if (!from) return;
     const target = i != null ? 1 : 0, t0 = performance.now(), k0 = open.k, ms = reduced.matches ? 0 : MS;
     const step = now => {
       const p = ms ? Math.max(0, Math.min(1, (now - t0) / ms)) : 1;
       open.k = k0 + (target - k0) * (1 - (1 - p) ** 3); apply();
       if (p < 1) openRaf = requestAnimationFrame(step);
-      else if (!target) { dropOpen(); apply(); labelsDirty(); paintSee(); }
+      else if (!target) { dropOpen(); apply(); labelsDirty(); paintSee(); tx?.place(); }
     };
     openRaf = requestAnimationFrame(step);
     backBtn.hidden = i == null;
+    tx?.place();
     if (i != null) { paintSee(); if (frameIt) setTimeout(() => { if (!dead && open?.i === i) frameOpen(); }, 60); }   // after the inspector window is there
-    else { frameHome(); }
+    else if (frameIt) { frameHome(); }
     labelsDirty();
     read.textContent = i == null ? homeText() : `${units[i].label} · ${typeText(units[i])}`;
   }
@@ -517,17 +625,19 @@ function createView(el) {
     for (const o of nodes) { add(o.x, o.y + o.s / 2 + 2, o.s / 2); add(o.x, o.y + o.s / 2 + 2, -o.s / 2); add(o.x, o.y - o.s / 2 - 2, o.s / 2); add(o.x, o.y - o.s / 2 - 2, -o.s / 2); }
     for (const v of vaes) { const p = v.g.position; add(p.x - 3, p.y - 5); add(p.x + 3, p.y - 5); }
     for (const p of [picIn, picOut]) { const v = p.spr.position; for (const sx of [-1, 1]) { add(v.x + sx * (PIC / 2 + 3), v.y + PIC / 2); add(v.x + sx * (PIC / 2 + 3), v.y - PIC / 2 - 2); } }
+    if (tx && tx.beside()) add(picOut.spr.position.x + PIC * 1.5, 0);          // room for the words
     return out;
   };
   const frameHome = () => { kit.userMoved = false; framePoints(homePoints(), HOME); };
-  const frameOpen = () => { const o = nodes[open.i + 1], h = open.w / 2 + 2.5; frameBox(new THREE.Box3(new THREE.Vector3(o.x - h, o.y - 8, -2.5), new THREE.Vector3(o.x + h, o.y + 7.5, 2.5)), OPEN_DIR); };
+  const frameOpen = () => { const o = nodes[open.i + 1], h = open.w / 2 + 2.5; const t = open.text; frameBox(new THREE.Box3(new THREE.Vector3(o.x - h, o.y - (t ? (tx?.word() != null ? 17 : 11) : 8), -2.5), new THREE.Vector3(o.x + h, o.y + (t ? 16 : 7.5), 2.5)), t ? new THREE.Vector3(-.2, .2, 1).normalize() : OPEN_DIR); };
   const frameNode = o => frameBox(new THREE.Box3(new THREE.Vector3(o.x - 24, o.y - 14, -4), new THREE.Vector3(o.x + 24, o.y + 14, 4)), HOME, true);
-  function reset() { if (open) setOpen(null); else frameHome(); }
+  function reset() { parts?.fold(false); if (open) setOpen(null); else frameHome(); }
 
   // ---------- labels (DOM, projected; a label that would collide with a more important one is left out)
   const typeText = u => ({res: 'resnet block', 'res+attn': 'resnet + attention', down: 'downsampler', up: 'upsampler'})[u.type] || u.type;
   const homeText = () => `${n} units · click one to open it`;
   function buildLabels() {
+    drawParts();                                                     // its plates and its labels go together
     const sel = parseId(st.selection), eds = edits();
     for (const o of nodes) {
       const hidden = () => open && open.i === o.i, below = () => hidden() ? null : new THREE.Vector3(o.x, o.y - o.s / 2 - .4, 0);
@@ -548,22 +658,24 @@ function createView(el) {
     }
     const t = uview.timesteps.length ? ` · step ${uview.step}` : '';
     label(`input${t}`, () => picIn.spr.position.clone().add(new THREE.Vector3(0, -PIC / 2 - .7, 0)), {cls: 'un-pic', prio: 5});
-    label(which === 'x0' ? 'predicted picture' : uview.step + 1 >= uview.n_steps ? 'output picture' : 'after this step', () => picOut.spr.position.clone().add(new THREE.Vector3(0, -PIC / 2 - .7, 0)), {cls: 'un-pic', prio: 5});
+    label((shown() === 'plain' ? 'plain, no edits' : shown() === 'diff' ? 'difference ×4' : which === 'x0' ? 'predicted picture' : uview.step + 1 >= uview.n_steps ? 'output picture' : 'after this step') + (picOut.map ? ` · “${picOut.map.word}”` : ''), () => picOut.spr.position.clone().add(new THREE.Vector3(0, -PIC / 2 - .7, 0)), {cls: 'un-pic', prio: 5});
     for (const v of vaes) {
       const oid = `art:${v.a.id}`;
       label(`VAE #${v.a.id}`, () => v.g.position.clone().add(new THREE.Vector3(0, -VAE_PARTS[0][2] * VK / 2, 0)), {cls: `ext ext-vae${st.selection === oid ? ' sel' : ''}`, prio: st.selection === oid ? 9 : 5, oid, title: v.a.name});
     }
     if (open) {
       const o = nodes[open.i + 1], at = (x, y) => () => new THREE.Vector3(o.x + x * open.k, o.y + y, 0);
-      label(units[open.i].label, at(0, 9.2), {cls: 'lay', prio: 10, oid: o.id});
+      label(units[open.i].label, at(0, open.text ? 16 : 9.2), {cls: 'lay', prio: 10, oid: o.id});
       for (const p of open.parts) label(partLabel(p.m.name), at(p.x, p.y - .5), {cls: `child${st.selection === p.mesh.userData.oid ? ' sel' : ''}`, prio: 7, oid: p.mesh.userData.oid, title: p.m.name});
-      for (const m of open.marks) label(m.text, at(m.x, m.y), {cls: 'wire', prio: 2});
+      for (const m of open.marks) label(m.text, at(m.x, m.y), m.oid ? {cls: `wire grp${st.selection === m.oid ? ' sel' : ''}`, prio: 8, oid: m.oid} : {cls: 'wire', prio: 2});
+      if (open.tileMesh?.visible) label(`where it looks for “${picOut.map?.word ?? wordName()}”`, at(open.tile.x, open.tile.y - 2.3), {cls: 'wire', prio: 6});
     }
   }
   // ---------- Stack edits, selection, block scan, running jobs: how a plate looks
   function edits() {
     const out = {};
     for (const iv of st.stack || []) {
+      if (iv.part) continue;                                         // the text encoder's and the VAE's (parts.js)
       const m = /^model\.layers\.(\d+)\./.exec(iv.params?.module || iv.params?.param || '');
       for (const L of m ? [+m[1]] : [].concat(iv.layer ?? [])) if (units[L]) (out[L] ??= []).push({iv, cls: editClass(iv), off: !iv.enabled});
     }
@@ -594,13 +706,21 @@ function createView(el) {
       }
     }
     if (open) for (const p of open.parts) {
-      const u = p.mesh.userData, chosen = st.selection === u.oid;
-      u.edge.material.color.set(chosen ? css('--accent') : u.base); if (chosen || hover === p.mesh) u.edge.material.color.multiplyScalar(1.7);
+      const u = p.mesh.userData;
+      let chosen = st.selection === u.oid, cls = null, off = false;
+      if (open.text) {                                               // a group's name, or a Stack edit on that part
+        const es = (eds[open.i] || []).filter(e => SITE_GROUP[e.iv.site] === p.group);
+        chosen ||= !!sel?.path && u.oid.startsWith(`${st.selection}.`) || (sel?.kind === 'iv' && es.some(e => e.iv.id === sel.id));
+        if (es.length) { cls = es.every(e => e.cls === es[0].cls) ? es[0].cls : 'mixed'; off = es.every(e => e.off); }
+        p.mesh.material.emissive.set(cls ? css(`--${cls === 'mixed' ? 'text-2' : cls}`) : '#000000'); p.mesh.material.emissiveIntensity = off ? .08 : .3;
+      }
+      u.edge.material.color.set(chosen ? css('--accent') : cls ? css(cls === 'mixed' ? '--text-2' : `--${cls}`) : u.base); if (chosen || cls || hover === p.mesh) u.edge.material.color.multiplyScalar(1.7);
     }
     for (const v of vaes) for (const m of v.meshes) {
       const u = m.userData, chosen = st.selection === u.oid;
       u.edge.material.color.set(chosen ? css('--accent') : u.base); if (chosen || hover?.userData.art === v.a) u.edge.material.color.multiplyScalar(1.7);
     }
+    parts?.mark(st.selection, hover);
     requestRender();
   }
   function renderTint() {
@@ -617,7 +737,7 @@ function createView(el) {
     if (!s?.values?.length) return;
     scan = {...s, max: Math.max(1e-9, ...s.values.flat())}; scanGroup = -1; renderTint(); paintEdges(); updateLegend();
   }
-  window.addEventListener('wb:toolresult', ev => { const r = ev.detail?.res; if (r?.data?.scan) setScan(r.data.scan); if (['denoise', 'step_lens'].includes(ev.detail?.tool)) { bump++; refreshState(); } }, sig);
+  window.addEventListener('wb:toolresult', ev => { const r = ev.detail?.res; if (r?.data?.scan) setScan(r.data.scan); if (['denoise', 'step_lens', 'text_to_image', 'dit_step_lens', 'word_maps'].includes(ev.detail?.tool)) { bump++; refreshState(); } }, sig);
 
   let actTimer = 0;
   function jobsChanged() {
@@ -633,6 +753,45 @@ function createView(el) {
   }
   let legendNote = '';
   const note = t => { if (t !== legendNote) { legendNote = t; updateLegend(); } };
+
+  // ---------- the picked word: its map over the picture, on the units that look at the prompt, and under an opened unit's attn2
+  const wordData = new Map(); let wordTok = 0;
+  const wordName = () => state?.words?.[tx?.word()] ?? '';
+  function addTile() {
+    if (!open?.tile) return;
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(4, 4), new THREE.MeshBasicMaterial({toneMapped: false}));
+    m.position.set(open.tile.x, open.tile.y, 0); m.raycast = () => {}; m.visible = false; open.group.add(m); open.tileMesh = m;
+  }
+  async function wordsChanged() {
+    const my = ++wordTok, k = tx.word();
+    let d = null;
+    if (k != null && state?.has_run && !shown()) {
+      const key = `${uview.key}|${uview.step}`;
+      if (!wordData.has(key)) {
+        if (wordData.size > 32) wordData.clear();
+        wordData.set(key, api(`/api/diffusion/words?step=${uview.step}`).catch(e => { wordData.delete(key); toast(e.message, 'error'); return null; }));
+      }
+      d = await wordData.get(key);
+      if (my !== wordTok || dead) return;
+    }
+    const had = !!picOut.map, map = b64 => ({w: d.w, h: d.h, v: bytes(b64), word: d.words[k]});
+    picOut.map = d?.maps[k] ? map(d.maps[k]) : null;
+    picOut.units = picOut.map ? d.units.map(u => ({index: u.index, ...map(u.data[k])})) : [];
+    drawPicture(picOut, picOut.img); tx.card(picIn.c, picOut.c);
+    if (had && !picOut.map) await paintSee(); else paintWords();
+    parts?.paintFaces();
+    labelsDirty();
+  }
+  function paintWords() {
+    if (open?.tileMesh) open.tileMesh.visible = false;
+    for (const u of picOut.units || []) {
+      const o = nodes[u.index + 1]; if (!o?.unit) continue;
+      const c = heat(u.w, u.h, u.v);
+      face(o.meshes[0], o.meshes[0].geometry.parameters.width, Math.min(o.sIn, o.sOut), c);
+      if (open?.i === u.index && open.tileMesh) { const m = open.tileMesh; m.material.map?.dispose(); m.material.map = pixelTexture(c); m.material.needsUpdate = true; m.visible = true; }
+    }
+    requestRender();
+  }
 
   // ---------- see through: blocks -> feature maps -> weights
   let seeMode = 0, seeTok = 0;
@@ -651,7 +810,7 @@ function createView(el) {
   async function paintSee() {
     const my = ++seeTok;
     const all = nodes.filter(o => o.unit), hideFaces = () => { for (const m of [...all.flatMap(o => o.meshes), ...(open?.parts.map(p => p.mesh) || [])]) if (m.userData.face) m.userData.face.visible = false; requestRender(); };
-    if (!seeMode) return hideFaces();
+    if (!seeMode) { hideFaces(); return paintWords(); }
     if (seeMode === 1) {
       const key = `${uview.key}|${uview.step}|${uview.i}`;
       if (!maps.has(key)) {
@@ -682,37 +841,44 @@ function createView(el) {
         if (c) face(p.mesh, p.mesh.userData.t, p.mesh.userData.s, c);
       }
     }
-    requestRender();
+    paintWords();
   }
 
   // ---------- the step bar
   let state = null, which = 'x', bump = 0, stateTok = 0, frameTok = 0, frameTimer = 0, playTimer = 0, busyText = '';
   const frames = new Map();
+  let compare = 'x';                                                 // text UNets: with edits | plain | diff (the finished picture)
+  const comparable = () => !!(state?.plain && state.edits);
+  const shown = () => comparable() && compare !== 'x' && which === 'x' && uview.step + 1 >= uview.n_steps ? compare : null;
   function barHtml() {
     const S1 = uview.n_steps;
+    row.hidden = !!tx && !state?.has_run;
     if (!state?.has_run) {
+      if (tx) { row.innerHTML = ''; return; }
       bar.innerHTML = `<button type="button" class="primary" data-b="run"${busyText ? ' disabled' : ''}>${esc(busyText || 'Denoise (seed 0, 20 steps)')}</button><span class="faint">${busyText ? '' : 'noise → picture, one model call per step'}</span>`;
       return;
     }
-    bar.innerHTML = `
+    row.innerHTML = `
       <button type="button" class="icon" data-b="play" aria-label="Play the denoising steps" title="Play / pause (Space)">${playTimer ? '⏸' : '▶'}</button>
       <button type="button" class="icon" data-b="prev" aria-label="Previous step" title="Previous step ([)">‹</button>
       <button type="button" class="icon" data-b="next" aria-label="Next step" title="Next step (])">›</button>
       <input type="range" class="un-slider" min="0" max="${S1 - 1}" value="${uview.step}" aria-label="Denoising step">
       <span class="un-read num" aria-live="polite"></span>
       <span class="ov-seg" role="group" aria-label="What the right picture shows"><button type="button" data-b="x" title="The picture after this step (still noisy until the end)">noisy picture</button><button type="button" data-b="x0" title="The clean picture the model predicts at this step">predicted picture</button></span>
+      ${tx && comparable() ? '<span class="ov-seg dt-which" role="group" aria-label="Finished picture"><button type="button" data-w="x">with edits</button><button type="button" data-w="plain">plain</button><button type="button" data-w="diff" title="Where the two differ, 4 times stronger">difference</button></span>' : ''}
       ${state.n > 1 ? `<label class="un-img">image <select>${[...Array(state.n).keys()].map(k => `<option value="${k}"${k === uview.i ? ' selected' : ''}>${k + 1}</option>`).join('')}</select></label>` : ''}
-      ${state.stale || busyText ? `<span class="un-stale">${esc(busyText || 'the Stack changed: run again')}${busyText ? '' : ' <button type="button" data-b="run">Run again</button>'}</span>` : ''}`;
-    bar.querySelector('.un-slider').oninput = e => { const k = +e.target.value; stopPlay(); goStep(k); };      // stopPlay rewrites the slider
-    const sel = bar.querySelector('select'); if (sel) sel.onchange = e => { uview.i = +e.target.value; showStep(); stepEvent(); };
+      ${state.stale || busyText ? `<span class="un-stale">${esc(busyText || 'edits or LoRAs changed: run again')}${busyText ? '' : ' <button type="button" data-b="run">Run again</button>'}</span>` : ''}`;
+    row.querySelector('.un-slider').oninput = e => { const k = +e.target.value; stopPlay(); goStep(k); };      // stopPlay rewrites the slider
+    const sel = row.querySelector('select'); if (sel) sel.onchange = e => { uview.i = +e.target.value; showStep(); stepEvent(); };
     barRead();
   }
   function barRead() {
-    const r = bar.querySelector('.un-read'); if (!r) return;
+    const r = row.querySelector('.un-read'); if (!r) return;
     r.textContent = `step ${uview.step + 1}/${uview.n_steps} · t ${uview.timesteps[uview.step] ?? '?'}`;
-    const s = bar.querySelector('.un-slider'); if (s) { s.value = uview.step; s.setAttribute('aria-valuetext', r.textContent); }
-    bar.querySelectorAll('.ov-seg button').forEach(b => { b.classList.toggle('on', b.dataset.b === which); b.setAttribute('aria-pressed', String(b.dataset.b === which)); });
-    const p = bar.querySelector('[data-b=play]'); if (p) p.textContent = playTimer ? '⏸' : '▶';
+    const s = row.querySelector('.un-slider'); if (s) { s.value = uview.step; s.setAttribute('aria-valuetext', r.textContent); }
+    row.querySelectorAll('[data-w]').forEach(b => { const onIt = uview.step + 1 >= uview.n_steps && which === 'x' && b.dataset.w === compare; b.classList.toggle('on', onIt); b.setAttribute('aria-pressed', String(onIt)); });
+    row.querySelectorAll('.ov-seg [data-b]').forEach(b => { b.classList.toggle('on', b.dataset.b === which); b.setAttribute('aria-pressed', String(b.dataset.b === which)); });
+    const p = row.querySelector('[data-b=play]'); if (p) p.textContent = playTimer ? '⏸' : '▶';
   }
   function goStep(k) {
     if (!state?.has_run) return;
@@ -724,26 +890,35 @@ function createView(el) {
     const my = ++frameTok;
     if (!state?.has_run) { drawPicture(picIn, null); drawPicture(picOut, null); if (seeMode === 1) paintSee(); return; }
     const url = (step, w) => `/api/diffusion/frame?step=${step}&which=${w}&i=${uview.i}&v=${encodeURIComponent(uview.key)}`;
-    const [a, b] = await Promise.all([image(url(uview.step, 'x')), image(url(which === 'x' ? uview.step + 1 : uview.step, which))]);
+    const how = shown();
+    let [a, b, plain] = await Promise.all([image(url(uview.step, 'x')), image(url(which === 'x' ? uview.step + 1 : uview.step, which)), how ? image(url(0, 'plain')) : null]);
     if (my !== frameTok || dead) return;                              // a late answer: the slider has moved on
-    drawPicture(picIn, a); drawPicture(picOut, b);
-    if (seeMode === 1) paintSee();
+    if (how && plain && b) b = how === 'plain' ? plain : difference(b, plain);
+    picOut.map = null; picOut.units = [];
+    drawPicture(picIn, a); drawPicture(picOut, b); tx?.card(picIn.c, picOut.c);
+    tx?.caption(uview.step, how === 'plain' ? 'plain, no edits' : how === 'diff' ? 'difference ×4' : which === 'x0' ? 'predicted' : uview.step + 1 >= uview.n_steps ? 'output' : 'after this step');
+    if (tx) { await paintSee(); wordsChanged(); } else if (seeMode === 1) paintSee();
   }
   async function refreshState() {
     const my = ++stateTok;
     let s; try { s = await api('/api/diffusion/state'); } catch { return; }
     if (my !== stateTok || dead) return;
-    const key = s.has_run ? [s.seed, s.n, s.scheduler, s.n_steps, s.use_stack, s.version, (s.timesteps || []).length, bump].join('.') : '';
+    const key = s.has_run ? [s.seed, s.n, s.scheduler, s.n_steps, s.use_stack, s.version, (s.timesteps || []).length, bump, ...(tx ? [s.edits, s.plain] : [])].join('.') : '';
+    const made = !!tx && s.version !== state?.version;               // a new run: show its finished picture
     const fresh = key !== uview.key, first = !state?.has_run || uview.n_steps !== s.n_steps, changed = JSON.stringify(s) !== JSON.stringify(state);
     state = s;
     if (fresh) {
       frames.clear(); maps.clear();
-      Object.assign(uview, {key, n_steps: s.has_run ? s.n_steps : 0, timesteps: s.has_run ? s.timesteps : [], step: first ? Math.max(0, (s.n_steps || 1) - 1) : Math.min(uview.step, s.n_steps - 1), i: Math.min(uview.i, (s.n || 1) - 1)});
+      Object.assign(uview, {key, n_steps: s.has_run ? s.n_steps : 0, timesteps: s.has_run ? s.timesteps : [], step: first || made ? Math.max(0, (s.n_steps || 1) - 1) : Math.min(uview.step, s.n_steps - 1), i: Math.min(uview.i, (s.n || 1) - 1)});
     }
+    if (made) compare = 'x';
+    if (tx && (fresh || changed)) { wordData.clear(); const was = tx.beside(); tx.set(s); if (tx.beside() !== was && !open && !kit.userMoved) frameHome(); }
     if (fresh || changed) { barHtml(); labelsDirty(); }
+    if (s.has_run) parts?.refresh(key);
     if (fresh) { showStep(); stepEvent(); }
   }
   async function denoise() {
+    if (tx) return tx.submit();
     if (busyText) return;
     const s = state?.has_run ? {seed: state.seed, steps: state.n_steps, n_images: state.n, scheduler: state.scheduler} : {seed: 0, steps: 20};
     busyText = 'denoising…'; barHtml();
@@ -763,7 +938,9 @@ function createView(el) {
     };
     playTimer = setTimeout(tick, 0); barRead();
   }
-  bar.addEventListener('click', e => {
+  row.addEventListener('click', e => {
+    const w = e.target.closest('[data-w]')?.dataset.w;
+    if (w) { stopPlay(); compare = w; which = 'x'; uview.step = uview.n_steps - 1; barRead(); labelsDirty(); showStep(); stepEvent(); parts?.reload(); return; }
     const a = e.target.closest('[data-b]')?.dataset.b; if (!a) return;
     if (a === 'run') denoise();
     else if (a === 'play') togglePlay();
@@ -776,8 +953,9 @@ function createView(el) {
   const hit = e => { cast(e); return ray.intersectObjects(pick.filter(visibleChain), false)[0]?.object ?? ray.intersectObjects(arcLines, false)[0]?.object ?? null; };
   const oidOf = o => o?.userData.oid ?? o?.userData.node?.id ?? null;
   let down = null, hover = null, tipT = 0, pickedHere = false;
-  function choose(oid) {                                              // a click on a plate or its label
+  function choose(oid, point) {                                       // a click on a plate or its label
     const p = parseId(oid);
+    if (p?.kind === 'part') return parts?.click(oid, point);
     if (p?.kind === 'iv') return store.select(oid);
     pickedHere = true; store.select(oid); pickedHere = false;
     if (p?.kind === 'mod' && !p.path) setOpen(p.layer);
@@ -788,7 +966,7 @@ function createView(el) {
     if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) { if (down) kit.userMoved = true; return; }
     if (e.button || performance.now() - openedAt < 450) return;        // the second press of a double-click: the row has just slid apart
     const o = hit(e), id = oidOf(o);
-    if (id) choose(id);
+    if (id) choose(id, ray.intersectObject(o, false)[0]?.point);
     else if (o?.userData.skip) choose(`mod:${o.userData.skip.b.i}:`);
   });
   canvas.addEventListener('pointermove', e => {
@@ -796,7 +974,7 @@ function createView(el) {
     const o = hit(e); canvas.style.cursor = o && !o.userData.pic ? 'pointer' : '';
     if (o !== hover) { hover = o; lightArcs(); }
     const u = o?.userData.node?.unit;
-    const text = u ? `${u.label} · ${typeText(u)}\n${u.res_in && u.res_in !== u.res ? `${u.res_in}×${u.res_in} → ` : ''}${u.res}×${u.res} · ${u.ch_in} → ${u.ch_out} channels${u.skip_ch ? `\n${u.skip_ch} of the input channels come over the skip` : ''}${scan && scanValue(o.userData.node.i) != null ? `\nblock scan: ${(+scanValue(o.userData.node.i).toPrecision(3))}` : ''}`
+    const text = o?.userData.tip ? o.userData.tip(ray.intersectObject(o, false)[0]?.point) : u ? `${u.label} · ${typeText(u)}\n${u.res_in && u.res_in !== u.res ? `${u.res_in}×${u.res_in} → ` : ''}${u.res}×${u.res} · ${u.ch_in} → ${u.ch_out} channels${u.skip_ch ? `\n${u.skip_ch} of the input channels come over the skip` : ''}${scan && scanValue(o.userData.node.i) != null ? `\nblock scan: ${(+scanValue(o.userData.node.i).toPrecision(3))}` : ''}`
       : o?.userData.art ? `VAE #${o.userData.art.id} · ${o.userData.art.name}`
       : o?.userData.part ? o.userData.part.name : o?.userData.skip ? `skip: ${o.userData.skip.a.unit?.label ?? 'conv_in'} → ${o.userData.skip.b.unit.label} · ${o.userData.skip.channels} channels`
       : o?.userData.node ? o.userData.node.name : o?.userData.pic ? (o.userData.pic === picIn ? 'what the model gets at this step' : which === 'x0' ? 'the clean picture the model predicts' : 'the picture after this step') : '';
@@ -818,6 +996,7 @@ function createView(el) {
   backBtn.addEventListener('click', () => setOpen(null));
   function escape(e) {
     if (legend.open) { e.preventDefault(); legend.toggle(false); }
+    else if (parts?.escape()) e.preventDefault();
     else if (open) { e.preventDefault(); setOpen(null); }
   }
   root.addEventListener('keydown', e => {
@@ -850,7 +1029,7 @@ function createView(el) {
   function updateLegend() {
     const rows = [
       [EDGE.res, 'green plate', '= a resnet block; face size = resolution, thickness = channels'],
-      [EDGE.attn, 'pink slab', '= the attention that follows it'],
+      [EDGE.attn, 'pink slab', textual ? '= attention: to the picture (attn1), to the prompt (attn2), then a feed-forward; open the unit to see them' : '= the attention that follows it'],
       [EDGE.samp, 'sand wedge', '= down / upsampler: the resolution changes'],
       [EDGE.io, 'grey plate', '= conv_in / conv_out: pixels to channels and back'],
       ['#cfc9bd', 'pale line', '= the data flow, left to right (D = down path, M = middle, U = up path)'],
@@ -861,7 +1040,13 @@ function createView(el) {
     if (seeMode === 1) rows.push([`linear-gradient(90deg,${MAP_RAMP.map(c => `rgb(${c})`).join(',')})`, 'face picture', '= size (RMS over channels) of the unit\'s output at this step; each unit has its own scale']);
     if (seeMode === 2) rows.push(['linear-gradient(90deg,#ff9646,#101114,#5abeff)', 'face picture', '= weights of the first convolution, out channel × (in × kh × kw); orange negative, blue positive']);
     if (scan) rows.push([`linear-gradient(90deg,${HOT_RAMP.join(',')})`, 'tinted plate', '= block scan: brighter = the picture depends more on it']);
-    legend.set([{title: 'The U', rows}, ...(vaes.length ? [VAE_LEGEND] : [])], legendNote ? [legendNote] : []);
+    const prompt = textual ? [{title: 'The prompt', rows: [
+      [EDGE.emb, 'blue plates and lines', '= in an opened unit: the k and v of attn2 read the prompt\'s words'],
+      ['#43303a', 'words', '= beside the right picture: hover a word to see where the picture looks at it, click to keep it'],
+      [`linear-gradient(90deg,#6a4a24,#f3c46d,#ffecc4)`, 'golden map', '= on the picture, on the units with attn2 and under an opened attn2: where it looks at that word at this step (brighter = more; each has its own scale)'],
+      ['#8b867c', 'with edits / plain / difference', '= after a run made with Stack edits: the same run without them, and where the two differ'],
+    ]}] : [];
+    legend.set([{title: 'The U', rows}, ...prompt, ...(parts?.legend() || []), ...(vaes.length ? [VAE_LEGEND] : [])], legendNote ? [legendNote] : []);
   }
 
   // ---------- hooks to the rest of the UI
@@ -870,19 +1055,23 @@ function createView(el) {
     const p = parseId(id), part = open?.parts.find(x => x.mesh.userData.oid === id)?.mesh;
     const objs = part ? [part] : p?.kind === 'art' ? vaes.find(v => v.a.id === p.id)?.meshes ?? [] : p?.kind === 'mod' && units[p.layer] ? (open?.i === p.layer ? [open.group] : nodes[p.layer + 1].meshes) : id === 'embed' ? convIn.meshes : id === 'unembed' ? convOut.meshes : [];
     if (!objs.length) return null;
+    return boxOnScreen(objs);
+  };
+  function boxOnScreen(objs) {
     const b = new THREE.Box3(); objs.forEach(m => b.expandByObject(m));
     const r = canvas.getBoundingClientRect(), xs = [], ys = [];
     for (const x of [b.min.x, b.max.x]) for (const y of [b.min.y, b.max.y]) for (const z of [b.min.z, b.max.z]) { const v = new THREE.Vector3(x, y, z).project(camera); xs.push(r.left + (v.x + 1) / 2 * r.width); ys.push(r.top + (1 - v.y) / 2 * r.height); }
     return new DOMRect(Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
-  };
+  }
   on('selection', async id => {
     const p = parseId(id);
     if (p?.kind === 'run') { try { const r = await api(`/api/runs/${p.id}`); if (!dead && r.result?.data?.scan) setScan(r.result.data.scan); } catch { /* the run window says why */ } }
     else if (p?.kind === 'mod' && units[p.layer] && !pickedHere && open?.i !== p.layer) setOpen(p.layer);
-    else if (p?.kind === 'iv' && !pickedHere) { const e = Object.entries(edits()).find(([, list]) => list.some(x => x.iv.id === p.id)); if (e) { if (open) setOpen(null); setTimeout(() => { if (!dead) { kit.userMoved = true; frameNode(nodes[+e[0] + 1]); } }, 60); } }
+    else if (p?.kind === 'iv' && !pickedHere) { const e = Object.entries(edits()).find(([, list]) => list.some(x => x.iv.id === p.id)); const site = e?.[1].find(x => x.iv.id === p.id).iv.site;
+      if (textual && ['cross_out', 'ff_out'].includes(site)) setOpen(+e[0]); else if (e) { if (open) setOpen(null); setTimeout(() => { if (!dead) { kit.userMoved = true; frameNode(nodes[+e[0] + 1]); } }, 60); } }
     labelsDirty(); paintEdges(); lightArcs();
   });
-  on('stack', () => { labelsDirty(); paintEdges(); weights.clear(); if (seeMode === 2) paintSee(); refreshState(); });
+  on('stack', () => { redrawParts(); labelsDirty(); paintEdges(); weights.clear(); if (seeMode === 2) paintSee(); refreshState(); });
   on('jobs', () => { jobsChanged(); refreshState(); });
   on('runs', () => refreshState());
   on('layout', () => requestRender());
@@ -897,6 +1086,7 @@ function createView(el) {
   return {destroy() {
     dead = true; abort.abort(); offs.forEach(f => f());
     clearInterval(actTimer); actTimer = 0; clearTimeout(playTimer); clearTimeout(frameTimer); clearTimeout(tipT); cancelAnimationFrame(openRaf);
+    tx?.destroy(); parts?.destroy(); store.partAnchor = null;
     picIn.tex.dispose(); picOut.tex.dispose(); picIn.spr.material.dispose(); picOut.spr.material.dispose();
     kit.dispose(); frames.clear(); maps.clear(); weights.clear();
     store.anchorOf = prevAnchor;
@@ -909,7 +1099,7 @@ function createView(el) {
 // ---------------------------------------------------------------- inspector (mod:<unit>:<path> on a UNet)
 
 const SITE_TEXT = {block_in: 'input of the unit', block_out: 'output of the unit', res_out: 'what the resnet adds', res_neurons: 'channels inside the resnet', attn_out: 'what the attention adds',
-  attn_heads: 'attention heads', skip_in: 'the skip part of the input'};
+  attn_heads: 'attention heads', skip_in: 'the skip part of the input', cross_out: 'what attention to the prompt adds', ff_out: 'what the feed-forward adds'};
 export const findIn = (mods, path) => { for (const m of mods || []) { if (m.name === path) return m; const c = findIn(m.children, path); if (c) return c; } return null; };
 const leafsOf = mods => (mods || []).flatMap(m => m.children?.length ? leafsOf(m.children) : [m]);
 
@@ -918,11 +1108,18 @@ const UNET_UNIT = {
   stages: {down: 'down path', mid: 'middle', up: 'up path'},
   maps: {event: 'wb:unetstep', wait: 'running one model call…', info: () => `step ${uview.step + 1}${uview.n_steps ? '/' + uview.n_steps : ''} (follows the step bar)`,
     url: (layer, site) => `/api/diffusion/site_out?${new URLSearchParams({layer, site, step: uview.step, k: 24, i: uview.i})}`},
-  actions(L, u, add) {
-    const attn = u.sites.includes('attn_out');
+  actions(L, u, add, path = '') {
+    const attn = u.sites.includes('attn_out'), text = u.sites.includes('ff_out');
+    const maps = site => ({tool: 'feature_maps', inputs: {layer: L, site, step: uview.step}});
+    const cross = u.sites.includes('cross_out') ? [add('Stack: scale what the prompt adds', {kind: 'scale', site: 'cross_out', factor: 2}), add('Stack: zero what the prompt adds', {kind: 'zero', site: 'cross_out'})] : [];
+    const ff = text ? [add('Stack: scale what the feed-forward adds', {kind: 'scale', site: 'ff_out', factor: 2}), add('Stack: zero what the feed-forward adds', {kind: 'zero', site: 'ff_out'})] : [];
+    if (text && /\.attn2\b|\.norm2$/.test(path) && path.startsWith('attn')) return [maps('cross_out'), ...cross, {tool: 'word_maps', inputs: {blocks: String(L)}}, {tool: 'block_scan'}];
+    if (text && /\.(ff|norm3)\b/.test(path)) return [maps('ff_out'), ...ff, {tool: 'block_scan'}];
+    if (text && /\.(attn1|norm1)\b/.test(path)) return [maps('attn_out'), add('Stack: zero attention heads', {kind: 'ablate_heads', site: 'attn_heads'}), add('Stack: zero what this attention adds', {kind: 'zero', site: 'attn_out'}), {tool: 'block_scan'}];
     return [
-      {tool: 'feature_maps', inputs: {layer: L, site: 'block_out', step: uview.step}},
+      maps('block_out'),
       ...(u.sites.includes('res_out') ? [add('Stack: zero what the resnet adds', {kind: 'zero', site: 'res_out'}), {tool: 'stack_bypass', label: 'Stack: skip this unit', inputs: {layers: String(L), part: 'block'}}] : []),
+      ...(text && !path ? [...cross, ...ff, {tool: 'word_maps', inputs: {blocks: String(L)}}] : []),
       ...(attn ? [add('Stack: zero attention heads', {kind: 'ablate_heads', site: 'attn_heads'}), {tool: 'stack_bypass', label: 'Stack: skip attention', inputs: {layers: String(L), part: 'attn'}}] : []),
       ...(u.skip_ch ? [add('Stack: zero the skip', {kind: 'zero', site: 'skip_in'})] : []),
       {tool: 'block_scan'},
@@ -948,18 +1145,21 @@ export function buildUnit(w, p, ui, kind = UNET_UNIT) {
     ['skip from', u.skip_ch ? `${esc(skip ? unitOf(skip.from)?.label ?? 'conv_in' : '?')} (+${u.skip_ch} channels)` : undefined],
     ['skip goes to', feeds ? esc(unitOf(feeds.to)?.label) : undefined], ['attention heads', u.heads ?? undefined],
     ...Object.entries(m?.params || {}).map(([k, v]) => [k, shape(v)])]));
-  const kids = path ? m.children || [] : leafsOf(layer.modules).filter(x => Object.keys(x.params || {}).length);
+  const kids = path ? (m.children || []).filter(c => !path.includes('.transformer_blocks.') || c.children?.length || Object.keys(c.params || {}).length) : leafsOf(layer.modules).filter(x => Object.keys(x.params || {}).length);
   if (kids.length) {
     const box = document.createElement('div'); box.className = 'insp-children';
     for (const c of kids) {
       const b = document.createElement('button'); b.type = 'button'; b.className = 'link';
-      b.innerHTML = `${esc(c.name.replace(/^(resnet|attn|sampler)\./, ''))} <span class="faint">${esc(Object.values(c.params || {}).map(shape).join(' '))}</span>`;
+      b.innerHTML = `${esc(c.name.replace(/^(resnet|attn|sampler)\./, '').replace(/^transformer_blocks\.\d+\./, ''))} <span class="faint">${esc(Object.values(c.params || {}).map(shape).join(' '))}</span>`;
       b.onclick = () => store.select(`mod:${L}:${c.name}`); box.append(b);
     }
     ui.section(w, 'Parts').append(box);
   } else if (path) ui.section(w, 'Parts').insertAdjacentHTML('beforeend', '<p class="muted">No parts below this one.</p>');
 
   // weights: this module's, or (for the whole unit) its first convolution
+  if (path?.includes('.transformer_blocks.') && !Object.keys(m.params || {}).length) {
+    for (const c of leafsOf([m]).filter(c => c.params?.weight?.length === 2)) ui.section(w, `Weights · ${c.name.slice(path.length + 1)}`).append(ui.weightView(`model.layers.${L}.${c.name}.weight`, c.params.weight, w));
+  }
   const own = path ? m : leafsOf(layer.modules).find(x => x.params?.weight?.length === 4);
   for (const [k, dims] of Object.entries(own?.params || {})) {
     if (!path && k !== 'weight') continue;
@@ -969,12 +1169,12 @@ export function buildUnit(w, p, ui, kind = UNET_UNIT) {
   }
   featurePanel(w, ui, L, u, path, kind.maps);
   const add = (label, inputs) => ({tool: 'stack_add', label, inputs: {layers: String(L), steps: '', ...inputs}});
-  ui.actions(w, kind.actions(L, u, add));
+  ui.actions(w, kind.actions(L, u, add, path || ''));
 }
 
 function featurePanel(w, ui, L, u, path, src) {
   const sec = ui.section(w, 'Feature maps', 'un-fm');
-  const first = /conv2$/.test(path) ? 'res_out' : /^attn/.test(path) && u.sites.includes('attn_out') ? 'attn_out' : /norm2$/.test(path) ? 'res_neurons' : 'block_out';
+  const first = u.sites.includes('ff_out') && /\.attn2\b/.test(path) ? 'cross_out' : u.sites.includes('ff_out') && /\.ff\b/.test(path) ? 'ff_out' : /conv2$/.test(path) ? 'res_out' : /^attn/.test(path) && u.sites.includes('attn_out') ? 'attn_out' : /norm2$/.test(path) ? 'res_neurons' : 'block_out';
   sec.insertAdjacentHTML('beforeend', `<div class="un-fmctl"><label>site <select>${u.sites.map(x => `<option value="${x}"${x === first ? ' selected' : ''}>${x}</option>`).join('')}</select></label><span class="faint un-fmstep"></span></div>
     <div class="un-fmbody"><span class="muted">${src.wait}</span></div><div class="un-fmpick" hidden></div><div class="insp-pane"></div>`);
   const sel = sec.querySelector('select'), body = sec.querySelector('.un-fmbody'), pickEl = sec.querySelector('.un-fmpick'), info = sec.querySelector('.un-fmstep'), pane = sec.querySelector('.insp-pane');

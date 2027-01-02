@@ -85,6 +85,7 @@ class LTX:
     marks = ("patchify_proj.weight", "transformer_blocks.0.attn2.to_q.weight", "video_embeddings_connector.learnable_registers")
     blocks, embed, norm, head = "transformer_blocks", "proj_in", "norm_out", "proj_out"
     picture_first = False
+    cross = True                                            # the prompt enters through cross-attention
     video = True
     steps, guidance, patch = 8, 1.0, 32
     # frame rules: core/dit.py and the routes take them from here

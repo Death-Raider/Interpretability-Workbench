@@ -30,6 +30,7 @@ const isVisName = name => { const lp = visPath(); return !!lp && (name === lp ||
 const normName = n => String(n).replace(/\blanguage_model\./, '');                         // LLaVA: real model.language_model.layers.N == the UI's model.layers.N
 const unwrap = n => n.replace(/\.linear\.weight$/, '.weight');                             // Gemma 4's vision tower wraps each linear layer: q_proj.linear.weight is q_proj's weight
 function headLayout(name, shape) {
+  if (name.startsWith('part:')) return null;                              // text encoder / VAE: not the model's head count
   const s = store.state.structure, m = s?.model, hd = s?.head_dim;
   if (shape.length === 2 && isVisName(name)) {                                           // vision encoder: its own head count, head_dim = width / heads
     const v = s.vision, nh = v.n_heads, d = v.d;
@@ -81,7 +82,7 @@ export function weightView(name, shape, w) {
   else if (file && dims.length > 2) { R = dims[0]; C = dims.slice(1).reduce((a, b) => a * b, 1); }
   else { const n = shape.reduce((a, b) => a * b, 1); let A = Math.floor(Math.sqrt(n)); while (n % A) A--; R = A; C = n / A; }   // a vector is shown as the squarest A x B grid
   const asGrid = file ? dims.length < 2 : shape.length !== 2;
-  const editable = !file && shape.length === 2 && name.endsWith('.weight') && !E;
+  const editable = !file && shape.length === 2 && name.endsWith('.weight') && !E && !name.startsWith('part:');      // no weight edits on the parts
   const heads = headLayout(name, shape);
   const [yName, xName, yWord, xWord] = file && !asGrid ? ['row (output)', 'column (input)', 'row', 'column'] : axisNames(name, asGrid), zname = `wvz${++uid}`;
   const box = el('div', 'insp-tensor wv');

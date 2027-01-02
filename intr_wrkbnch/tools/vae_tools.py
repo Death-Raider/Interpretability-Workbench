@@ -176,10 +176,10 @@ def _unet_acts(inp, w: dict, seed: int, n: int, max_tokens: int, ctx=None) -> to
     starts = range(0, n, 8)
     with condition(inp.condition):
         for i in (ctx.progress(starts, desc="denoise + collect") if ctx else starts):
-            run = DF.sample(seed=seed + i, steps=UNET_RUN_STEPS, n=min(8, n - i), use_stack=True)
+            run = DF.sample(seed=seed + i, steps=UNET_RUN_STEPS, n=min(8, n - i), use_stack=True, size=DF.native_size())
             for s, t in enumerate(run.timesteps):
                 with STACK.run(use_stack=True, step=s, capture=pairs) as cap:
-                    SESSION.model(run.xs[s].to(SESSION.device, SESSION.dtype), t)
+                    DF.call(run, run.xs[s].to(SESSION.device, SESSION.dtype), t)
                 sel = torch.rand(run.n, px, generator=g).argsort(1)[:, :per]
                 cols = [cap[k][0].flatten(2).transpose(1, 2) for k in pairs]          # (n, HW, C)
                 out.append(torch.stack([c.gather(1, sel[..., None].expand(-1, -1, c.shape[-1])).flatten(0, 1)

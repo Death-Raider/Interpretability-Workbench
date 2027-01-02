@@ -7,22 +7,29 @@ frame_maps      video: which latent frame looks at which
 dit_step_lens   the picture the model is heading for at chosen steps
 word_maps       where the picture looks at each token of the prompt
 dit_block_scan  switch blocks off in parts of the run and measure how much the picture changes
+
+text_to_image, dit_step_lens and word_maps also work on text-guided image UNets (kind "unet", SESSION.is_text); there a
+"block" is a unit and a "token" of word_maps is a word of the prompt.
 """
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 from typing import Literal
 
 import numpy as np
 import torch
 from pydantic import BaseModel, Field
 
-from ..core import dit
+from ..core import diffusion as D
+from ..core import dit, text_unet
+from ..core import lora as LR
 from ..core import plots as P
+from ..core import parts
 from ..core.hooks import STACK, Intervention
 from ..core.registry import tool
 from ..core.session import SESSION
-from .diffusion_tools import _maps_figure, _picture, _rms, _strip
+from .diffusion_tools import _maps_figure, _picture, _rms, _sample, _strip
 from .stack import parse_layers, parse_steps
 
 G = "Text to image"
@@ -37,7 +44,8 @@ _SIZE = Field(256, ge=256, le=512, multiple_of=64, description="side of the squa
 _GUIDANCE = Field(4.0, ge=0, le=20, description="how strongly the prompt steers; above 1 every step calls the model twice")
 _SEED = Field(0, ge=0, le=2**63 - 1, description="seed of the starting noise; the same seed gives the same picture")
 _LAST_PROMPT = Field("", description="blank = use the last picture or video (one is made if there is none); with a prompt, "
-                                     "make a new one first (256 px; pictures 12 steps, videos 8 steps and 17 frames)")
+                                     "make a new one first (256 px; pictures 12 steps, videos 8 steps and the model's "
+                                     "own frame count)")
 
 
 def _active() -> int:
@@ -49,8 +57,21 @@ def _own(inp: BaseModel, name: str):
     return getattr(inp, name) if name in inp.model_fields_set else None
 
 
-def _decode(latent: torch.Tensor) -> torch.Tensor:
-    return dit.decode(latent).clamp(-1, 1)
+def _unet() -> bool:
+    return SESSION.kind == "unet"
+
+
+def _decode(latent: torch.Tensor, use_stack: bool = True) -> torch.Tensor:
+    if _unet():
+        return D.pictures(latent[None], use_stack)[0]
+    return dit.decode(latent, use_stack).clamp(-1, 1)
+
+
+def _view(run: D.Run) -> SimpleNamespace:
+    """A text UNet's run with the fields of a dit.Run that the tools here read (picture 0; tokens = the words)."""
+    return SimpleNamespace(prompt=run.prompt, seed=run.seed, steps=len(run.timesteps), guidance=run.guidance,
+                           timesteps=run.timesteps, xs=run.xs[:, 0], x0s=run.x0s[:, 0], tokens=run.words, edits=run.edits,
+                           frames=None)
 
 
 def _video(step: int = -1, which: str = "x") -> torch.Tensor:
@@ -75,6 +96,11 @@ def _frames(videos: list[torch.Tensor], title: str, rows: list[str] | None = Non
 def _run(prompt: str, seed: int, ctx) -> dit.Run:
     """The last run, or a new kept one when a prompt is given or there is none."""
     SESSION.require()
+    if _unet():
+        if prompt.strip() or D.LAST is None:
+            _sample(ctx, "denoising", prompt=prompt.strip() or text_unet.PROMPT, seed=seed, steps=text_unet.STEPS, keep=True,
+                    guidance=text_unet.GUIDANCE, size=D.native_size())
+        return _view(D.LAST)
     if prompt.strip() or dit.LAST is None:
         return dit.sample(prompt.strip() or PROMPT, size=256, steps=None if dit.family().video else 12, seed=seed, keep=True,
                           progress=ctx.progress)
@@ -109,25 +135,42 @@ class TextToImageIn(BaseModel):
 
 
 @tool("text_to_image", G, "Text to image", "Make a picture from a prompt; with a Stack, compare with the unedited model.",
-      TextToImageIn, long=True, kinds=("dit",), video=False)
+      TextToImageIn, long=True, kinds=("dit", "unet"), video=False, text=True)
 def text_to_image(inp: TextToImageIn, ctx):
     SESSION.require()
     edits = _active()
-    run = dit.sample(inp.prompt, inp.negative, inp.size, _own(inp, "steps"), _own(inp, "guidance"), inp.seed, keep=True,
-                     plain=inp.compare_stack, progress=ctx.progress)
-    inp.steps, inp.guidance = run.steps, run.guidance
-    final = _decode(run.xs[-1])
-    text = f"{inp.size} px, seed {inp.seed}, {inp.steps} steps, guidance {inp.guidance:g}, {run.seconds:.1f} s."
+    if _unet():                                   # not given: the model's own size, steps and guidance
+        t0 = time.time()
+        inp.size = _own(inp, "size") or D.native_size()
+        inp.steps = _own(inp, "steps") or text_unet.STEPS
+        inp.guidance = text_unet.GUIDANCE if _own(inp, "guidance") is None else inp.guidance
+        kw = dict(prompt=inp.prompt, negative=inp.negative, size=inp.size, steps=inp.steps, guidance=inp.guidance, seed=inp.seed)
+        same = parts.only_vae([i.describe() for i in STACK.stack if i.enabled])     # then the latents need no second run
+        other = _sample(ctx, "without the Stack", use_stack=False, **kw) if edits and inp.compare_stack and not same else None
+        run = _sample(ctx, "denoising", keep=True, **kw)            # last: the kept run is the one with the Stack
+        if other is None and edits and inp.compare_stack:
+            other = run
+        run.plain = None if other is None else other.xs[-1]
+        latent, plain_latent = run.xs[-1][0], None if other is None else other.xs[-1][0]
+        seconds = round(time.time() - t0, 1)
+    else:
+        run = dit.sample(inp.prompt, inp.negative, inp.size, _own(inp, "steps"), _own(inp, "guidance"), inp.seed, keep=True,
+                         plain=inp.compare_stack, progress=ctx.progress)
+        inp.steps, inp.guidance = run.steps, run.guidance
+        latent, plain_latent, seconds = run.xs[-1], run.plain, run.seconds
+    final = _decode(latent)
+    text = f"{inp.size} px, seed {inp.seed}, {inp.steps} steps, guidance {inp.guidance:g}, {seconds:.1f} s."
     data = {"prompt": inp.prompt, "negative": inp.negative, "size": inp.size, "steps": inp.steps, "guidance": inp.guidance,
-            "seed": inp.seed, "stack_edits": edits, "seconds": run.seconds}
-    if run.plain is None:
+            "seed": inp.seed, "stack_edits": edits, "seconds": seconds}
+    if plain_latent is None:
         plots = [_picture(final, f"with the Stack ({edits} edit{'s' * (edits != 1)})" if edits else "result")]
         if edits:
             text += f" The Stack's {edits} edit(s) are on; compare_stack is off, so there is no plain picture."
         else:
-            text += " No active Stack item: this is the plain model."
+            on = [k for k, _ in LR.effective_key()] if _unet() else []
+            text += f" No active Stack item; LoRA(s) {on} on." if on else " No active Stack item: this is the plain model."
     else:
-        plain = _decode(run.plain)
+        plain = _decode(plain_latent, use_stack=False)
         diff = (final - plain).abs()
         top = float(diff.max())
         plots = [_picture(_strip(torch.stack([plain, final])), f"plain (left) and with the Stack (right, {edits} edit(s))"),
@@ -142,8 +185,8 @@ class TextToVideoIn(BaseModel):
     prompt: str = Field("A red fox walks through fresh snow, daylight", description="what the video should show")
     size: int = Field(256, ge=256, le=512, multiple_of=32, description="side of the square frames in pixels, a multiple of 32; "
                                                                        "larger is slower")
-    frames: int = Field(17, ge=9, le=49, description="frames of the video at 24 per second: 9, 17, 25, 33, 41 or 49; more "
-                                                     "is slower")
+    frames: int = Field(0, ge=0, le=64, description="frames of the video at 24 per second, 0 = the model's own. LTX 2.5: 17, "
+                                                    "or 9, 25, 33, 41, 49; MiniMax H3: 22, or 39, 56. More is slower")
     steps: int = Field(8, ge=1, le=100, description="number of denoising steps (1-100); the model is made for 8")
     seed: int = _SEED
     compare_stack: bool = Field(True, description="with an active Stack, also make the plain video from the same noise and "
@@ -156,7 +199,8 @@ def text_to_video(inp: TextToVideoIn, ctx):
     SESSION.require()
     edits = _active()
     run = dit.sample(inp.prompt, size=inp.size, steps=_own(inp, "steps"), seed=inp.seed, keep=True, plain=inp.compare_stack,
-                     frames=_own(inp, "frames"), progress=ctx.progress)
+                     frames=_own(inp, "frames") or None, progress=ctx.progress)
+    inp.frames, inp.steps = run.frames, run.steps
     final = _video()
     text = (f"{inp.size} px, {run.frames} frames at {run.fps:g} per second, seed {inp.seed}, {run.steps} steps, "
             f"{run.seconds:.1f} s.")
@@ -236,7 +280,7 @@ class StepLensIn(BaseModel):
 
 @tool("dit_step_lens", G, "Step lens (text to image)",
       "At chosen steps: the clean picture or video the model predicts, and how far it is from the final one.", StepLensIn,
-      long=True, kinds=("dit",))
+      long=True, kinds=("dit", "unet"), text=True)
 def dit_step_lens(inp: StepLensIn, ctx):
     run = _run(inp.prompt, inp.seed, ctx)
     picks = _pick_steps(inp.at, run, 6)
@@ -289,14 +333,22 @@ def _pick_tokens(text: str, tokens: list[str]) -> list[int]:
 
 
 @tool("word_maps", G, "Word maps", "Where the picture or video looks at each token of the prompt, over chosen blocks and steps.",
-      WordMapsIn, long=True, kinds=("dit",))
+      WordMapsIn, long=True, kinds=("dit", "unet"), text=True)
 def word_maps(inp: WordMapsIn, ctx):
     run = _run(inp.prompt, inp.seed, ctx)
     tokens = _pick_tokens(inp.words, run.tokens)
     blocks = sorted(set(parse_layers(inp.blocks)))
+    if _unet():                                             # only units with cross-attention look at the prompt
+        if not run.tokens:
+            raise ValueError("the prompt has no words")
+        blocks = [l for l in blocks if "cross_out" in SESSION.layers[l].meta["sites"]]
+        if not blocks:
+            have = [i for i, u in enumerate(SESSION.unet_units()) if "cross_out" in u["sites"]]
+            raise ValueError(f"none of these units has cross-attention; these do: {', '.join(map(str, have))}")
     steps = _pick_steps(inp.at, run, 3)
     # kept per block, to see which block looks at a token most
-    got = [dit.attention(s, blocks, tokens, per_block=True)["maps"] for s in ctx.progress(steps, desc="word maps")]
+    got = [D.word_attention(s, blocks, tokens) if _unet() else
+           dit.attention(s, blocks, tokens, per_block=True)["maps"] for s in ctx.progress(steps, desc="word maps")]
     per_block = torch.stack(got).mean(0)
     maps = per_block.mean(0)
     share = maps.flatten(1).mean(1)
@@ -312,7 +364,8 @@ def word_maps(inp: WordMapsIn, ctx):
     for trace, m in zip(fig["data"], flat):               # weights are not negative, and one busy token would hide the rest
         trace.update(zmin=0, zmax=float(m.quantile(.98)) or 1e-8, colorscale="Viridis", reversescale=False, showscale=False)
     rows = [[t, n, round(float(v) * 100, 2), b] for t, n, v, b in zip(tokens, names, share, strongest)]
-    text = (f"{len(tokens)} token(s), {len(blocks)} block(s), steps {', '.join(map(str, steps))}. {_about(run)}. Each map has "
+    token, block = ("word", "unit") if _unet() else ("token", "block")
+    text = (f"{len(tokens)} {token}(s), {len(blocks)} {block}(s), steps {', '.join(map(str, steps))}. {_about(run)}. Each map has "
             "its own colour scale, capped at its 98th percentile so single odd patches do not hide the rest; the share says how much of the attention goes to that token. Attention shows where "
             "information could come from, not that it caused anything: switch a block off or edit it to test that.")
     first = _picture(_decode(run.xs[-1]), "the picture") if run.frames is None else _frames([_video()], "the video")

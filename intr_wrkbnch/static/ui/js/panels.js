@@ -44,7 +44,8 @@ function artMeta(a) {
       const ls = [...new Set(src.map(srcLayer).filter(Number.isFinite))];
       parts.push(src.length && `${src.length} sources`, ls.length && layersText(ls), d); break;
     }
-    case 'lora': parts.push(layersText(m.layers), m.rank && `r${m.rank}`, m.mode); break;
+    case 'lora': parts.push(m.image ? [m.n_unet && `UNet ${m.n_unet}`, m.n_text_encoder && `text encoder ${m.n_text_encoder}`].filter(Boolean).join(' + ') + ' modules' : layersText(m.layers),
+      m.rank && `r${m.rank}`, m.image ? m.format : m.mode); break;
     case 'model': parts.push(m.model_type, m.experts && `${m.experts} experts`, m.top_k && `top-${m.top_k}`, m.layers && `${m.layers} layers`); break;
     case 'moe_patch': parts.push(m.targets, m.eval_loss_after != null && `loss ${m.eval_loss_before}→${m.eval_loss_after}`); break;
     case 'vector': parts.push(m.layer != null && `${P(m.site)}${m.layer}${site}`, m.d && `d ${m.d}`); break;
@@ -120,7 +121,7 @@ function renderLib(el) {
       const all = st.artifacts[key] || [], rows = all.filter(a => matches(a.name, a.id, artMeta(a)));
       count = rows.length; total = all.length; body = rows.map(artRow).join('');
     }
-    if (key === 'lora') body = '<button class="clear add" data-act="go" data-id="tool:lora_import" title="Bring in a Hugging Face PEFT LoRA (folder or repo)">Import a LoRA</button>' + (body || '<p class="empty">none</p>');
+    if (key === 'lora') body = '<button class="clear add" data-act="go" data-id="tool:lora_import" title="Bring in a LoRA: a Hugging Face PEFT folder or repo; for image models also a .safetensors file">Import a LoRA</button>' + (body || '<p class="empty">none</p>');
     icons.push(`<button class="ico" data-act="ico" data-key="${key}" title="${esc(title)} (${total})"><b>${short}</b><span class="num">${total}</span></button>`);
     if (!filter || count) secs.push(section(openLib, key, title, count, total, body));
   }
@@ -151,11 +152,11 @@ function modelBody(m) {
   const kv = m.kind === 'file' ? [['file', fileName(m.source)], ['kind', m.file_kind], ['arch', m.arch], ['blocks', m.n_layers], ['size', m.size_gb != null ? `${m.size_gb} GB` : null],
     ['format', formatList(m.formats).join(', ')], ['run', 'view only']]
     : m.kind === 'dit' ? [['source', shortModel(m.source)], ['kind', m.video ? 'text to video' : 'text to image'], ['blocks', m.n_layers], ['d_model', m.d_model], ['heads', m.n_heads], ['on the GPU', m.blocks_on_gpu == null ? null : `${m.blocks_on_gpu} blocks`],
-    ['text encoder', m.text_encoder], ['VAE', m.vae], ['params', m.params_M != null ? `${m.params_M} M` : null], ['device', m.device], ['dtype', m.dtype]]
+    ['from the file', m.blocks_from_file ? `${m.blocks_from_file} blocks, read at every step` : null], ['text encoder', m.text_encoder], ['VAE', m.vae], ['LoRA', m.lora], ['params', m.params_M != null ? `${m.params_M} M` : null], ['device', m.device], ['dtype', m.dtype]]
     : m.kind === 'image_vae' ? [['source', shortModel(m.source)], ['class', m.class], ['kind', 'image VAE'], ['blocks', m.n_layers], ['latent', `${m.latent_channels} channels`], ['channels', `up to ${m.d_model}`],
     ['params', m.params_M != null ? `${m.params_M} M` : null], ['device', m.device], ['dtype', m.dtype]]
     : m.kind === 'unet' ? [['source', shortModel(m.source)], ['class', m.class], ['units', m.n_layers], ['channels', `up to ${m.d_model}`], ['picture', `${[m.sample_size].flat()[0]} px · ${m.in_channels} ch`],
-    ['scheduler', m.scheduler], ['params', m.params_M != null ? `${m.params_M} M` : null], ['device', m.device], ['dtype', m.dtype]]
+    [m.text ? 'trained with' : 'scheduler', m.scheduler], ['params', m.params_M != null ? `${m.params_M} M` : null], ['device', m.device], ['dtype', m.dtype]]
     : [['source', shortModel(m.source)], ['class', m.class], ['layers', m.n_layers], ['d_model', m.d_model], ['heads', `${m.n_heads} (${m.n_kv_heads} kv)`],
     ['vocab', m.vocab], ['params', m.params_M != null ? `${m.params_M} M` : null], ['device', m.device], ['dtype', m.dtype]];
   return `<button class="main modelbtn" data-act="go" data-id="model" data-sel="model" title="${esc(m.source)}"><dl class="kv num">${

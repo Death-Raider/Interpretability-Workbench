@@ -4,8 +4,9 @@ entry and detach on exit, so no reload is ever needed.
 
 Sites: resid_pre | resid_post | attn_out | mlp_out (per decoder layer).
 
-Video transformers (docs/PLAN_1.5.md) hold picture tokens only ("image" = "all", "text" is refused) and have the site
-cross_out, what cross-attention adds.
+Video transformers (docs/PLAN_1.5.md): LTX 2.5 holds picture tokens only ("image" = "all", "text" is refused) and has
+the site cross_out, what cross-attention adds. MiniMax H3 holds [prompt | audio | picture]: the audio rows are taken out
+at the hooks, so nothing outside sees or edits them.
 
 Positions (absolute token indices, so they stay correct with a KV cache):
   "all"    every token, prompt and generated
@@ -93,7 +94,7 @@ DIT_KINDS = ("add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "set_
 SITE_ORDER = {"resid_pre": 0, "attn_out": 2, "cross_out": 2.5, "mlp_in": 3, "mlp_out": 4, "resid_post": 5}
 
 
-NO_TEXT_POSITIONS = ("positions 'text' does not exist on a video transformer: the prompt is not in the stream, it enters "
+NO_TEXT_POSITIONS = ("positions 'text' does not exist on this video transformer: the prompt is not in the stream, it enters "
                      "every block through cross-attention (site cross_out)")
 
 
@@ -118,6 +119,7 @@ class Intervention:
     enabled: bool = True
     id: int = field(default_factory=lambda: next(_ids))
     steps: list[int] | None = None        # denoising steps it applies to; None = every run
+    part: str = ""                        # "" = the model itself; "text" / "vae" (core/parts.py)
 
     def describe(self) -> dict:
         """JSON-safe description for the run log and the UI."""
@@ -137,7 +139,8 @@ class Intervention:
                     p[k] = repr(v)[:80]
         return {"id": self.id, "kind": self.kind, "layer": self.layer, "site": self.site,
                 "positions": self.positions, "params": p, "label": self.label, "enabled": self.enabled,
-                **({} if self.steps is None else {"steps": list(self.steps)})}
+                **({} if self.steps is None else {"steps": list(self.steps)}),
+                **({"part": self.part} if self.part else {})}
 
 
 def _unit(v: torch.Tensor) -> torch.Tensor:
@@ -158,12 +161,16 @@ class HookManager:
         self._sink = None     # (B,) absolute index of each row's first real token (left padding); None = 0
         self._text = 0        # text-to-image transformers: prompt tokens of the current call
         self._cond_len = None # and, in an uncond call, those of the cond call
+        self._hidden = 0      # rows after the prompt that nothing outside sees (MiniMax H3's audio)
         self._img = None      # (T0,) bool: which tokens of the prompt (first forward call) are image tokens; for positions "image"/"text"
 
     # ---------- stack management ----------
     def add(self, iv: Intervention) -> Intervention:
         if self.s.kind == "file":
             raise self.s.view_only("A Stack edit")
+        if iv.part:
+            from . import parts
+            parts.check(iv)
         self.stack.append(iv)
         self._changed()
         return iv
@@ -235,7 +242,7 @@ class HookManager:
 
     def _dit_positions(self, spec, T: int, device) -> torch.Tensor:
         text = self._text
-        if spec == "text" and self.s._dit["family"].video:
+        if spec == "text" and self.s._dit["family"].cross:
             raise ValueError(NO_TEXT_POSITIONS)
         if isinstance(spec, str):
             if spec not in ("all", "text", "image"):
@@ -250,20 +257,20 @@ class HookManager:
         return torch.isin(torch.arange(T, device=device), torch.tensor(idx, device=device, dtype=torch.long))
 
     # ---------- the edit itself ----------
-    def _apply(self, iv: Intervention, h: torch.Tensor) -> torch.Tensor:
-        """h: (B, T, d). Returns edited copy."""
+    def _apply(self, iv: Intervention, h: torch.Tensor, where=None) -> torch.Tensor:
+        """h: (B, T, d). Returns edited copy. where(T, device): the positions of a text encoder or VAE edit."""
         if h.dim() == 2:                                  # Qwen-VL's vision blocks are unbatched: (patches, d)
-            return self._apply(iv, h[None])[0]
+            return self._apply(iv, h[None], where)[0]
         if h.dim() == 4:                                  # UNet feature map: every pixel is a "token"
             B, C, H, W = h.shape
             flat = h.permute(0, 2, 3, 1).reshape(B, H * W, C)
-            new = self._apply(iv, flat)
+            new = self._apply(iv, flat, where)
             if new is flat:
                 return h
             # clone keeps h's memory layout (attention outputs are channels-last): another one changes later rounding
             return h.clone().copy_(new.reshape(B, H, W, C).permute(0, 3, 1, 2))
         B, T, d = h.shape
-        mask = self._positions(iv.positions, T, h.device, iv.site)
+        mask = self._positions(iv.positions, T, h.device, iv.site) if where is None else where(T, h.device)
         if not mask.any():
             return h
         h_in, h = h, h.clone()
@@ -504,6 +511,8 @@ class HookManager:
             fn = self._batched(fn)
         if self.s.kind == "dit" and self.s._dit["family"].picture_first:
             fn = self._prompt_first(fn)
+        elif self.s.kind == "dit" and getattr(self.s._dit["family"], "audio_inside", False):
+            fn = self._without_hidden(fn)
         if self.s.has_units:
             fn = self._one_frame(fn)
         if site in ("block_in", "res_neurons", "skip_in", "resid_pre", "attn_heads", "mlp_neurons", "mlp_in", "vis_resid_pre", "vis_mlp_in", "vis_mlp_neurons", "vis_attn_heads"):
@@ -515,6 +524,18 @@ class HookManager:
         def wrapped(h):
             new = fn(torch.roll(h, self._text, 1))
             return None if new is None else torch.roll(new, -self._text, 1)
+        return wrapped
+
+    def _without_hidden(self, fn):
+        """A model whose rows are [prompt | audio | picture]: give fn (B, T, d) as [prompt | picture] and put the result
+        back; the audio rows stay as they were."""
+        def wrapped(h):
+            a, b = self._text, self._text + self._hidden
+            shown = torch.cat([h[:, :a], h[:, b:]], 1)
+            new = fn(shown)
+            if new is None or new is shown:
+                return None
+            return torch.cat([new[:, :a], h[:, a:b], new[:, a:]], 1)
         return wrapped
 
     @staticmethod
@@ -548,6 +569,13 @@ class HookManager:
         handle = mod.register_forward_hook(hook, prepend=True, **kw)
         for i in reversed(mine):
             hs.move_to_end(i, last=False)
+        self._own_hooks.add(handle.id)
+        return handle
+
+    def adapter_hook(self, mod, hook) -> torch.utils.hooks.RemovableHandle:
+        """A forward hook that counts as part of the model (an image LoRA): it runs before every edit and capture of the
+        Stack. The caller removes the handle."""
+        handle = mod.register_forward_hook(hook, prepend=True)
         self._own_hooks.add(handle.id)
         return handle
 
@@ -679,16 +707,22 @@ class HookManager:
         def hook(module, args, kwargs, out):
             h, rebuild = self._split(out)
             if part == "block":
-                x = args[0] if args else kwargs.get("hidden_states")
-                return rebuild(x) if x is not None else None
-            return rebuild(torch.zeros_like(h))
+                new = args[0] if args else kwargs.get("hidden_states")
+                if new is None:
+                    return None
+            else:
+                new = torch.zeros_like(h)
+            if self._hidden:                              # the audio rows are left as the block made them
+                new, a, b = new.clone(), self._text, self._text + self._hidden
+                new[:, a:b] = h[:, a:b]
+            return rebuild(new)
         return [self._output_hook(mod, hook, with_kwargs=True)]
 
     def _unet_bypass(self, layer: int, part: str) -> list:
         """block = resnet and attention add nothing (the shortcut still runs); mlp = the resnet part; attn."""
         u = self.s.layers[layer]
         res = u.resnet.conv2 if hasattr(u, "resnet") else None
-        att = u.attn_proj if hasattr(u, "attn") else None
+        att = (u.attn_proj if part == "attn" else u.all_attn_proj) if hasattr(u, "attn") else None      # attn: attn1 only
         mods = {"block": [res, att], "attn": [att], "mlp": [res]}[part]
         mods = [m for m in mods if m is not None]
         if not mods:
@@ -779,7 +813,9 @@ class HookManager:
         if self.s.kind == "dit":                           # hidden_states are picture latents, not token ids
             def dit_hook(module, args, kwargs):
                 self._offset, self._batch, self._img = 0, 1, None
-                self._text = self.s._dit["family"].text_len(args, kwargs)
+                family = self.s._dit["family"]
+                self._text = family.text_len(args, kwargs)
+                self._hidden = family.hidden_len(args, kwargs) if hasattr(family, "hidden_len") else 0
                 return None
             return dit_hook
         if self.s.has_units:                               # args[0] is a picture or latent, not token ids
@@ -830,7 +866,7 @@ class HookManager:
         """
         self.s.require()
         ivs = [i for i in (self.stack if use_stack else []) if i.enabled] + list(extra or [])
-        ivs = [i for i in ivs if i.steps is None or step in i.steps]
+        ivs = [i for i in ivs if not i.part and (i.steps is None or step in i.steps)]    # parts: core/parts.py
         if self.s.has_units:
             other = sorted({i.kind for i in ivs if i.kind not in UNET_KINDS})
             if other:
@@ -840,7 +876,7 @@ class HookManager:
             other = sorted({i.kind for i in ivs if i.kind not in DIT_KINDS})
             if other:
                 raise ValueError(f"{', '.join(other)} does not work on a {self.s.dit_name}")
-        self._cond_len = cond_len
+        self._cond_len, self._hidden = cond_len, 0
         handles = [self.s.model.register_forward_pre_hook(self._offset_hook(), with_kwargs=True)]
         self._prompt_len = prompt_len if prompt_len is not None else 10 ** 9
         self._auto_len = prompt_len is None

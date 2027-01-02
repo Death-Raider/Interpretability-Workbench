@@ -107,6 +107,8 @@ class LoRA:
     @classmethod
     def load(cls, aid: int) -> "LoRA":
         a = db.get_artifact(aid, "lora")
+        if a["meta"].get("image"):
+            raise ValueError(f"LoRA #{aid} ({a['name']}) is an image-model LoRA: it works with a text-guided UNet only")
         t = load_file(a["path"])
         named = dict(SESSION.model.named_modules())
         mods = {k: named[k] for k in a["meta"]["modules"]}
@@ -114,15 +116,26 @@ class LoRA:
                    {k: t[f"{k}.A"] for k in mods}, {k: t[f"{k}.B"] for k in mods})
 
 
-ACTIVE: dict[int, LoRA] = {}     # artifact id -> attached adapter on the live model
+ACTIVE: dict[int, LoRA] = {}     # artifact id -> attached adapter on the live model (an image model's: image_lora.Handle)
 
 
 on_change = None      # called after an adapter is applied or removed (core/persist.py)
 
 
+def _open(aid: int):
+    """A saved LoRA attached to the live model."""
+    a = db.get_artifact(aid, "lora")
+    if SESSION.kind != "unet":
+        return LoRA.load(aid).attach()
+    if not a["meta"].get("image") or not SESSION.is_text:
+        raise ValueError(f"LoRA #{aid} ({a['name']}) was made for {a['model']}: it does not fit the loaded image UNet")
+    from . import image_lora
+    return image_lora.load(a)
+
+
 def apply(aid: int):
     if aid not in ACTIVE:
-        ACTIVE[aid] = LoRA.load(aid).attach()
+        ACTIVE[aid] = _open(aid)
         if on_change:
             on_change()
     return ACTIVE[aid]
@@ -134,6 +147,12 @@ def remove(aid: int | None = None):
             ACTIVE.pop(k).detach()
             if on_change:
                 on_change()
+
+
+def drop_images():
+    """The image model is going away and its LoRAs' hooks with it (the saved session is not touched)."""
+    for k in [k for k, v in ACTIVE.items() if getattr(v, "image", False)]:
+        ACTIVE.pop(k).detach()
 
 
 def set_state(aid: int, enabled: bool | None = None, strength: float | None = None) -> LoRA:
@@ -154,6 +173,11 @@ def set_state(aid: int, enabled: bool | None = None, strength: float | None = No
 def state_key() -> tuple:
     """What the live model's output depends on, for caches."""
     return tuple((k, v.enabled, v.strength) for k, v in ACTIVE.items())
+
+
+def effective_key() -> tuple:
+    """The LoRAs that change the output right now (off and strength 0 are the base model)."""
+    return tuple((k, v.strength) for k, v in ACTIVE.items() if v.enabled and v.strength)
 
 
 def state() -> list[dict]:

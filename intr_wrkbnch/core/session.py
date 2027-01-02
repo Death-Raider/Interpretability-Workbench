@@ -47,16 +47,18 @@ SUPPORTED_HINT = ("Supported: text causal LMs (Llama, Qwen, Mistral, Gemma, Smol
 
 # sites of a UNet unit; the language-model names work as aliases
 UNET_SITES = ("block_in", "block_out", "res_out", "res_neurons", "attn_out", "attn_heads", "skip_in")
+TEXT_SITES = ("cross_out", "ff_out")          # and these, on a text-guided UNet's units with attention
 UNET_ALIASES = {"resid_pre": "block_in", "resid_post": "block_out", "mlp_out": "res_out", "mlp_neurons": "res_neurons"}
 
 # diffusers model classes that are not supported yet -> the release that is planned to bring them
-_PLANNED = {"UNet2DConditionModel": "1.4", "VQModel": "1.3", "Transformer2DModel": "1.4",
+_PLANNED = {"VQModel": "1.3", "Transformer2DModel": "1.4",
             "DiTTransformer2DModel": "1.4", "SD3Transformer2DModel": "1.4", "FluxTransformer2DModel": "1.4",
             "PixArtTransformer2DModel": "1.4"}
 
 
 def find_unet(ref: str) -> tuple[str, dict] | None:
-    """(subfolder, config) when `ref` is a diffusers UNet2DModel; None when it is not a diffusers model at all."""
+    """(subfolder, config) when `ref` is a diffusers UNet2DModel, or a pipeline with a text-guided UNet2DConditionModel; None
+    when it is not a diffusers model at all."""
     sub, cfg = "", read_json(ref, "config.json")
     if cfg is None:
         if read_json(ref, "model_index.json") is None:
@@ -68,7 +70,11 @@ def find_unet(ref: str) -> tuple[str, dict] | None:
     cls = cfg.get("_class_name")
     if cls is None:
         return None
-    if cls != "UNet2DModel":
+    if cls == "UNet2DConditionModel":
+        if not sub:
+            raise ValueError(f"{ref!r} is a UNet2DConditionModel alone: load the whole pipeline folder (with model_index.json, "
+                             "text_encoder, tokenizer, vae and scheduler)")
+    elif cls != "UNet2DModel":
         when = f"it is planned for {_PLANNED[cls]}" if cls in _PLANNED else "it is not planned yet"
         raise ValueError(f"{ref!r} is a diffusers {cls}, which is not supported: {when}. Supported: unconditional pixel "
                          "UNets (UNet2DModel), e.g. google/ddpm-cifar10-32.")
@@ -114,6 +120,7 @@ class ModelSession:
     image_name: str | None = None
     image_version: int = 0              # bumped by every set_image (incl. clearing): clients key image caches on it
     _units: list | None = None          # image UNets and VAEs: the units the workbench calls layers (core/diffusion.py)
+    _pipe: object | None = None         # text-guided UNets: tokenizer, text encoder and VAE (core/text_unet.Pipe)
     _skips: list | None = None
     scheduler_config: dict | None = None
     part: str | None = None             # model files: the part shown
@@ -226,15 +233,24 @@ class ModelSession:
 
     def _load_unet(self, ref: str, shown: str, found: tuple, device: str, dtype: str):
         try:
-            from diffusers import UNet2DModel
+            from diffusers import UNet2DConditionModel, UNet2DModel
         except ImportError as e:
             raise ValueError(f"{shown!r} is an image UNet: pip install interpretability-workbench[diffusion]") from e
         from .diffusion import build_units
-        sub, _ = found
+        sub, cfg = found
         dt = torch.float16 if dtype == "float16" else torch.float32       # bfloat16 is the text default, not a request
+        cls, pipe = UNet2DModel, None
+        if cfg["_class_name"] == "UNet2DConditionModel":
+            from . import text_unet
+            text_unet.check_config(cfg)
+            cls = UNet2DConditionModel
+            if dtype != "float32" and str(device).startswith("cuda"):     # a float32 SD UNet does not fit 4 GB
+                dt = torch.float16
         had, model = self.model is not None, None
         try:
-            model = UNet2DModel.from_pretrained(ref, torch_dtype=dt, low_cpu_mem_usage=False,
+            if cls is UNet2DConditionModel:
+                pipe = text_unet.load(ref, dt)
+            model = cls.from_pretrained(ref, torch_dtype=dt, low_cpu_mem_usage=False,
                                                 **({"subfolder": sub} if sub else {}))
             self._make_room(model, device)
             model = model.to(device).eval()
@@ -247,6 +263,7 @@ class ModelSession:
         self.unload()
         self.model, self.dtype, self.device, self.source = model, dt, device, shown
         self._units, self._skips, self.scheduler_config, self._paths = units, skips, sched, None
+        self._pipe = pipe
         self.image_version += 1
         self._track_activity()
         try:
@@ -283,8 +300,8 @@ class ModelSession:
         return self.info()
 
     def _load_dit(self, path: Path, device: str, dtype: str):
-        """A text-to-image or text-to-video model file (Qwen-Image 2.1, MOSS-Image, LTX 2.5); its text encoder and VAE are found
-        beside it (core/dit.py)."""
+        """A text-to-image or text-to-video model file (Qwen-Image 2.1, MOSS-Image, LTX 2.5, MiniMax H3); its text encoder,
+        VAE and (H3) LoRA are found beside it (core/dit.py)."""
         name = "a text-to-image model"
         try:
             from . import dit
@@ -295,7 +312,7 @@ class ModelSession:
             if parts["missing"]:
                 raise ValueError("; ".join(parts["missing"]))
             dt = getattr(torch, dtype)
-            model = dit.build(path, device, dt)             # on the CPU, so a failure keeps the current model
+            model = dit.build(path, device, dt, parts)      # on the CPU, so a failure keeps the current model
         except Exception as e:
             hint = " pip install interpretability-workbench[diffusion]" if isinstance(e, ImportError) else ""
             raise ValueError(f"{path.name!r} could not be loaded as {name} ({type(e).__name__}: {str(e)[:400]}).{hint}") from e
@@ -307,6 +324,7 @@ class ModelSession:
         self.image_version += 1
         self._track_activity()
         dit._place()
+        dit._hold()
         try:
             from .structure import structure
             structure()
@@ -384,6 +402,11 @@ class ModelSession:
         return f"text-to-{'video' if self._dit and self._dit['family'].video else 'image'} transformer"
 
     @property
+    def is_text(self) -> bool:
+        """The loaded model is a text-guided image UNet (kind "unet")."""
+        return self._pipe is not None
+
+    @property
     def has_units(self) -> bool:
         """The layers are units (image UNet or image VAE)."""
         return self._units is not None
@@ -416,6 +439,10 @@ class ModelSession:
             return u.last
         if site in ("res_out", "res_neurons"):
             return u.resnet.conv2
+        if site == "cross_out":
+            return u.block.attn2.to_out[0]
+        if site == "ff_out":
+            return u.block.ff
         return u.attn_proj
 
     # ---------- live activity (which layer is computing right now; drives the scene's layer glow) ----------
@@ -494,8 +521,9 @@ class ModelSession:
             self.image_version += 1
         self.image = self.image_name = self._pixels = self._ph_cache = None
         if self._units is not None:
-            from . import diffusion, image_vae, structure
-            self._units = self._skips = self.scheduler_config = None
+            from . import diffusion, image_vae, lora, structure
+            lora.drop_images()
+            self._units = self._skips = self.scheduler_config = self._pipe = None
             diffusion.reset()
             image_vae.reset()
             structure._CACHE.clear()
@@ -559,10 +587,18 @@ class ModelSession:
         if self._file is not None:
             return self._file["d_model"]
         if self._dit is not None:
-            return self.n_heads * self.head_dim
+            f = self._dit["family"]
+            return f.d_model(self.model) if hasattr(f, "d_model") else self.n_heads * self.head_dim
         if self.kind == "image_vae":
             return max(u.meta["ch_out"] for u in self._units)
         return max(self.model.config.block_out_channels) if self._units is not None else self.cfg.hidden_size
+
+    def _text_info(self) -> dict:
+        """What a front end needs besides for a text-guided UNet: the flag and the defaults of Text to image."""
+        if self._pipe is None:
+            return {}
+        from . import diffusion, text_unet
+        return {"text": True, "size": diffusion.native_size(), "steps": text_unet.STEPS, "guidance": text_unet.GUIDANCE}
 
     def info(self) -> dict:
         if self.model is None:
@@ -576,12 +612,15 @@ class ModelSession:
             from .stream import numel
             parts = self._dit["parts"]
             f = self._dit["family"]
-            video = {"video": True, "frames": f.frames, "fps": f.fps} if f.video else {}
+            video = {"video": True, "frames": f.frames, "fps": f.fps, "frame_counts": list(f.frame_counts), "cross": f.cross,
+                     "latent_of": [f.latent_of(t) for t in range(max(f.frame_counts))]} if f.video else {}
             return {**video, "loaded": True, "source": self.source, "class": type(self.model).__name__, "device": self.device,
                     "dtype": str(self.dtype).replace("torch.", ""), "n_layers": self.n_layers, "d_model": self.d_model,
                     "n_heads": self.n_heads, "n_kv_heads": None, "vocab": None, "params_M": round(numel(self.model) / 1e6, 1),
                     "kind": "dit", "text_encoder": Path(parts["text_encoder"]).name, "vae": Path(parts["vae"]).name,
                     "blocks_on_gpu": self._dit["blocks_on_gpu"], "steps": self._dit["family"].steps,
+                    **{k: self._dit[k] for k in ("blocks_in_ram", "blocks_from_file") if k in self._dit},
+                    **({"lora": Path(parts["lora"]).name} if parts.get("lora") else {}),
                     "guidance": self._dit["family"].guidance}
         if self.kind == "image_vae":
             from .image_vae import latent_shape
@@ -597,7 +636,8 @@ class ModelSession:
                     "d_model": max(m.block_out_channels), "n_heads": None, "n_kv_heads": None, "vocab": None,
                     "params_M": round(sum(p.numel() for p in self.model.parameters()) / 1e6, 1), "kind": "unet",
                     "sample_size": m.sample_size, "in_channels": m.in_channels,
-                    "scheduler": (self.scheduler_config or {}).get("_class_name", "DDPMScheduler")}
+                    "scheduler": (self.scheduler_config or {}).get("_class_name", "DDPMScheduler"),
+                    **self._text_info()}
         c = self.cfg
         return {
             "loaded": True,
@@ -992,7 +1032,9 @@ class ModelSession:
                 return m.out_channels
             if site == "res_neurons":
                 return m.in_channels
-            if site == "attn_out":                              # a Linear, or a 1x1 convolution
+            if site == "ff_out":
+                return m.net[-1].out_features
+            if site in ("attn_out", "cross_out"):               # a Linear, or a 1x1 convolution
                 return getattr(m, "out_features", None) or m.out_channels
             return getattr(m, "in_features", None) or m.in_channels
         if site in ("vis_mlp_neurons", "vis_attn_heads"):

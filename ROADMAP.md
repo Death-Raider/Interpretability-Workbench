@@ -13,10 +13,10 @@ Version 1.0.0 (PyPI) released text causal language models (decoder-only, Hugging
 | 1.3.2 | Steering through the latent of a trained VAE; VAE, PCA, SAE and transcoder compared at one point ([docs/VAE.md](docs/VAE.md)) | done |
 | 1.4.0 | Text to image: Qwen-Image 2.1 with its text encoder and VAE, on 4 GB of GPU memory ([docs/TEXT_TO_IMAGE.md](docs/TEXT_TO_IMAGE.md)) | done |
 | 1.4.1 | MOSS-Image, next to Qwen-Image 2.1 | done |
-| 1.5.0 | Text to video: LTX 2.5 with its text encoder and VAE, on 4 GB of GPU memory ([docs/TEXT_TO_VIDEO.md](docs/TEXT_TO_VIDEO.md)) | this release |
-| 1.5.1 | MiniMax H3 | in work |
-| 1.6.x | Text-guided UNets, guidance strength, image LoRAs | planned |
-| 2.0.0 | Full text-to-image in one scene: prompt, text encoder, DiT or UNet over steps, VAE, picture | planned |
+| 1.5.0 | Text to video: LTX 2.5 with its text encoder and VAE, on 4 GB of GPU memory ([docs/TEXT_TO_VIDEO.md](docs/TEXT_TO_VIDEO.md)) | done |
+| 1.5.1 | MiniMax H3, next to LTX 2.5 | done |
+| 2.0.0 | Full text-to-image in one scene: prompt, text encoder, transformer or UNet over steps, VAE, picture; text-guided UNets; image LoRAs ([docs/ONE_SCENE.md](docs/ONE_SCENE.md)) | this release |
+| 2.0.x | The existing tools on every model type they can work on: SAEs and steering, trained blocks, circuits and views, weights and comparison | in progress |
 | 2.1 | Text diffusion ([docs/DIFFUSION_PLAN.md](docs/DIFFUSION_PLAN.md)) | planned |
 
 ## Checks per model family
@@ -32,7 +32,8 @@ A family is done only when each check has passed. "Opens" and "looks clean" are 
 | Qwen-Image 2.1 | 1.4.0 | yes | yes | yes, equal to the `diffusers` pipeline on a tiny model; GGUF weights equal the `gguf` package | 256 and 512 px | 4.2 / 7.2 s per step, 2.8 / 3.0 GB of GPU memory |
 | MOSS-Image | 1.4.1 | yes | yes | yes, one call equals the official code (two blocks with real weights); int8 weights within 1% of the bf16 file | 256 and 512 px | int8: 2.8 / 5.8 s per step, 2.6 / 2.8 GB of GPU memory |
 | LTX 2.5 | 1.5.0 | yes | yes | GGUF weights equal the `gguf` package; the loop equals a plain loop on a tiny model; not compared with the official pipeline | 256 px with 17 frames, 384 px with 9 | about 11 s per step, 2.4 GB of GPU memory, about 15 GB of RAM |
-| MiniMax H3 | 1.5.1 | yes | yes | not yet | not yet | not yet |
+| MiniMax H3 | 1.5.1 | yes | yes | the loop equals a plain loop on a tiny model; not compared with the official pipeline | 256 px with 22 and 39 frames | 8 / 11 s per step, 2.5 GB of GPU memory, about 19 GB of RAM |
+| Text-guided UNet (`segmind/tiny-sd`) | 2.0.0 | yes | yes | yes, equal to the `diffusers` pipeline on a tiny model; 0.3% difference with real weights in half precision | 256 and 512 px | 2.2 / 6.0 s for 20 steps, 1.0 / 1.4 GB of GPU memory |
 | Wan 2.1 14B (view only for now) | 1.2.1 | yes | yes | GGUF weights equal the `gguf` package | not yet | not yet |
 
 ## Open 1.x items

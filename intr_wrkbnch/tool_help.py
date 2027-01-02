@@ -517,6 +517,7 @@ HELP["stack_add"] = r"""
 - Applying a single, precisely specified edit: add a vector, project it out, zero some dimensions, ablate heads, clamp an SAE feature, patch in activations from another prompt, or add an SAE edge.
 
 **Inputs that matter**
+- `part` (text-to-image models): `model` is the UNet or transformer, `text` the layers of the text encoder, `vae` the units of the VAE decoder in running order. Text and VAE take `add`, `scale`, `zero` and `set_dims`; layer numbers count inside the part. A text edit changes the embeddings, a VAE edit only how the finished latents are decoded.
 - `kind` and where: `layers` (`14`, `20-27`, `all`), `site` (resid_post is the default), `positions` (`all`, `last`, `prompt`, `gen`, or indices; on vision-language models also `image` = every image-token position and `text` = every other position, resolved against the prompt each time the edit runs; at the vision sites `proj_out` / `vis_*` only `all` and `image` select anything).
 - `add`: `direction` + `coef`. A coefficient of 20 on the unit sentiment vector at L14 gave KL about 0.3 vs the base model on this model; coefficients are in residual units, so check the residual size at your layer with `layer_stats`. One coefficient per layer gives a curve.
 - `set_proj` sets the projection onto the vector to `value`; `ablate_dir` removes it.
@@ -1537,7 +1538,7 @@ HELP["stack_head_curve"] = r"""
 """
 
 HELP["stack_bypass"] = r"""
-**What it does.** Makes part of a layer act as an identity: the residual stream passes through unchanged. `part` is `block` (the whole layer), `attn` or `mlp`. Nothing is deleted; it is a stack item you can switch off.
+**What it does.** Makes part of a layer act as an identity: the residual stream passes through unchanged. `skip` is `block` (the whole layer), `attn` or `mlp`. Nothing is deleted; it is a stack item you can switch off.
 
 **When to use it.** To test how much a layer matters, or whether a layer range can be skipped. Measured on Qwen3-0.6B, prompt "The capital of France is" (KL against the unedited model):
 - `mlp` of layers 20-27: KL 16.0, answer ' Paris' becomes ' '. The late MLPs carry the answer.
@@ -1545,7 +1546,7 @@ HELP["stack_bypass"] = r"""
 - `block` of layer 27: KL 0.47, still ' Paris'.
 - `block` of layer 5: KL 2.07, answer lost. Early layers cannot be skipped.
 
-**Inputs that matter.** `layers` (`5`, `10-13`, `all`), `part`.
+**Inputs that matter.** `layers` (`5`, `10-13`, `all`), `skip`, and on text-to-image models `part`: `model` (the UNet or transformer, the default), `text` (a layer of the text encoder) or `vae` (a unit of the VAE decoder, only one that keeps the shape).
 
 **Next step.** `edit_effect`, `generate`. For a real size reduction, bake the result into a smaller model.
 """
@@ -1806,7 +1807,7 @@ HELP["dit_step_lens"] = r"""
 """
 
 HELP["word_maps"] = r"""
-**What it does.** For every token of the prompt, shows how much each part of the picture looks at it: the attention weight, mean over heads and over the chosen blocks and steps. On a video model the weight is that of cross-attention, and each map shows the latent frames side by side.
+**What it does.** For every token of the prompt, shows how much each part of the picture looks at it: the attention weight, mean over heads and over the chosen blocks and steps. On a video model each map shows the latent frames side by side; the weight is that of cross-attention (LTX 2.5) or of the joint attention on the prompt's tokens (MiniMax H3).
 
 **When to use it**
 - Seeing which part of the picture can draw on which word.
@@ -1843,9 +1844,9 @@ HELP["text_to_video"] = r"""
 - Seeing what an edit does to the video.
 
 **Inputs that matter**
-- `prompt`: what should happen. This model takes no negative prompt and no guidance.
-- `size`, `frames`: 256 px and 17 frames is the quick setting; more of either is slower.
-- `steps`: the model is made for 8.
+- `prompt`: what should happen. The video models take no negative prompt and no guidance.
+- `size`, `frames`: 256 px and the model's own count (`frames` 0: 17 for LTX 2.5, 22 for MiniMax H3) is the quick setting; more of either is slower.
+- `steps`: both models are made for 8.
 - `seed`: same values = same video.
 - `compare_stack`: also make the plain video.
 
@@ -1855,7 +1856,7 @@ HELP["text_to_video"] = r"""
 """
 
 HELP["frame_maps"] = r"""
-**What it does.** For each block, shows how much each latent frame looks at each latent frame in self-attention (mean over heads, the frame's tokens and the chosen steps). A latent frame holds 8 frames; the first holds frame 0 alone.
+**What it does.** For each block, shows how much each latent frame looks at each latent frame in self-attention (mean over heads, the frame's tokens and the chosen steps). On LTX 2.5 a latent frame holds 8 frames, the first holds frame 0 alone. On MiniMax H3 every 17 frames are 5 latent frames: one frame alone, then four of 4 frames; only video tokens count there.
 
 **When to use it**
 - Seeing which blocks tie the frames together and which work inside one frame.
@@ -1901,7 +1902,10 @@ Load a Qwen-Image 2.1 or MOSS-Image transformer file with its text encoder and V
 
 ## Text-to-video transformers
 
-Load an LTX 2.5 transformer file with its text encoder and video VAE beside it. It works like a text-to-image transformer with one more axis, time: **Text to video**, **Step lens**, **Word maps**, **Frame maps** and **Block scan**. The prompt is not in the stream: it enters every block through cross-attention (Stack site `cross_out`), so positions are `all` or token numbers, counted latent frame by latent frame, row by row.
+Load an LTX 2.5 or MiniMax H3 transformer file with its text encoder and video VAE beside it. Both work like a text-to-image transformer with one more axis, time: **Text to video**, **Step lens**, **Word maps**, **Frame maps** and **Block scan**. Picture tokens are counted latent frame by latent frame, row by row.
+
+- **LTX 2.5**: the prompt is not in the stream, it enters every block through cross-attention (Stack site `cross_out`), so positions are `all` or token numbers.
+- **MiniMax H3**: one stream, prompt tokens first, then the picture's; positions `all`, `text`, `image` or token numbers, and there is no `cross_out`. The sound's rows are never shown or edited. It needs the 8-step turbo LoRA (in a `loras` folder beside the model's, or in `WB_MODEL_DIRS`); the LoRA is part of the model, so weight views, `weight_edit` and `weight_mask` work on the weights with it added. A block sits on the GPU, in RAM or is read from the file at every step; `load_model` says how many are where.
 
 ## One example, end to end
 

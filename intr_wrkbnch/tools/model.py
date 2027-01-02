@@ -19,7 +19,7 @@ class LoadIn(BaseModel):
                                                    "or a .safetensors / .gguf file (opened view-only)")
     device: Literal["auto", "cuda", "cpu"] = "auto"
     dtype: Literal["bfloat16", "float16", "float32"] = "bfloat16"
-    run: bool = Field(False, description="a single image VAE (.safetensors), Qwen-Image 2.1, MOSS-Image or LTX 2.5 file: load it so that it can run "
+    run: bool = Field(False, description="a single image VAE (.safetensors), Qwen-Image 2.1, MOSS-Image, LTX 2.5 or MiniMax H3 file: load it so that it can run "
                                          "(off: open it for viewing only)")
     restore: bool = Field(False, description="bring back the Stack, image and LoRAs you last had on this model")
 
@@ -46,6 +46,9 @@ def load_model(inp: LoadIn, ctx):
     info = SESSION.load(src, None if inp.device == "auto" else inp.device, inp.dtype, run=inp.run)   # raises: the old model stays
     persist.drop_for_new_model()   # edits and adapters are tied to the old model's layers and modules
     text = f"Loaded {info['source']} on {info['device']}"
+    if "blocks_from_file" in info:                       # MiniMax H3: three places for a block
+        text += (f"\nBlocks: {info['blocks_on_gpu']} on the GPU, {info['blocks_in_ram']} in RAM, "
+                 f"{info['blocks_from_file']} read from the file at every step.")
     if info.get("kind") == "file":
         text = f"Opened {Path(info['source']).name} for viewing only ({info['file_kind']}, {info['size_gb']} GB): nothing runs."
     elif inp.restore:

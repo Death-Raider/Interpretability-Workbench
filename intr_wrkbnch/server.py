@@ -29,7 +29,7 @@ from .core import lora as _lora
 from .tools import modelfile_tools as _mft
 from .core.hooks import STACK
 from .core.registry import JOBS, TOOLS, get_run, run_tool
-from .core.session import SESSION, UNET_SITES
+from .core.session import SESSION, TEXT_SITES, UNET_SITES
 
 import json as _json
 import math as _math
@@ -113,6 +113,20 @@ def _locked(fn):
     def wrapper(*args, **kwargs):
         with _model_free():
             return fn(*args, **kwargs)
+    return wrapper
+
+
+def _gives_back(fn):
+    """Weight views: a streamed transformer unpacks a whole matrix on the GPU; its memory must not stay reserved, or the checks
+    for what fits would see too little."""
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            if SESSION.kind == "dit" and str(SESSION.device).startswith("cuda"):
+                import torch
+                torch.cuda.empty_cache()
     return wrapper
 
 
@@ -238,7 +252,12 @@ def _pid(p):
 
 def _param(name: str):
     """A parameter by name. The 3D views name layer weights 'model.layers.N...'; other layouts (LLaVA's
-    model.language_model.layers, GPT-2's transformer.h, ...) are mapped onto the loaded model's real layer path."""
+    model.language_model.layers, GPT-2's transformer.h, ...) are mapped onto the loaded model's real layer path.
+    part:text:5:mlp.fc1.weight = a weight of the text encoder or VAE beside the model."""
+    if name.startswith("part:"):
+        from intr_wrkbnch.core import parts
+        _, part, layer, rest = name.split(":", 3)
+        return parts.weight(part, int(layer), rest)
     params = dict(SESSION.model.named_parameters(remove_duplicate=False))
     p = params.get(name)
     if p is None:
@@ -264,6 +283,7 @@ def _stream_weight(name: str):
 
 @app.get("/api/model/tensor")
 @_locked
+@_gives_back
 def model_tensor(name: str, r0: int = 0, c0: int = 0, rows: int = 16, cols: int = 16):
     """A real slice of one parameter (rows x cols from (r0, c0)) plus whole-tensor stats. Read-only."""
     import torch
@@ -271,7 +291,7 @@ def model_tensor(name: str, r0: int = 0, c0: int = 0, rows: int = 16, cols: int 
         return _file_slice(name, r0, c0, max(1, min(rows, 64)), max(1, min(cols, 64)))
     p = _param(name)
     t = p.detach()
-    t2 = t if t.dim() == 2 else t.reshape(t.shape[0], -1) if t.dim() == 4 and SESSION.has_units else t.reshape(1, -1)
+    t2 = t if t.dim() == 2 else t.reshape(t.shape[0], -1) if t.dim() > 2 and (SESSION.has_units or name.startswith("part:")) else t.reshape(1, -1)
     rows, cols = max(1, min(rows, 64)), max(1, min(cols, 64))
     sl = t2[r0:r0 + rows, c0:c0 + cols].float().cpu()
     f = t.float()
@@ -405,6 +425,8 @@ def _view2d(name: str, expert: int):
         return v, v, v
     p = _param(name)
     t = p.detach()
+    if t.dim() > 2 and name.startswith("part:"):    # a convolution of the VAE, also the 3-D kind
+        return p, t, t.reshape(t.shape[0], -1)
     if t.dim() == 3:                                # fused expert weights (E, out, in): one expert's matrix
         e = max(0, min(expert if expert >= 0 else 0, t.shape[0] - 1))
         t = t[e]
@@ -422,6 +444,7 @@ _TOP_CACHE: dict = {}
 
 @app.get("/api/model/tensor_top")
 @_locked
+@_gives_back
 def model_tensor_top(name: str, expert: int = -1, k: int = 8):
     """Where to look in one weight matrix (the same 2-D view as tensor_img): the k largest |w| as [row, col, value], the k rows and columns with the
     largest L2 norm, the median row / column norm and the mean |w|. Computed on the tensor's device in row chunks. Read-only."""
@@ -469,6 +492,7 @@ def model_tensor_top(name: str, expert: int = -1, k: int = 8):
 
 @app.get("/api/model/tensor_img")
 @_locked
+@_gives_back
 def model_tensor_img(name: str, r0: int = 0, c0: int = 0, rows: int = 0, cols: int = 0, maxpx: int = 512, expert: int = -1, mode: str = "max", thr: float = 0.0):
     """A region of one 2-D parameter as at most maxpx x maxpx values (float16, base64); f == 1 means every pixel is one exact weight.
     mode="max" (scene thumbnails): each block f x f is reduced to its largest-|value| entry. mode="mean" (the weight inspector): each block is
@@ -1217,6 +1241,34 @@ def _u8(a, lo: float, hi: float) -> str:
     return _b64(((a - lo) / max(hi - lo, 1e-12) * 255).round().clamp(0, 255).byte(), "uint8")
 
 
+# ---------- the text encoder and the VAE beside the model (core/parts.py) ----------
+def _parts(read):
+    """A model without parts, or nothing to show yet: 404 with the sentence."""
+    from intr_wrkbnch.core import parts
+    try:
+        return read(parts)
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from None
+
+
+@app.get("/api/parts")
+@_locked
+def parts_structure():
+    return _parts(lambda p: p.structure())
+
+
+@app.get("/api/parts/text")
+@_locked
+def parts_text(which: str = "x"):
+    return _parts(lambda p: p.text_added(which))
+
+
+@app.get("/api/parts/vae")
+@_locked
+def parts_vae(which: str = "x"):
+    return _parts(lambda p: p.vae_maps(which))
+
+
 @app.get("/api/diffusion/state")
 @_needs_run
 def diffusion_state():
@@ -1229,13 +1281,20 @@ def diffusion_state():
 @_needs_run
 def diffusion_frame(step: int = 0, which: str = "x", i: int = 0):
     from fastapi.responses import Response
+    from intr_wrkbnch.core import parts
     diffusion, run = _need_run()
-    if which not in ("x", "x0"):
-        raise HTTPException(400, "which must be x or x0")
+    if which not in ("x", "x0", "plain"):
+        raise HTTPException(400, "which must be x, x0 or plain")
     frames = run.xs if which == "x" else run.x0s
+    if which == "plain":                          # the final picture without the Stack (there is only that one)
+        plain = parts.plain_latents(run) if parts.key("vae") else run.plain    # VAE edits only: the same latents
+        if plain is None:
+            raise HTTPException(404, "no picture without the Stack was made for this run")
+        frames, step = plain[None], 0
     if not (0 <= step < len(frames) and 0 <= i < run.n):
         raise HTTPException(400, f"step must be 0..{len(frames) - 1} and i 0..{run.n - 1}")
-    return Response(diffusion.png_bytes(diffusion.to_uint8(frames[step, i])), media_type="image/png",
+    picture = diffusion.pictures(frames[step, i:i + 1], use_stack=run.use_stack and which != "plain")[0]
+    return Response(diffusion.png_bytes(diffusion.to_uint8(picture)), media_type="image/png",
                     headers={"Cache-Control": "no-store"})
 
 
@@ -1249,6 +1308,27 @@ def diffusion_maps(step: int = 0, i: int = 0):
     pairs = [(l, "block_out") for l in range(SESSION.n_layers)]
     units = _unit_maps(diffusion.features(step, pairs, i=i), pairs)
     return {"step": step, "t": diffusion.LAST.timesteps[step], "units": units}
+
+
+@app.get("/api/diffusion/words")
+@_locked
+@_needs_run
+def diffusion_words(step: int = 0):
+    """Text UNets: where picture 0 looks at each word of the kept run's prompt at one step, over all units with cross-attention
+    ("maps", one per word) and per unit ("units": index and one map per word)."""
+    diffusion, run = _need_run()
+    if not run.words:
+        return {"words": [], "maps": [], "units": []}
+    if not 0 <= step < len(run.timesteps):
+        raise HTTPException(400, f"step must be 0..{len(run.timesteps) - 1}")
+    layers = [l for l, u in enumerate(SESSION.unet_units()) if "cross_out" in u["sites"]]
+    per = diffusion.word_attention(step, layers, list(range(len(run.words))))        # (units, words, h, w)
+
+    def u8(a):
+        lo, hi = float(a.min()), float(a.flatten().quantile(.98))
+        return _u8(a, lo, hi)
+    return {"words": run.words, "h": per.shape[-2], "w": per.shape[-1], "maps": [u8(m) for m in per.mean(0)],
+            "units": [{"index": l, "data": [u8(m) for m in per[k]]} for k, l in enumerate(layers)]}
 
 
 @app.get("/api/diffusion/site_out")
@@ -1591,7 +1671,7 @@ def choices(kind: str):
     if kind == "sites":
         if SESSION.kind == "image_vae":                  # no skip connections
             return [{"value": s, "label": s} for s in UNET_SITES if s != "skip_in"]
-        sites = UNET_SITES if SESSION.kind == "unet" else ("resid_post", "resid_pre", "attn_out", "mlp_out", "attn_heads", "mlp_neurons")
+        sites = UNET_SITES + (TEXT_SITES if SESSION.is_text else ()) if SESSION.kind == "unet" else ("resid_post", "resid_pre", "attn_out", "mlp_out", "attn_heads", "mlp_neurons")
         return [{"value": s, "label": s} for s in sites]
     if kind == "sites:transcoder":
         sites = ["resid_pre", "attn_out", "mlp_in", "mlp_out", "resid_post"]

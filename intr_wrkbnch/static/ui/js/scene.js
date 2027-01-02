@@ -1351,7 +1351,7 @@ export function initScene(el) {
       return true;
     };
     for (const iv of st.stack) {
-      if (visItem(iv)) continue;
+      if (iv.part || visItem(iv)) continue;                           // the text encoder's and the VAE's own edits are drawn by parts.js
       if (iv.kind === 'moe_patch') { patched(artById(iv.params?.artifact)?.meta?.targets, editClass(iv), !iv.enabled, {text: ivText(iv), oid: `iv:${iv.id}`}); continue; }
       const wm = (iv.kind === 'weight_edit' || iv.kind === 'weight_mask') && /\.(\d+)\.(.+)$/.exec(iv.params?.module || '');
       if (wm) {                                // a weight change lights only the module that holds the weights
@@ -1373,7 +1373,7 @@ export function initScene(el) {
       if (!layout[L]) continue;
       const cls = editClass(iv), off = !iv.enabled, site = iv.site || 'resid_post';
       at(L).badges.push({text: ivText(iv), cls, off, oid: `iv:${iv.id}`});
-      const twoAttn = st.structure?.dit?.video;                  // a video block: attn1 is the video on itself, attn2 reads the prompt
+      const twoAttn = st.structure?.model?.cross;                  // a video block: attn1 is the video on itself, attn2 reads the prompt
       hl(L, site === 'cross_out' ? 'attn2' : /^attn/.test(site) ? (twoAttn ? 'attn1' : 'attn') : /^mlp/.test(site) ? 'mlp' : 'resid', cls, off);
       if (iv.kind === 'ablate_heads') at(L).heads.push(...headsOf(iv));
       else if (iv.site === 'attn_heads' && iv.params?.dims?.length && st.structure?.head_dim) at(L).heads.push(...new Set(iv.params.dims.map(d => `H${Math.floor(d / st.structure.head_dim)}`)));
@@ -2268,7 +2268,8 @@ export function initScene(el) {
     buildVision();
     buildFlow();
     paintEdits();
-    extra = store.sceneExtra && dit() ? store.sceneExtra.build({world, label, pick, modelOnly, detail, layout, SLAB, STREAM, requestRender, legend: legendShow, xEnd: xEnd()}) : null;
+    extra = store.sceneExtra && dit() ? store.sceneExtra.build({world, label, pick, modelOnly, detail, layout, SLAB, STREAM, requestRender, legend: legendShow, xEnd: xEnd(),
+      box, frame: frameBox, pose: () => ({t: controls.target.clone(), p: camera.position.clone()}), fly: q => flyTo(q.t, q.p.distanceTo(q.t), q.p.clone().sub(q.t)), rect: id => meshesOf(id).length ? store.anchorOf(id) : null}) : null;
     if (!isFile()) {                                                 // Stack edits, coders, jobs and overlays belong to models that run
       legendShow.push(...buildExternals(externals()));
       buildJobs();
@@ -2290,7 +2291,7 @@ export function initScene(el) {
     const u = d.clone().cross(r).normalize();
     const cards = [...document.querySelectorAll('.insp')].map(n => n.getBoundingClientRect())
       .filter(q => q.width > 0 && q.height > 80 && q.right > sr.left + w * .5 && q.left < sr.right && q.top < sr.bottom && q.bottom > sr.top);
-    let bot = Math.min(h * .15, 46); const right = cards.length ? Math.max(w * .5, Math.min(...cards.map(q => q.left)) - sr.left - 12) : w, top = Math.min(h * .2, 52), docked = [visPan?.root, playEl].filter(n => n && !n.hidden).map(n => n.getBoundingClientRect()).filter(q => q.height);
+    let bot = Math.min(h * .15, 46); const right = cards.length ? Math.max(w * .5, Math.min(...cards.map(q => q.left)) - sr.left - 12) : w, top = Math.min(h * .2, 52), docked = [visPan?.root, playEl, el.querySelector('.dt-card.float')].filter(n => n && !n.hidden).map(n => n.getBoundingClientRect()).filter(q => q.height);
     if (docked.length) bot = Math.min(h * .42, Math.max(bot, sr.bottom - Math.min(...docked.map(q => q.top)) + 24));        // the vision residual maps / the layer card cover the bottom: stay above them (24 = the picture's name)
     const cx = right / w - 1, cy = (bot - top) / h, hx = right / w * .9, hy = (1 - (top + bot) / h) * .88;     // the free region in NDC: centre and half size
     const boxes = [].concat(b), pts = boxes.flatMap(bx => [bx.min.x, bx.max.x].flatMap(X => [bx.min.y, bx.max.y].flatMap(Y => [bx.min.z, bx.max.z].map(Z => new THREE.Vector3(X, Y, Z)))));
@@ -2415,6 +2416,7 @@ export function initScene(el) {
       if (hh && !far) { const t = hh.token != null ? String(hh.token) : `${hh.r},${hh.c}`; navigator.clipboard?.writeText(t).catch(() => {}); toast(`<img ${hh.r},${hh.c}> = ${hh.token != null ? 'token position ' + hh.token : 'patch ' + t} (copied)`, 'ok'); }
       return;
     }
+    if (u?.partClick) return u.partClick(ray.intersectObject(o, false)[0]?.point);     // the text encoder / VAE (parts.js)
     if (u?.click) { const uv = ray.intersectObject(o, false)[0]?.uv; if (uv) u.click(uv); return; }
     if (u?.focus != null) { focusSel = focusSel === u.focus ? null : u.focus; return build(); }   // focus one trajectory / lens line
     if (u?.gnode || u?.gedge) return graphClick(u);          // graph: trace paths instead of opening the inspector
@@ -2437,11 +2439,12 @@ export function initScene(el) {
       hovered = o; requestRender();
     }
     const hh = heatAt(o);
-    const text = hh ? `<img ${hh.r},${hh.c}> ${Number.isFinite(hh.v) ? (Math.abs(hh.v) >= 100 ? hh.v.toFixed(1) : hh.v.toPrecision(3)) : 'n/a'}${hh.token != null ? ` · token ${hh.token}` : ''}` : o?.userData.aria && [o.userData.aria, ...(slabs.indexOf(o) >= 0 ? residInfo(slabs.indexOf(o)) : [])].join('\n');   // a layer plate adds what the trace says about it
+    const text = u_tip(o) ?? (hh ? `<img ${hh.r},${hh.c}> ${Number.isFinite(hh.v) ? (Math.abs(hh.v) >= 100 ? hh.v.toFixed(1) : hh.v.toPrecision(3)) : 'n/a'}${hh.token != null ? ` · token ${hh.token}` : ''}` : o?.userData.aria && [o.userData.aria, ...(slabs.indexOf(o) >= 0 ? residInfo(slabs.indexOf(o)) : [])].join('\n'));   // a layer plate adds what the trace says about it
     heatHover(hh ? text : null);                       // off the picture: the legend's readout goes back to its hint
     tip.hidden = !text; clearTimeout(tipT);
     if (text) { const r = stage.getBoundingClientRect(); tip.style.whiteSpace = 'pre-line'; tip.textContent = text; tip.style.transform = `translate(${e.clientX - r.left + 14}px, ${e.clientY - r.top + 12}px)`; tipT = setTimeout(() => { tip.hidden = true; }, 6000); }
   });
+  const u_tip = o => o?.userData.tip?.(ray.intersectObject(o, false)[0]?.point) ?? null;
   let tipT = 0;                                        // a tooltip never outlives its pointer: it also goes after 6 s without a move
   canvas.addEventListener('pointerleave', () => { tip.hidden = true; clearTimeout(tipT); heatHover(null); });
   canvas.addEventListener('dblclick', e => {
@@ -2522,6 +2525,7 @@ export function initScene(el) {
   });
   function escapeScene(e) {
     if (legend.open) { e.preventDefault(); legend.toggle(false); }
+    else if (store.partsEscape?.()) e.preventDefault();
     else if (gsel || focusSel != null) { e.preventDefault(); gsel = null; focusSel = null; build(); }
     else if (visOpenK != null) { e.preventDefault(); setVisOpen(visSub != null ? visOpenK : null); }      // like component -> layer -> model: one step out per press
     else if (st.view.level === 'component') { e.preventDefault(); setLevel('layer'); }
@@ -2535,7 +2539,7 @@ export function initScene(el) {
     labelsEl.querySelectorAll('[tabindex="0"]').forEach(x => { if (x !== n) x.tabIndex = -1; }); n.tabIndex = 0;
   });
 
-  function reset() { if (visOpenK != null) { visOpenK = null; visSub = null; build(); } setView({level: 'model', first: 0, span: defSpan(), focus: null}); frameView(homeDir()); }
+  function reset() { store.partsFold?.(); if (visOpenK != null) { visOpenK = null; visSub = null; build(); } setView({level: 'model', first: 0, span: defSpan(), focus: null}); frameView(homeDir()); }
 
 
   // ---------- "see through": blocks -> neuron activity images -> weight images -> blocks (top-bar button #btn-see)
@@ -3072,7 +3076,7 @@ export function initScene(el) {
   function layersOfSel(id) {
     const p = parseId(id); if (!p) return [];
     if (p.kind === 'mod' || p.kind === 'resid') return [p.layer];
-    if (p.kind === 'iv') return visOfIv(p.id) != null ? [] : [].concat(st.stack.find(i => i.id === p.id)?.layer ?? []);       // an item on a vision weight is not on a language-model layer
+    if (p.kind === 'iv') return visOfIv(p.id) != null || st.stack.find(i => i.id === p.id)?.part ? [] : [].concat(st.stack.find(i => i.id === p.id)?.layer ?? []);       // an item on a vision weight is not on a language-model layer
     if (p.kind === 'art') { const a = artById(p.id); return a ? (a.type === 'lora' ? a.meta?.layers ?? [] : sourcesOf(a).filter(s => !s.vis).map(s => s.layer)) : []; }
     return [];
   }

@@ -5,8 +5,10 @@ import * as THREE from '../vendor/three.module.js';
 import {store, isDit} from './store.js';
 import {api, runTool, cancelJob} from './api.js';
 import {esc, toast} from './ui.js';
+import {createParts, partLook} from './parts.js';
 
 const SIZES = [256, 320, 384, 448, 512], PX = 512;
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const GOLD = [[27, 26, 25], [106, 74, 36], [243, 196, 109], [255, 236, 196]];
 const DEFAULTS = {prompt: 'a red apple on a wooden table', negative: '', size: 256, steps: 12, guidance: 4, seed: 0};
 const phone = matchMedia('(max-width: 760px)');
@@ -15,15 +17,55 @@ const gold = t => {
   const x = Math.max(0, Math.min(1, t)) * (GOLD.length - 1), i = Math.min(GOLD.length - 2, x | 0), f = x - i;
   return GOLD[i].map((v, k) => v + (GOLD[i + 1][k] - v) * f);
 };
-const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-/** The latent frame that holds frame t: frame 0 stands alone, then 8 frames in each. */
-const latentOf = t => t ? ((t - 1) >> 3) + 1 : 0;
+export const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
 const canvas = (w, h) => Object.assign(document.createElement('canvas'), {width: w, height: h});
 /** A map of w × h values (8-bit) as a golden picture. */
-function heat(w, h, v, alpha = () => 255) {
+export function heat(w, h, v, alpha = () => 255) {
   const c = canvas(w, h), g = c.getContext('2d'), im = g.createImageData(w, h);
   for (let i = 0; i < w * h; i++) im.data.set([...gold(v[i] / 255), alpha(v[i] / 255)], i * 4);
   g.putImageData(im, 0, 0); return c;
+}
+
+/** Where two pictures of one size differ, 4 times stronger. */
+export function difference(a, b) {
+  const c = canvas(a.naturalWidth, a.naturalHeight), g = c.getContext('2d', {willReadFrequently: true});
+  g.drawImage(a, 0, 0); const x = g.getImageData(0, 0, c.width, c.height);
+  g.drawImage(b, 0, 0, c.width, c.height); const y = g.getImageData(0, 0, c.width, c.height);
+  for (let i = 0; i < x.data.length; i += 4) for (let k = 0; k < 3; k++) x.data[i + k] = Math.min(255, 4 * Math.abs(x.data[i + k] - y.data[i + k]));
+  g.putImageData(x, 0, 0); return c;
+}
+
+/** The prompt's words as buttons in `el`: hover shows one, a click keeps it. -> {set(tokens, title), shown (index or null)}; changed() after each change. */
+export function wordList(el, changed) {
+  let kept = null, hovered = null, key = '';
+  const hover = i => { if (i === hovered) return; hovered = i; changed(); };
+  const wordOf = e => { const b = e.target.closest('[data-i]'); return b ? +b.dataset.i : null; };
+  el.addEventListener('pointerover', e => { if (e.pointerType !== 'touch') hover(wordOf(e)); });
+  el.addEventListener('pointerleave', () => hover(null));
+  el.addEventListener('focusin', e => { if (e.target.matches(':focus-visible')) hover(wordOf(e)); });
+  el.addEventListener('focusout', () => hover(null));
+  el.addEventListener('click', e => {
+    const i = wordOf(e); if (i == null) return;
+    kept = kept === i ? null : i; hovered = null;
+    el.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.i === kept)));
+    changed();
+  });
+  el.addEventListener('keydown', e => {
+    if (e.ctrlKey || e.metaKey) return;
+    e.stopPropagation();                                             // the scene's arrows and WASD are not for this list
+    const d = /Down|Right/.test(e.key) ? 1 : /Up|Left/.test(e.key) ? -1 : 0, all = [...el.children];
+    if (d) { e.preventDefault(); all[Math.max(0, Math.min(all.length - 1, all.indexOf(document.activeElement) + d))]?.focus(); }
+  });
+  return {
+    get shown() { return hovered ?? kept; },
+    set(tokens, title) {
+      const next = JSON.stringify(tokens);
+      el.hidden = !tokens.length;
+      if (next === key) return;
+      key = next; kept = hovered = null;
+      el.innerHTML = tokens.map((t, i) => `<button type="button" data-i="${i}" aria-pressed="false" title="Word ${i}: hover to see ${title}, click to keep it">${esc(String(t).trim() || '␣')}</button>`).join('');
+    },
+  };
 }
 
 export function initDit(el) {
@@ -44,10 +86,11 @@ export function initDit(el) {
 function createView(el) {
   const st = store.state, offs = [], abort = new AbortController(), on = (ev, fn) => offs.push(store.on(ev, fn));
   let dead = false, run = null, version = 0, stateTok = 0, picTok = 0, step = 0, which = 'x', playTimer = 0, goTimer = 0, job = null, busy = false;
-  let kept = null, hovered = null, scene3d = null, deep = false, positions = null, mapData = null, wordData = null, shownWords = '';
+  let list = null, scene3d = null, deep = false, positions = null, mapData = null, wordData = null;
   const images = new Map(), answers = new Map();
   const own = st.structure?.model || {};                               // the model's own default steps, guidance and frames
   const video = !!own.video, tool = video ? 'text_to_video' : 'text_to_image';
+  const latentOf = i => own.latent_of?.[i] ?? 0;                        // the latent frame that holds frame i: every video family has its own rule
   let t = 0, clipOn = false, clipTimer = 0, clipSet = null, clipKey = '', mapsBusy = false, mapsAgain = false;     // video: the frame shown and its loop
   const lastT = () => (run?.frames ?? 1) - 1;
   const nSteps = () => run?.steps ?? 0, done = () => step >= nSteps(), mapStep = () => Math.max(0, Math.min(step, nSteps() - 1));
@@ -60,7 +103,7 @@ function createView(el) {
   const schema = st.tools[tool]?.schema?.properties || {};
   const first = k => (['steps', 'guidance', 'frames'].includes(k) ? own[k] : null) ?? schema[k]?.default ?? DEFAULTS[k];
   const range = (k, lo, hi, by) => { const a = schema[k]?.minimum ?? lo, b = schema[k]?.maximum ?? hi; return Array.from({length: Math.floor((b - a) / by) + 1}, (_, i) => a + i * by); };
-  const sizes = video ? range('size', 256, 512, 32) : SIZES, frameCounts = video ? range('frames', 9, 49, 8) : [];
+  const sizes = video ? range('size', 256, 512, 32) : SIZES, frameCounts = own.frame_counts || [];
   const options = list => list.map(s => `<option>${s}</option>`).join('');
 
   // ---------- the bar, the phone card, the words
@@ -121,7 +164,7 @@ function createView(el) {
 
   // the words stand beside the front picture in the model view; on a phone, and in the closer views where that picture is not drawn, they and
   // the two pictures are a card above the bar
-  const inCard = () => phone.matches || deep;
+  const inCard = () => phone.matches || deep || !!parts?.open;
   function placeWords() {
     card.hidden = !inCard() || !run;
     card.classList.toggle('float', !phone.matches);
@@ -129,6 +172,31 @@ function createView(el) {
     scene3d?.requestRender();
   }
   phone.addEventListener('change', () => { placeWords(); store.emit('sceneExtra'); }, {signal: abort.signal});
+
+  // ---------- the text encoder and the VAE decoder (js/parts.js): built inside scene.js's build, beside the ends of the model
+  let sc = null, plates = [];                                          // what the last build gave: scene.js's helpers and where things are
+  const parts = createParts({key: st.structure.model?.source, video, host: {
+    plate({x, y, z, w, h, d, part, oid, cls, off}) {
+      const look = partLook(part), colour = cls && !off ? css(cls === 'mixed' ? '--text-2' : `--${cls}`) : look.edge;
+      const m = sc.box(x, y - h / 2, z, w, h, d, new THREE.Color(colour).multiplyScalar(cls && !off ? .5 : .3), {oid, glass: true, tint: new THREE.Color(colour)});
+      if (cls) { m.userData.hl = new THREE.Color(css(cls === 'mixed' ? '--text-2' : `--${cls}`)).multiplyScalar(1.6); m.userData.edges.material.color.copy(m.userData.hl); }
+      m.userData.partClick = point => parts.click(oid, point);
+      plates.push(m); return m;
+    },
+    add: o => sc.world.add(o),
+    label: (pos, text, o) => sc.label(pos, text, {oid: o.oid, cls: o.cls, aria: o.title, under: o.under, clamp: o.fixed, prio: o.fixed ? undefined : 1}),      // fixed: never moved out of the way of another
+    // closed: beside the ends of the model; opened: a row above the pictures and the blocks, where nothing else is
+    spot: name => ({x: name === 'text' ? -9.5 : sc.xEnd + 10, y: sc.STREAM.y - 5.5, z: 0, s: 4, dir: 0, grow: 'up', rowY: sc.high + 12}),
+    rebuild: () => store.emit('sceneExtra'),
+    render: () => sc?.requestRender(),
+    frame: pts => { placeWords(); sc.frame(new THREE.Box3().setFromPoints(pts), new THREE.Vector3(-.12, .16, 1).normalize()); },
+    pose: () => sc.pose(),
+    fly: q => { placeWords(); sc.fly(q); },
+    ran: () => !!run, which: () => done() && which === 'plain' ? 'plain' : 'x', word: () => list.shown == null ? null : run?.tokens?.[list.shown],
+  }});
+  store.partAnchor = id => sc?.rect(id) ?? null;
+  store.partsEscape = () => parts.escape();
+  store.partsFold = () => parts.fold(false);
 
   // ---------- the pictures
   const load = url => {
@@ -152,15 +220,8 @@ function createView(el) {
     }
     g.strokeStyle = '#8b867c'; g.lineWidth = 6; g.strokeRect(3, 3, PX - 6, PX - 6);
   }
-  function difference(a, b) {
-    const c = canvas(a.naturalWidth, a.naturalHeight), g = c.getContext('2d', {willReadFrequently: true});
-    g.drawImage(a, 0, 0); const x = g.getImageData(0, 0, c.width, c.height);
-    g.drawImage(b, 0, 0, c.width, c.height); const y = g.getImageData(0, 0, c.width, c.height);
-    for (let i = 0; i < x.data.length; i += 4) for (let k = 0; k < 3; k++) x.data[i + k] = Math.min(255, 4 * Math.abs(x.data[i + k] - y.data[i + k]));
-    g.putImageData(x, 0, 0); return c;
-  }
   function wordMap() {
-    const i = hovered ?? kept, m = i == null ? null : wordData?.maps.find(x => x.token === i) ?? wordData?.maps[i];
+    const i = list.shown, m = i == null ? null : wordData?.maps.find(x => x.token === i) ?? wordData?.maps[i];
     return m ? {w: wordData.w, h: wordData.h, v: bytes(m.data)} : null;
   }
   function paintPictures() {
@@ -255,38 +316,15 @@ function createView(el) {
   }
 
   // ---------- the words
-  function buildWords() {
-    const toks = run?.tokens || [], key = JSON.stringify(toks);
-    words.hidden = !toks.length;
-    if (key === shownWords) return;
-    shownWords = key; kept = hovered = null;
-    words.innerHTML = toks.map((t, i) => `<button type="button" data-i="${i}" aria-pressed="false" title="Word ${i}: hover to see where the picture looks at it, click to keep it">${esc(String(t).trim() || '␣')}</button>`).join('');
-  }
-  function hoverWord(i) { if (i === hovered) return; hovered = i; paintPictures(); }
-  const wordOf = e => { const b = e.target.closest('[data-i]'); return b ? +b.dataset.i : null; };
-  words.addEventListener('pointerover', e => { if (e.pointerType !== 'touch') hoverWord(wordOf(e)); });
-  words.addEventListener('pointerleave', () => hoverWord(null));
-  words.addEventListener('focusin', e => { if (e.target.matches(':focus-visible')) hoverWord(wordOf(e)); });
-  words.addEventListener('focusout', () => hoverWord(null));
-  words.addEventListener('click', e => {
-    const i = wordOf(e); if (i == null) return;
-    kept = kept === i ? null : i; hovered = null;
-    words.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.i === kept)));
-    paintPictures(); scene3d?.requestRender();
-  });
-  words.addEventListener('keydown', e => {
-    if (e.ctrlKey || e.metaKey) return;
-    e.stopPropagation();                                             // the scene's arrows and WASD are not for this list
-    const d = /Down|Right/.test(e.key) ? 1 : /Up|Left/.test(e.key) ? -1 : 0, all = [...words.children];
-    if (d) { e.preventDefault(); all[Math.max(0, Math.min(all.length - 1, all.indexOf(document.activeElement) + d))]?.focus(); }
-  });
+  list = wordList(words, () => { paintPictures(); parts.paintFaces(); scene3d?.requestRender(); });
+  const buildWords = () => list.set(run?.tokens || [], 'where the picture looks at it');
 
   // ---------- a picture token -> the position number a Stack edit uses
   document.addEventListener('focusin', e => { if (e.target.name === 'positions') positions = e.target; }, {signal: abort.signal});
   function pickToken(u, v) {                                          // u, v in 0..1 from the top left of the picture
     if (!run?.grid) return;
     const [h, w] = run.grid.slice(-2), r = Math.max(0, Math.min(h - 1, Math.floor(v * h))), c = Math.max(0, Math.min(w - 1, Math.floor(u * w)));
-    const pos = (video ? latentOf(t) * h * w : run.tokens.length) + r * w + c, at = video ? ` of latent frame ${latentOf(t) + 1}` : '';     // video: no prompt tokens in the stream
+    const pos = (own.cross ? 0 : run.tokens.length) + (video ? latentOf(t) * h * w : 0) + r * w + c, at = video ? ` of latent frame ${latentOf(t) + 1}` : '';     // with cross-attention the stream holds no prompt tokens
     if (positions?.isConnected && !positions.disabled) {
       const have = positions.value.split(',').map(s => s.trim()).filter(s => /^-?\d+$/.test(s));
       positions.value = [...new Set([...have, String(pos)])].join(',');
@@ -341,7 +379,7 @@ function createView(el) {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.b === 'play') togglePlay();
     else if (b.dataset.b) { stopPlay(); goStep(step + (b.dataset.b === 'next' ? 1 : -1)); }
-    else if (b.dataset.w) { stopPlay(); which = b.dataset.w; step = nSteps(); barRead(); showStep(); }
+    else if (b.dataset.w) { stopPlay(); which = b.dataset.w; step = nSteps(); barRead(); showStep(); parts.reload(); }
   });
   slider.addEventListener('input', () => { const k = +slider.value; stopPlay(); goStep(k); });
   more.addEventListener('click', () => { const open = form.classList.toggle('dt-open'); more.setAttribute('aria-expanded', String(open)); });
@@ -386,12 +424,14 @@ function createView(el) {
       if (fresh) for (const k of keys) form.elements[k].value = run[k] ?? first(k);
     }
     buildWords(); placeWords(); estimate(); barRead(); showStep(); scene3d?.paintMaps();
+    if (run) parts.refresh(key);
     if (run && made && !matchMedia('(prefers-reduced-motion: reduce)').matches) startClip();      // a new video plays by itself
   }
 
   // ---------- the 3D part: scene.js calls build() inside its own build
   store.sceneExtra = {
-    build({world, label, pick, modelOnly, detail, xEnd, layout, SLAB, STREAM, requestRender, legend}) {
+    build(helpers) {
+      const {world, label, pick, modelOnly, detail, xEnd, layout, SLAB, STREAM, requestRender, legend} = helpers;
       const S = Math.max(18, Math.min(56, xEnd * .13)), front = -12 - S / 2, back = xEnd + 13 + S / 2;
       const board = (c, x, oid) => {
         const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
@@ -438,12 +478,15 @@ function createView(el) {
       };
       legend.push({title: video ? 'The video' : 'The picture', rows: [
         ['linear-gradient(90deg,#6a4a24,#f3c46d,#ffecc4)', 'Golden map', `on a block: what it adds to each square of the ${video ? 'shown frame’s latent frame' : 'picture'} at this step (brighter = more; each block has its own scale)`],
-        ...(video ? [['#43303a', 'Pink plate attn2', 'what the prompt adds (site cross_out); attn1 is the video looking at itself'],
-          ['#8b867c', 'Latent frame', 'the model works on frame 1 alone, then 8 frames together: one map serves them all']] : []),
+        ...(own.cross ? [['#43303a', 'Pink plate attn2', 'what the prompt adds (site cross_out); attn1 is the video looking at itself']] : []),
+        ...(video ? [['#8b867c', 'Latent frame', 'the model works on a few frames together: one map serves them all']] : []),
         ['#8b867c', 'Front picture', video ? 'the shown frame at this step, with the prompt\'s words beside it: hover a word to see where the video looks at it, click to keep it' : 'the picture at this step, with the prompt\'s words beside it: hover a word to see where the picture looks at it, click to keep it'],
         ['#8b867c', 'Back picture', video ? 'the same frame of what the model is heading for: its guess at the finished video' : 'what the model is heading for: its guess at the finished picture']]});
+      sc = {...helpers, high: Math.max(SLAB.h, S + 2)}; plates = [];
+      parts.build();
+      legend.push(...parts.legend());
       paintMaps(); requestAnimationFrame(() => { if (!dead) paintPictures(); });
-      return {top: STREAM.y + 16, boxes: scene3d.boxes};
+      return {top: STREAM.y + 16, boxes: [...scene3d.boxes, ...(small ? plates.map(m => new THREE.Box3().setFromObject(m)) : [])]};
     },
     /** After the level of detail was applied: a face with no map stays hidden. */
     level(model) {
@@ -468,7 +511,7 @@ function createView(el) {
   };
   store.emit('sceneExtra');
 
-  on('stack', () => { estimate(); barRead(); });
+  on('stack', () => { estimate(); barRead(); if (st.model?.kind === 'dit') refresh(); });   // an edit of the VAE alone makes a new picture without a run
   on('jobs', () => { if (!busy && !(st.jobs || []).some(j => j.status === 'running')) refresh(); });
   on('runs', () => refresh());
   window.addEventListener('wb:toolresult', () => refresh(), {signal: abort.signal});
@@ -477,7 +520,7 @@ function createView(el) {
   return {destroy() {
     dead = true; abort.abort(); offs.forEach(f => f()); dockSize.disconnect();
     clearTimeout(playTimer); clearTimeout(goTimer); clearTimeout(clipTimer); clipOn = false;
-    store.sceneExtra = null; scene3d = null;
+    store.sceneExtra = null; scene3d = null; parts.destroy(); store.partAnchor = store.partsEscape = store.partsFold = null;
     root.remove(); words.remove(); el.classList.remove('dit-on'); el.style.removeProperty('--dt-h');
     store.emit('sceneExtra');
   }};

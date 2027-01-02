@@ -47,12 +47,14 @@ class ToolSpec:
     needs_model: bool = True    # hold the model lock while running
     kinds: tuple | None = ("lm",)   # model kinds it works on ("lm" covers vision-language); None = any
     video: bool | None = None       # kind "dit": True = video models only, False = image models only, None = both
+    text: bool = False              # kind "unet": True = only text-guided UNets
 
     def schema(self) -> dict:
         return {"name": self.name, "group": self.group, "title": self.title, "desc": self.desc,
                 "long": self.long, "needs_model": self.needs_model,
                 "kinds": None if self.kinds is None else list(self.kinds),
                 **({} if self.video is None else {"video": self.video}),
+                **({"text": True} if self.text else {}),
                 "schema": self.Inputs.model_json_schema()}
 
     def check_kind(self):
@@ -63,9 +65,14 @@ class ToolSpec:
         if kind == "dit" and self.video is not None and SESSION._dit["family"].video != self.video:
             raise ValueError(f"{self.title} makes videos; the loaded model makes pictures: use Text to image" if self.video else
                              f"{self.title} makes pictures; the loaded model makes videos: use Text to video")
+        if kind == "unet" and self.text and not SESSION.is_text:
+            if "lm" in (self.kinds or ()):
+                raise ValueError(f"{self.title} works on language models and text-guided image UNets; the loaded image UNet "
+                                 "takes no prompt")
+            raise ValueError(f"{self.title} needs a prompt; the loaded image UNet takes none: use Denoise or Step lens")
         if self.kinds is None or SESSION.model is None or ("lm" if kind == "vlm" else kind) in self.kinds:
             return
-        on = "language models" if "lm" in self.kinds else "image UNets" if "unet" in self.kinds else \
+        on = "language models and text-guided image UNets" if self.text and "lm" in self.kinds else "text-to-image models" if self.text else "language models" if "lm" in self.kinds else "image UNets" if "unet" in self.kinds else \
             "image VAEs" if "image_vae" in self.kinds else \
             ("text-to-video transformers" if self.video else "text-to-image transformers") if "dit" in self.kinds else "open model files"
         got = f"a {SESSION.dit_name}" if kind == "dit" else \
@@ -74,9 +81,10 @@ class ToolSpec:
 
 
 def tool(name: str, group: str, title: str, desc: str, Inputs: type[BaseModel],
-         long: bool = False, needs_model: bool = True, kinds: tuple | None = ("lm",), video: bool | None = None):
+         long: bool = False, needs_model: bool = True, kinds: tuple | None = ("lm",), video: bool | None = None,
+         text: bool = False):
     def deco(fn):
-        TOOLS[name] = ToolSpec(name, group, title, desc, Inputs, fn, long, needs_model, kinds if needs_model else None, video)
+        TOOLS[name] = ToolSpec(name, group, title, desc, Inputs, fn, long, needs_model, kinds if needs_model else None, video, text)
         return fn
     return deco
 

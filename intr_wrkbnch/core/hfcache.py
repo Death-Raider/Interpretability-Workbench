@@ -44,6 +44,9 @@ def _complete(snap: Path) -> bool:
     """A snapshot is usable when its config and tokenizer are there and every weight file it needs resolves to a real, finished file.
     A diffusers model needs no tokenizer."""
     unet = _diffusers_dir(snap)
+    if unet is not None and (read_json(str(unet), "config.json") or {}).get("_class_name") == "UNet2DConditionModel":
+        if not all(any((snap / d).glob("*.safetensors")) or any((snap / d).glob("*.bin")) for d in ("text_encoder", "vae")):
+            return False
     if unet is not None:
         idx = unet / "diffusion_pytorch_model.safetensors.index.json"
         if idx.exists():

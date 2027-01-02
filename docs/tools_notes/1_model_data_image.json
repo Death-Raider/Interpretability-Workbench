@@ -524,7 +524,7 @@
     }
   },
  "text_to_video": {
-  "does": "Encodes the prompt, starts from noise made from the seed and runs the video transformer for the given number of steps under the Stack, then decodes the final latent with the video VAE. The sound stream the model also makes is thrown away. With compare_stack on and an enabled Stack item, it also runs the same noise without the Stack.",
+  "does": "Encodes the prompt, starts from noise made from the seed and runs the video transformer (LTX 2.5 or MiniMax H3) for the given number of steps under the Stack, then decodes the final latent with the video VAE. The sound the model also makes is thrown away. With compare_stack on and an enabled Stack item, it also runs the same noise without the Stack.",
   "returns": {
    "text": "Size, frames, seed, steps and time, and with a Stack the RMS difference from the plain video.",
    "table": "With a plain video: frame, rms difference.",
@@ -536,13 +536,13 @@
   "example": {
    "prompt": "A red fox walks through fresh snow, daylight",
    "size": 256,
-   "frames": 17,
+   "frames": 0,
    "steps": 8,
    "seed": 0
   }
  },
  "frame_maps": {
-  "does": "Takes the kept run, or makes one. For each chosen step it replays one model call and reads the self-attention weights of the chosen blocks, summed over the tokens of the looked-at latent frame and averaged over heads, the looking frame's tokens and the steps.",
+  "does": "Takes the kept run, or makes one. For each chosen step it replays one model call and reads the self-attention weights of the chosen blocks, summed over the tokens of the looked-at latent frame and averaged over heads, the looking frame's tokens and the steps. On MiniMax H3, whose stream also holds the prompt and the sound, only video tokens count and each row is scaled to add up to 1.",
   "returns": {
    "text": "The number of blocks, the steps, the latent frames and the run they come from.",
    "table": "block, share on its own latent frame (%), what later frames put on the first (%).",

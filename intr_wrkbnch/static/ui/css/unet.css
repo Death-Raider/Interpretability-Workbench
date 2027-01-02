@@ -44,3 +44,33 @@
   .un-root .sc-note { bottom: 120px; }
   .un-root .sc-read { display: none; }
 }
+
+/* a text-guided UNet (js/utext.js, with css/dit.css): the stage ends above the dock */
+.un-text .sc-stage { bottom: var(--dt-h, 0px); }
+.un-root.un-text .sc-note, .un-text .un-tint { bottom: calc(var(--dt-h, 0px) + var(--sp-2)); }
+.un-text .sc-help { max-height: calc(100% - var(--dt-h, 0px) - 74px); }
+.un-steps { align-items: center; }
+.un-steps .un-slider { flex: 1 1 160px; }
+.un-root button.sl.grp { font-weight: 600; cursor: pointer; }
+.un-root button.sl.grp.sel { border-color: var(--accent); color: var(--accent); }
+@media (max-width: 760px) {
+  .un-root.un-text .sc-note { bottom: calc(var(--dt-h, 0px) + var(--sp-2)); }
+  .un-text .un-tint { top: 52px; bottom: auto; }
+  .un-text .sc-help { max-height: calc(100% - 74px); }                  /* the stage is short here: over the dock */
+  .un-text .dt-card canvas { max-width: 14dvh; }
+  .un-text .dt-card .dt-words { max-height: 64px; }
+  .un-text .dt-bar { gap: var(--sp-1); }
+  .un-steps { column-gap: var(--sp-1); }
+  .un-steps button { min-height: 36px; min-width: 36px; }
+  .un-steps .un-slider { flex: 1 1 60px; }
+  .un-steps .un-read { min-width: 0; font-size: var(--fs-xs); }
+  .un-steps .ov-seg button { font-size: var(--fs-xs); padding-left: 6px; padding-right: 6px; min-width: 0; }
+}
+
+/* the text encoder and the VAE decoder (js/parts.js), in the U view and in the transformer view */
+.sl.ext.part { white-space: pre; text-align: center; line-height: 1.25; cursor: pointer; }
+.sl.ext.part.head { border-color: var(--accent); }
+.sl.ext.part.cl-steer { border-color: var(--steer); } .sl.ext.part.cl-modified { border-color: var(--modified); } .sl.ext.part.cl-ablate { border-color: var(--ablate); } .sl.ext.part.cl-mixed { border-color: var(--text-2); }
+.sl.wire.part-note { max-width: 260px; white-space: normal; text-align: center; }
+.insp button.part-mod { display: block; text-align: left; font-size: var(--fs-s); }
+.insp button.part-mod[aria-pressed=true] { color: var(--accent); }

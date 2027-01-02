@@ -62,9 +62,9 @@
 .has-chk .main { padding-left: var(--sp-1); }
 
 /* right rail extras */
-.kv { display: grid; grid-template-columns: auto 1fr; gap: 1px var(--sp-3); margin: 0; font-size: var(--fs-xs); }
+.kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 1px var(--sp-3); margin: 0; font-size: var(--fs-xs); }
 .kv dt { color: var(--text-3); } .kv dd { margin: 0; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.modelbtn { width: 100%; }
+.sec button.main.modelbtn { width: 100%; padding: 3px var(--sp-2); }
 .modelbtn:hover { background: var(--surface-3) !important; }
 .modelbtn[data-sel].sel { background: var(--accent-soft) !important; box-shadow: inset 2px 0 var(--accent); }
 .clear { display: block; margin: var(--sp-1) var(--sp-2); font-size: var(--fs-xs); padding: 2px 8px; color: var(--text-2); }

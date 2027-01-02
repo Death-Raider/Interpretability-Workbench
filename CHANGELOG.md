@@ -4,6 +4,31 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [2.0.0] - 2027-01-02
+
+The whole text-to-image path in one scene, with one Stack. Other models behave as before. See `docs/ONE_SCENE.md`.
+
+### Added
+
+- The text encoder and the VAE decoder of an image model are drawn beside it and unfold into their layers, with what each layer adds, its weights and its edits.
+- `stack_add` and `stack_bypass` have a `part`: the model, its text encoder or its VAE decoder.
+- Text-guided UNets (Stable Diffusion 1.x and its small versions): `text_to_image`, `word_maps`, `step_lens`, `feature_maps` and `block_scan`, with guidance and a negative prompt.
+- `lora_import` and `lora_apply` work with image LoRAs for UNets (`diffusers` and kohya formats).
+- `docs/VERIFICATION_DIFFUSION.md`: what the image and video models were compared with.
+
+## [1.5.1] - 2027-01-02
+
+MiniMax H3 runs next to LTX 2.5, with the same view, tools and Stack edits.
+
+### Added
+
+- `load_model` with `run` loads a MiniMax H3 file and finds its text encoder (Qwen3-VL 32B), video VAE and 8-step LoRA.
+- When RAM is short, some blocks stay in the file and are read at every step. `load_model` says how many blocks are where.
+
+### Changed
+
+- `text_to_video`: `frames` 0 means the model's own number of frames.
+
 ## [1.5.0] - 2027-01-02
 
 Run a text-to-video transformer, LTX 2.5, and look inside it step by step and frame by frame. Other models behave as before. See `docs/TEXT_TO_VIDEO.md`.
@@ -247,7 +272,9 @@ First release, on PyPI as `interpretability-workbench`.
 - Verification against TransformerLens on Qwen3-0.6B: 48 of 48 comparisons within tolerance ([docs/VERIFICATION.md](docs/VERIFICATION.md)).
 - The in-app Learning tab with lessons, and guides for every tool.
 
-[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.5.1...v2.0.0
+[1.5.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.3.2...v1.4.0

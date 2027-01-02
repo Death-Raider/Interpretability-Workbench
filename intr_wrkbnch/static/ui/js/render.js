@@ -182,9 +182,39 @@ function carried(name, value, cls) {
   return row;
 }
 
+/** `part` (model / text / vae) is offered only where the model has them. */
+function forKind(tool) {
+  const props = forModel(tool), s = store.state.structure;
+  if (!['stack_add', 'stack_bypass'].includes(tool.name) || !props.part) return props;
+  if ((modelKind() === 'dit' && !s?.model?.video) || (modelKind() === 'unet' && store.state.model?.text)) return props;
+  const {part, ...rest} = props;
+  return rest;
+}
+
+const PART_SITES = {text: ['resid_post', 'attn_out', 'mlp_out'], vae: ['block_out']};
+/** stack_add on the text encoder or the VAE decoder: their own sites and positions, and no denoising steps (both run once). */
+function wirePart(f, prefill) {
+  const part = f.elements.namedItem('part'), site = f.elements.namedItem('site');
+  if (!part || !site) return;
+  const row = k => f.elements.namedItem(k)?.closest('.tf-row'), help = k => row(k)?.querySelector('.tf-help');
+  const own = {site: site.innerHTML, layers: help('layers')?.textContent, positions: help('positions')?.textContent, dims: help('dims')?.textContent};
+  const text = {text: {layers: 'layers of the text encoder, e.g. 3 | 2-5 | all', positions: 'all | token numbers of the prompt, e.g. 1,2', dims: 'channels, e.g. 5,99 (blank = all)'},
+    vae: {layers: 'units of the VAE decoder, 0 = the first, e.g. 3 | 2-5 | all', positions: 'all | pixels of the unit’s map, row × width + column', dims: 'channels, e.g. 5,99 (blank = all)'}};
+  const upd = () => {
+    const p = part.value, was = site.value;
+    site.innerHTML = PART_SITES[p] ? PART_SITES[p].map(v => `<option>${v}</option>`).join('') : own.site;
+    if ([...site.options].some(o => o.value === was)) site.value = was;
+    for (const k of ['layers', 'positions', 'dims']) if (help(k)) help(k).textContent = text[p]?.[k] ?? own[k];
+    const steps = f.elements.namedItem('steps');
+    if (steps) { row('steps').style.display = PART_SITES[p] ? 'none' : ''; if (PART_SITES[p]) steps.value = ''; }
+  };
+  part.addEventListener('change', upd); upd();
+  if (prefill.site && PART_SITES[part.value]) site.value = prefill.site;
+}
+
 /** On a UNet, stack_add offers the UNet's sites and edit kinds and numbers units instead of layers; the VAE trainers offer the unit output.
  *  Any other model: the schema as it is. */
-function forKind(tool) {
+function forModel(tool) {
   const props = tool.schema?.properties || {}, s = store.state.structure;
   if (modelKind() === 'dit' && ['text_to_image', 'dit_block_scan'].includes(tool.name) && s?.model) {     // the model's own defaults
     const out = {...props};
@@ -197,7 +227,7 @@ function forKind(tool) {
     const out = {...props};
     if (out.site) out.site = {...out.site, enum: Object.keys(s.sites), default: 'resid_post'};
     if (out.layers) out.layers = {...out.layers, default: '0', description: `block 0-${s.layers.length - 1}, e.g. 14 | 20-27 | all`};
-    if (out.positions) out.positions = {...out.positions, description: s.model?.video ? 'all | image (the video) | numbers: click a square of the front frame to add its number (the prompt is not in the stream)' : 'all | text (prompt) | image (picture) | numbers: click a square of the picture to add its number'};
+    if (out.positions) out.positions = {...out.positions, description: s.model?.video && !s.model.cross ? 'all | text (prompt) | image (the video) | numbers: click a square of the front frame to add its number' : s.model?.video ? 'all | image (the video) | numbers: click a square of the front frame to add its number (the prompt is not in the stream)' : 'all | text (prompt) | image (picture) | numbers: click a square of the picture to add its number'};
     if (out.steps) out.steps = {...out.steps, only_kind: undefined, description: 'denoising steps, e.g. 6-11 (blank = all)'};
     return out;
   }
@@ -206,9 +236,15 @@ function forKind(tool) {
     const sites = k => ({...props[k], enum: props[k].unet_enum, default: props[k].unet_enum[0]});
     return {...props, in_site: sites('in_site'), out_site: sites('out_site')};
   }
+  if (tool.name === 'text_to_image' && s.model?.text) {                      // the model's own size, steps and guidance
+    const out = {...props};
+    for (const k of ['size', 'steps', 'guidance']) if (out[k]) out[k] = {...out[k], default: s.model[k]};
+    return out;
+  }
   if (tool.name !== 'stack_add') return props;
   const kinds = ['add', 'set_proj', 'ablate_dir', 'scale', 'zero', 'set_dims', 'ablate_heads'], out = {...props};
-  if (out.site) out.site = {...out.site, enum: out.site.unet_enum || Object.keys(s.sites || {}), default: 'block_out', description: 'where in the unit'};
+  const has = v => !['cross_out', 'ff_out'].includes(v) || v in (s.sites || {});       // a text-guided UNet's own
+  if (out.site) out.site = {...out.site, enum: (out.site.unet_enum || Object.keys(s.sites || {})).filter(has), default: 'block_out', description: 'where in the unit'};
   if (out.kind?.enum) out.kind = {...out.kind, enum: out.kind.enum.filter(k => kinds.includes(k))};
   if (out.layers) out.layers = {...out.layers, default: '0', description: `unit index 0-${s.layers.length - 1}, as in the 3D view`};
   if (out.steps && s.kind === 'image_vae') out.steps = {...out.steps, hidden: true};        // no denoising steps
@@ -220,12 +256,14 @@ function forKind(tool) {
 /** Build a form element for a tool schema ({name, schema.properties}). prefill = {field: value}; unknown keys are skipped.
  *  form.ready resolves once the datalist choices are loaded (and the first choice pre-filled where the field has no value). */
 export function toolForm(tool, prefill = {}) {
+  if (tool.name === 'stack_bypass' && ['block', 'attn', 'mlp'].includes(prefill?.part)) { const {part, ...rest} = prefill; prefill = {...rest, skip: part}; }     // before 2.0 `part` said what is skipped
   const props = forKind(tool), n = ++formSeq;
   const f = document.createElement('form');
   f.className = 'tf'; f.noValidate = true;
   f.innerHTML = Object.entries(props).map(([k, p]) => field(k, p, `dl${n}_${k}`)).join('') || '<p class="muted">This tool has no inputs.</p>';
   for (const [k, v] of Object.entries(prefill || {})) { const el = f.elements.namedItem(k); if (el && 'value' in el) setValue(el, v); }
   for (const [k, v] of Object.entries(prefill || {})) if (props[k]?.hidden && v) f.append(carried(k, v, 'tf-row'));
+  wirePart(f, prefill || {});
   wireShowIf(f, props);
   wireVisLayerHelp(f, props);
   wireUpload(f, tool);

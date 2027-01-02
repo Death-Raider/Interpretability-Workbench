@@ -1,11 +1,12 @@
-"""What differs between the transformers core/dit.py runs: one object per family (QWEN, MOSS; LTX, video, is in
-core/ltx.py).
+"""What differs between the transformers core/dit.py runs: one object per family (QWEN, MOSS; the video families are in
+core/ltx.py and core/h3.py).
 Whatever a family does inside, the workbench outside sees tokens as [prompt | picture]. diffusers and transformers are
 imported only when used."""
 from __future__ import annotations
 
 import gc
 import math
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -40,9 +41,9 @@ def _qwen_encoder_prefix(mf: ModelFile, width: int) -> str | None:
 
 
 def _read_encoder(mf: ModelFile, pre: str, ids: list[list[int]], n_layers: int, make, run, device, dtype,
-                  keep_f32: bool = False) -> list[torch.Tensor]:
+                  keep_f32: bool = False, watch=None) -> list[torch.Tensor]:
     """The text encoder, one layer at a time: `make(n)` an empty layer, `run(layer, hidden)` one call. -> the hidden
-    states of each prompt after the last layer, (1, T, width)."""
+    states of each prompt after the last layer, (1, T, width). watch(layer, n, i): hooks around layer n for prompt i."""
     rows = {i: mf.rows(pre + "embed_tokens.weight", i, i + 1)[0] for i in sorted({i for x in ids for i in x})}
     hidden = [torch.stack([rows[i] for i in x])[None].to(device, dtype) for x in ids]
     for n in range(n_layers):
@@ -53,7 +54,8 @@ def _read_encoder(mf: ModelFile, pre: str, ids: list[list[int]], n_layers: int, 
                                for k, v in names.items()}, assign=True)
         layer.eval()
         for i, h in enumerate(hidden):
-            out = run(layer, h)
+            with watch(layer, n, i) if watch else nullcontext():
+                out = run(layer, h)
             hidden[i] = out[0] if isinstance(out, tuple) else out
         del layer
     return hidden
@@ -79,7 +81,8 @@ class Qwen:
     name = "Qwen-Image 2.1"
     marks = ("transformer_blocks.0.attn.to_q.weight", "txt_in.in_layer.weight", "img_in.weight")
     blocks, embed, norm, head = "transformer_blocks", "img_in", "norm_out", "proj_out"
-    picture_first = False
+    picture_first, cross = False, False
+    has_parts, text_class = True, "Qwen3"                   # core/parts.py can view and edit the text encoder and VAE
     video, patch = False, 16                                # pixels per picture token, one side
     steps, guidance = 12, 4.0
     tokenizer = "Qwen/Qwen3-VL-2B-Instruct"                 # the 8B encoder uses the same one
@@ -144,7 +147,11 @@ class Qwen:
         return block.img_mlp.out if site == "mlp_neurons" else None
 
     # ---- text
-    def run_encoder(self, path: str, prompts: list[str], model, device, dtype) -> list[tuple[torch.Tensor, list[str]]]:
+    def text_prefix(self, mf, model) -> str | None:
+        return _qwen_encoder_prefix(mf, model.config.context_in_dim)
+
+    def run_encoder(self, path: str, prompts: list[str], model, device, dtype,
+                    watch=None) -> list[tuple[torch.Tensor, list[str]]]:
         from transformers import AutoTokenizer, Qwen3Config
         from transformers.models.qwen3.modeling_qwen3 import Qwen3DecoderLayer, Qwen3RotaryEmbedding
         tok = AutoTokenizer.from_pretrained(self.tokenizer)
@@ -172,7 +179,8 @@ class Qwen:
             where = rotary(h, torch.arange(h.shape[1], device=device)[None])
             return layer(h, attention_mask=_causal(h), position_embeddings=where)
 
-        hidden = _read_encoder(mf, pre, ids, config.num_hidden_layers, lambda n: Qwen3DecoderLayer(config, n), run, device, dtype)
+        hidden = _read_encoder(mf, pre, ids, config.num_hidden_layers, lambda n: Qwen3DecoderLayer(config, n), run, device, dtype,
+                               watch=watch and (lambda layer, n, i: watch(layer, n, i, drop)))
         mf.close()
         # the transformer was trained on the last layer's output BEFORE the final norm
         return [(h[0, drop:].cpu(), [tok.decode([j]) for j in x[drop:]]) for h, x in zip(hidden, ids)]
@@ -271,6 +279,8 @@ class Moss:
     marks = ("video_embedder.weight", "layers.0.proj.qkv.weight", "shared_block_modulation.weight")
     blocks, embed, norm, head = "layers", "video_embedder", "final_norm_video", "final_linear_video"
     picture_first = True                                    # the model's own order is [picture | text]
+    has_parts, text_class = True, "Qwen3.5"
+    cross = False
     video, patch = False, 16
     steps, guidance = moss.STEPS, moss.CFG
     tokenizer = "Qwen/Qwen3.5-9B"
@@ -317,7 +327,11 @@ class Moss:
         return None if name is None else block.proj[name]
 
     # ---- text
-    def run_encoder(self, path: str, prompts: list[str], model, device, dtype) -> list[tuple[torch.Tensor, list[str]]]:
+    def text_prefix(self, mf, model) -> str | None:
+        return _moss_encoder_prefix(mf, model.config.text_dim)
+
+    def run_encoder(self, path: str, prompts: list[str], model, device, dtype,
+                    watch=None) -> list[tuple[torch.Tensor, list[str]]]:
         from transformers import AutoTokenizer
         from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
         from transformers.models.qwen3_5.modeling_qwen3_5 import (Qwen3_5DecoderLayer, Qwen3_5RMSNorm,
@@ -362,7 +376,7 @@ class Moss:
             return layer(h, position_embeddings=rotary(h, at), attention_mask=mask, position_ids=at)
 
         hidden = _read_encoder(mf, pre, ids, n_layers, lambda n: Qwen3_5DecoderLayer(config, n), run, device, dtype,
-                               keep_f32=True)
+                               keep_f32=True, watch=watch and (lambda layer, n, i: watch(layer, n, i, 0)))
         with torch.device("meta"):
             norm = Qwen3_5RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         norm.load_state_dict({"weight": stream.load_tensor(mf, pre + "norm.weight", device, dtype)}, assign=True)

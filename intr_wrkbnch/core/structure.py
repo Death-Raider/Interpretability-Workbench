@@ -199,6 +199,10 @@ UNET_SITE_HELP = {"block_in": "input of the unit (up units: hidden + skip)", "bl
                   "skip_in": "the skip part of an up unit's input"}
 
 
+TEXT_SITE_HELP = {"attn_out": "what self-attention (attn1) adds", "cross_out": "what cross-attention on the prompt (attn2) adds",
+                  "ff_out": "what the feed-forward adds"}
+
+
 def _unet_part(name: str, mod: torch.nn.Module, order: list) -> dict:
     """The node of one child of a unit (resnet / attn / sampler) with its own modules in execution order."""
     rank = {m: i for i, m in reversed(list(enumerate(order)))}
@@ -210,8 +214,9 @@ def _unet_part(name: str, mod: torch.nn.Module, order: list) -> dict:
         else:
             kids.append((n, child))
     kids.sort(key=lambda k: rank.get(k[1], 1e9))
-    node["children"] = [dict(_node(f"{name}.{n}", c), ran=c in rank) for n, c in kids]
-    node["ran"] = True
+    node["children"] = [_unet_part(f"{name}.{n}", c, order) if ".transformer_blocks." in f"{name}.{n}." else
+                        dict(_node(f"{name}.{n}", c), ran=c in rank) for n, c in kids]
+    node["ran"] = mod in rank
     return node
 
 
@@ -222,8 +227,8 @@ def _trace_unet() -> dict:
         hooks.append(mod.register_forward_pre_hook(lambda mod, _a: order.append(mod)))
     try:
         with torch.no_grad():
-            from .diffusion import sample_hw
-            m(torch.zeros(1, cfg.in_channels, *sample_hw(m), device=SESSION.device, dtype=SESSION.dtype), 0)
+            from .diffusion import dummy_text, sample_hw
+            m(torch.zeros(1, cfg.in_channels, *sample_hw(m), device=SESSION.device, dtype=SESSION.dtype), 0, **dummy_text(m))
     finally:
         for h in hooks:
             h.remove()
@@ -235,7 +240,8 @@ def _trace_unet() -> dict:
         time.append(dict(_node(n, mod), children=[_node(f"{n}.{k}", c) for k, c in mod.named_children()]))
     return {"kind": "unet", "model": SESSION.info(),
             "embed": _node("conv_in", m.conv_in), "final_norm": _node("conv_norm_out", m.conv_norm_out),
-            "unembed": _node("conv_out", m.conv_out), "sites": dict(UNET_SITE_HELP), "layers": layers,
+            "unembed": _node("conv_out", m.conv_out),
+            "sites": {**UNET_SITE_HELP, **(TEXT_SITE_HELP if SESSION.is_text else {})}, "layers": layers,
             "unet": {"time": time, "skips": [dict(s) for s in SESSION._skips], "sample_size": cfg.sample_size,
                      "in_channels": cfg.in_channels, "out_channels": cfg.out_channels,
                      "train_steps": (SESSION.scheduler_config or {}).get("num_train_timesteps", 1000),
@@ -318,7 +324,8 @@ def _dit_structure(m: torch.nn.Module, family, per_layer: list) -> dict:
             "residual_stream": {"d_model": d, "note": note},
             "sites": {"resid_pre": "the stream entering the block", "resid_post": "the stream after the block",
                       "attn_out": "what attention returns, before its time gate",
-                      **({"cross_out": "what cross-attention on the prompt adds, before its gate"} if family.video else {}), "mlp_out": "what the MLP returns, before its time gate",
+                      **({"cross_out": "what cross-attention on the prompt adds, before its gate"} if family.cross else {}),
+                      "mlp_out": "what the MLP returns, before its time gate",
                       "attn_heads": "input of the attention output projection", "mlp_neurons": "MLP gated neurons"},
             "head_dim": SESSION.head_dim, "layers": per_layer,
             "dit": {"grid": list(SESSION._dit["grid"]), "patch": family.patch, "heads": SESSION.n_heads,
