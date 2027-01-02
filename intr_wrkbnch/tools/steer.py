@@ -91,7 +91,7 @@ def _vecs_for(text: str, layers: list[int], site: str, pos: str) -> dict:
 
 
 class DirIn(BaseModel):
-    source: Literal["contrast dataset", "two datasets", "two prompts"] = "contrast dataset"
+    source: Literal["contrast dataset", "two datasets", "two prompts"] = Field("contrast dataset", json_schema_extra={"picture_default": "two prompts"})
     contrast: str = Field("contrast_sentiment", description="source = contrast dataset (a minus b)",
                           json_schema_extra={"choices": "datasets:contrast", "show_if": {"source": ["contrast dataset"]}})
     dataset_a: str = Field("", description="source = two datasets: side A",
@@ -99,9 +99,9 @@ class DirIn(BaseModel):
     dataset_b: str = Field("", description="source = two datasets: side B",
                            json_schema_extra={"optional": True, "choices": "datasets", "show_if": {"source": ["two datasets"]}})
     prompt_a: str = Field("I love this, it is wonderful.", description="source = two prompts",
-                          json_schema_extra={"show_if": {"source": ["two prompts"]}})
+                          json_schema_extra={"picture_default": "a house in deep snow, winter", "show_if": {"source": ["two prompts"]}})
     prompt_b: str = Field("I hate this, it is terrible.", description="source = two prompts",
-                          json_schema_extra={"show_if": {"source": ["two prompts"]}})
+                          json_schema_extra={"picture_default": "a house in green grass, summer", "show_if": {"source": ["two prompts"]}})
     layer: int = 14
     more_layers: str = Field("", description="also make a direction at these layers from the SAME forward passes, so extra layers cost almost "
                              "nothing: '10-17', '14,20,31' or 'all' (blank = only the layer above). One vector per layer, named <name>_L<layer>.")

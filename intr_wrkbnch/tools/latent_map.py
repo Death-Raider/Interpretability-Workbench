@@ -43,7 +43,8 @@ METHODS = (("latent", "VAE latent"), ("plain", "plain vector"))
 
 class LatentMapIn(BaseModel):
     vae: int = Field(0, description="VAE artifact id (one that reads and writes the same point)", json_schema_extra={"choices": "artifacts:vae"})
-    prompt: str = Field("I think the weather today is", description="the text whose next word is mapped")
+    prompt: str = Field("I think the weather today is", description="the text whose next word is mapped (image models: the prompt of the picture)",
+                        json_schema_extra={"picture_default": "a house by a lake"})
     source: Literal["contrast dataset", "two datasets", "two prompts"] = _side("source")
     contrast: str = _side("contrast")
     dataset_a: str = _side("dataset_a")

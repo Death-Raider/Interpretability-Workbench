@@ -57,7 +57,7 @@ class VAESteerIn(BaseModel):
     strengths: str = Field("0.5,1,2,4", description="multiples of the latent difference mean(A) - mean(B); negative steers toward B")
     positions: str = Field("all", description="all | last | prompt | gen | 3,4,-1")
     prompts: str = Field(NEUTRAL, description="neutral texts, one per line: damage and effect are measured on them, the first one is continued",
-                         json_schema_extra={"multiline": True})
+                         json_schema_extra={"multiline": True, "picture_default": "a house by a lake\na road through a forest"})
     target: str = Field("", description="a word: the effect is the change in its next-word log-probability (blank = projection at a later layer)",
                         json_schema_extra=LM)
     foil: str = Field("", description="a word to compare the target against (with a target)", json_schema_extra=LM)

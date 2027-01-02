@@ -4630,7 +4630,7 @@ r = iwb.run("compare_coders", vae=1, sae=2, dataset="corpus_mix", n_texts=300)
 | Name | Type | Default | Meaning |
 |---|---|---|---|
 | `vae` | whole number | `0` | VAE artifact id (one that reads and writes the same point) Dropdown, filled from saved vae artifacts from earlier runs; the app fills the first one in when the field is empty. |
-| `prompt` | text | `I think the weather today is` | the text whose next word is mapped |
+| `prompt` | text | `I think the weather today is` | the text whose next word is mapped (image models: the prompt of the picture) |
 | `source` | one of: contrast dataset, two datasets, two prompts | `contrast dataset` |  |
 | `contrast` | text | `contrast_sentiment` | source = contrast dataset (a minus b) Only when source = contrast dataset. Dropdown, filled from datasets of kind contrast (Data tab); the app fills the first one in when the field is empty. |
 | `dataset_a` | text | blank | source = two datasets: side A Only when source = two datasets. Dropdown, filled from datasets loaded in the workbench; the app fills the first one in when the field is empty. Can be left blank. |
