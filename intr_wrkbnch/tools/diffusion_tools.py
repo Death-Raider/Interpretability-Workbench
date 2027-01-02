@@ -166,10 +166,10 @@ class MapsIn(BaseModel):
     use_stack: bool = Field(True, description="apply the Stack while reading")
 
 
-def _maps_figure(maps: torch.Tensor, titles: list[str], main: str) -> dict:
+def _maps_figure(maps: torch.Tensor, titles: list[str], main: str, cols: int = 4) -> dict:
     """A grid of heatmaps (k, H, W), one colour scale symmetric around 0."""
     k, h, w = maps.shape
-    cols = min(4, k)
+    cols = min(cols, k)
     rows = math.ceil(k / cols)
     top = float(maps.abs().max()) or 1e-8
     data, notes = [], []

@@ -13,13 +13,15 @@ from pydantic import BaseModel, Field, field_validator
 from ..core.clt import load_clt
 from ..core.experts import check_dims, expert_unit
 from ..core.gen import forward
-from ..core.hooks import DIT_KINDS, Intervention
+from ..core.hooks import DIT_KINDS, Intervention, NO_TEXT_POSITIONS
 from ..core.registry import tool
 from ..core.sae import load_artifact
 from ..core.session import SESSION, UNET_SITES
 from ..core.vectors import load_vector, parse_numbers, resolve_direction
 
 Site = Literal["resid_post", "resid_pre", "attn_out", "mlp_out", "attn_heads", "mlp_neurons",
+               # video transformers: what cross-attention on the prompt adds
+               "cross_out",
                # vision-language models: the same sites on vision-encoder blocks, and the projector's output
                "vis_resid_post", "vis_resid_pre", "vis_attn_out", "vis_mlp_in", "vis_mlp_out", "vis_mlp_neurons", "vis_attn_heads", "proj_out"]
 UNET_KINDS = ("add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "ablate_heads")
@@ -291,7 +293,7 @@ def stack_add(inp: AddIn, ctx):
     steps = parse_steps(inp.steps) if dit else None
     if dit:
         if inp.kind not in DIT_KINDS:
-            raise ValueError(f"{inp.kind} does not work on a text-to-image transformer: use {', '.join(DIT_KINDS[:8])}")
+            raise ValueError(f"{inp.kind} does not work on a {SESSION.dit_name}: use {', '.join(DIT_KINDS[:8])}")
         if inp.positions.strip().lower() in ("last", "prompt", "gen"):
             raise ValueError(f"positions {inp.positions!r} is for language models: use all, text, image or token numbers")
     if inp.steps.strip() and not dit:
@@ -303,7 +305,11 @@ def stack_add(inp: AddIn, ctx):
         return {"text": f"added 1 intervention(s): expert {inp.expert} of layer {iv.layer}", "data": [iv.describe()]}
     layers = parse_layers(inp.layers, site_layers(inp.site)) if inp.site in SESSION.PROJ_SITES + SESSION.VIS_SITES \
         else parse_layers(inp.layers)
+    if inp.site == "cross_out":
+        SESSION.module_for(layers[0], inp.site)                  # a clear error on a model without cross-attention
     pos = parse_positions(inp.positions)
+    if dit and pos == "text" and SESSION._dit["family"].video:
+        raise ValueError(NO_TEXT_POSITIONS)
     dims = [int(x) for x in parse_numbers(inp.dims).tolist()] if inp.dims.strip() else None
     coefs = parse_curve(inp.coef, len(layers))
     values = parse_curve(inp.value, len(layers))

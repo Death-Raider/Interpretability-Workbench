@@ -122,7 +122,7 @@ class ModelSession:
 
     # ---------- loading ----------
     def load(self, source: str, device: str | None = None, dtype: str = "bfloat16", run: bool = False):
-        """run: load a single image VAE or Qwen-Image 2.1 file so that it can run; otherwise a model file is opened view-only."""
+        """run: load a single image VAE or text-to-image model file so that it can run; otherwise a model file is opened view-only."""
         path = _model_file(source)
         if path is not None:
             if not run:
@@ -283,9 +283,14 @@ class ModelSession:
         return self.info()
 
     def _load_dit(self, path: Path, device: str, dtype: str):
-        """A Qwen-Image 2.1 image model file; its text encoder and VAE are found beside it (core/dit.py)."""
+        """A text-to-image or text-to-video model file (Qwen-Image 2.1, MOSS-Image, LTX 2.5); its text encoder and VAE are found
+        beside it (core/dit.py)."""
+        name = "a text-to-image model"
         try:
             from . import dit
+            from .modelfile import ModelFile
+            family = dit.family_of(ModelFile(str(path)))
+            name = family.name
             parts = dit.find_parts(path)
             if parts["missing"]:
                 raise ValueError("; ".join(parts["missing"]))
@@ -293,11 +298,12 @@ class ModelSession:
             model = dit.build(path, device, dt)             # on the CPU, so a failure keeps the current model
         except Exception as e:
             hint = " pip install interpretability-workbench[diffusion]" if isinstance(e, ImportError) else ""
-            raise ValueError(f"{path.name!r} could not be loaded as Qwen-Image 2.1 ({type(e).__name__}: {str(e)[:400]}).{hint}") from e
+            raise ValueError(f"{path.name!r} could not be loaded as {name} ({type(e).__name__}: {str(e)[:400]}).{hint}") from e
         self.unload()
         self.model, self.dtype, self.device, self.source = model.to(device), dt, device, str(path)
-        self._paths = ("transformer_blocks", "norm_out", "img_in")
-        self._dit = {"parts": parts, "blocks_on_gpu": 0, "grid": (16, 16)}
+        self._paths = (family.blocks, family.norm, family.embed)
+        grid = family.grid(256, family.frames) if family.video else (16, 16)
+        self._dit = {"family": family, "parts": parts, "blocks_on_gpu": 0, "grid": grid}
         self.image_version += 1
         self._track_activity()
         dit._place()
@@ -371,6 +377,11 @@ class ModelSession:
         if self._units is not None:
             return "image_vae" if self._units[0].meta["stage"] == "enc" else "unet"
         return "vlm" if self.is_vlm else "lm"
+
+    @property
+    def dit_name(self) -> str:
+        """What a loaded kind "dit" model is, for messages."""
+        return f"text-to-{'video' if self._dit and self._dit['family'].video else 'image'} transformer"
 
     @property
     def has_units(self) -> bool:
@@ -510,7 +521,7 @@ class ModelSession:
     def _need_text(self, what: str):
         """A clear error where a language model's tokenizer or output layer is needed."""
         if self._dit is not None:
-            raise ValueError(f"{what} belongs to language models: the loaded model is a text-to-image transformer")
+            raise ValueError(f"{what} belongs to language models: the loaded model is a {self.dit_name}")
 
     @property
     def final_norm(self):
@@ -564,11 +575,14 @@ class ModelSession:
         if self._dit is not None:
             from .stream import numel
             parts = self._dit["parts"]
-            return {"loaded": True, "source": self.source, "class": type(self.model).__name__, "device": self.device,
+            f = self._dit["family"]
+            video = {"video": True, "frames": f.frames, "fps": f.fps} if f.video else {}
+            return {**video, "loaded": True, "source": self.source, "class": type(self.model).__name__, "device": self.device,
                     "dtype": str(self.dtype).replace("torch.", ""), "n_layers": self.n_layers, "d_model": self.d_model,
                     "n_heads": self.n_heads, "n_kv_heads": None, "vocab": None, "params_M": round(numel(self.model) / 1e6, 1),
                     "kind": "dit", "text_encoder": Path(parts["text_encoder"]).name, "vae": Path(parts["vae"]).name,
-                    "blocks_on_gpu": self._dit["blocks_on_gpu"]}
+                    "blocks_on_gpu": self._dit["blocks_on_gpu"], "steps": self._dit["family"].steps,
+                    "guidance": self._dit["family"].guidance}
         if self.kind == "image_vae":
             from .image_vae import latent_shape
             return {"loaded": True, "source": self.source, "class": type(self.model).__name__, "device": self.device,
@@ -918,6 +932,10 @@ class ModelSession:
         found = None
         if site in ("resid_post", "resid_pre"):
             return L
+        if self._dit is not None and not obj_is_vision:
+            own = self._dit["family"].module(L, site)
+            if own is not None:
+                return own
         # Gemma 2/3/4 (its vision blocks too), OLMo 2: a norm follows attention and the MLP, and ITS output is what gets
         # added to the residual
         post = first(L, ("post_feedforward_layernorm", "post_mlp_layernorm"))
@@ -930,15 +948,11 @@ class ModelSession:
         elif site == "attn_heads":     # input of the attention output projection: (.., n_heads*head_dim)
             att = first(L, ("self_attn", "attn", "attention"))
             vis = obj_is_vision                                                        # vision: InternVL's projection_layer, Qwen-VL's attn.proj
-            if self._dit is not None and not vis:
-                return att.to_out[0]
             found = att is not None and first(att, ("o_proj", "c_proj", "dense", "out_proj") + (("projection_layer", "proj") if vis else ()))
             if vis and not found:
                 raise ValueError(f"this vision block ({type(L).__name__}) has no attention output projection (out_proj / projection_layer / proj / o_proj): "
                                  "its attention head outputs cannot be read or edited")
         elif site == "mlp_neurons":    # input of the MLP down projection: (.., d_mlp)
-            if self._dit is not None and not obj_is_vision:
-                return L.img_mlp.out
             mlp = first(L, ("mlp", "feed_forward", "block_sparse_moe", "moe"))
             found = getattr(L, "fc2", None) if mlp is None else first(mlp, ("down_proj", "c_proj", "dense_4h_to_h", "fc2", "w2", "linear_fc2"))
             if not found and hasattr(mlp, "experts"):
@@ -950,13 +964,15 @@ class ModelSession:
 
     @property
     def n_heads(self) -> int:
+        if self._dit is not None:
+            return self._dit["family"].heads(self.model)[0]
         return self.cfg.num_attention_heads
 
     @property
     def head_dim(self) -> int:
-        c = self.cfg
         if self._dit is not None:
-            return c.attention_head_dim
+            return self._dit["family"].heads(self.model)[1]
+        c = self.cfg
         try:
             hd = getattr(c, "head_dim", None)
         except Exception:                               # Gemma 4: head_dim varies per layer, so the global read raises

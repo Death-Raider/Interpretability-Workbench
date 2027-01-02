@@ -4,6 +4,9 @@ entry and detach on exit, so no reload is ever needed.
 
 Sites: resid_pre | resid_post | attn_out | mlp_out (per decoder layer).
 
+Video transformers (docs/PLAN_1.5.md) hold picture tokens only ("image" = "all", "text" is refused) and have the site
+cross_out, what cross-attention adds.
+
 Positions (absolute token indices, so they stay correct with a KV cache):
   "all"    every token, prompt and generated
   "last"   the last token of every forward call (= every generated token)
@@ -13,7 +16,8 @@ Positions (absolute token indices, so they stay correct with a KV cache):
 Image UNets (docs/PLAN_1.2.md): a feature map (B, C, H, W) is edited as (B, H*W, C), positions are flat indices
 (row * W + col) or "all", and Intervention.steps limits an item to some denoising steps.
 Image VAEs (docs/PLAN_1.3.1.md) use the same, without steps; a one-frame map (B, C, 1, H, W) is treated as (B, C, H, W).
-Text-to-image transformers (docs/PLAN_1.4.md): tokens are [prompt | picture]; positions are "all", "text", "image" or
+Text-to-image transformers (docs/PLAN_1.4.md): tokens are [prompt | picture] (a model that holds them the other way
+round is reordered at the hooks, so nothing outside sees it); positions are "all", "text", "image" or
 numbers in the joined sequence of the cond call (in the uncond call a picture number means the same picture token and
 prompt numbers are skipped). Intervention.steps applies.
 
@@ -86,7 +90,11 @@ UNET_KINDS = ("add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "pat
 DIT_KINDS = ("add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "set_vec", "ablate_heads", "weight_edit",
              "weight_mask", "bypass")
 # where each site sits inside a layer (mlp_in = between attn_out and mlp_out)
-SITE_ORDER = {"resid_pre": 0, "attn_out": 2, "mlp_in": 3, "mlp_out": 4, "resid_post": 5}
+SITE_ORDER = {"resid_pre": 0, "attn_out": 2, "cross_out": 2.5, "mlp_in": 3, "mlp_out": 4, "resid_post": 5}
+
+
+NO_TEXT_POSITIONS = ("positions 'text' does not exist on a video transformer: the prompt is not in the stream, it enters "
+                     "every block through cross-attention (site cross_out)")
 
 
 def site_order(layer: int, site: str) -> tuple[int, int]:
@@ -227,9 +235,11 @@ class HookManager:
 
     def _dit_positions(self, spec, T: int, device) -> torch.Tensor:
         text = self._text
+        if spec == "text" and self.s._dit["family"].video:
+            raise ValueError(NO_TEXT_POSITIONS)
         if isinstance(spec, str):
             if spec not in ("all", "text", "image"):
-                raise ValueError(f"positions {spec!r} is for language models: on a text-to-image transformer use all, "
+                raise ValueError(f"positions {spec!r} is for language models: on a {self.s.dit_name} use all, "
                                  "text, image or token numbers")
             at = torch.arange(T, device=device)
             return torch.ones(T, dtype=torch.bool, device=device) if spec == "all" else (at < text if spec == "text" else at >= text)
@@ -492,11 +502,20 @@ class HookManager:
             fn = self._skip_part(fn, self.s.layers[layer].meta["skip_ch"])
         if site not in self.s.VIS_SITES and site not in self.s.PROJ_SITES:
             fn = self._batched(fn)
+        if self.s.kind == "dit" and self.s._dit["family"].picture_first:
+            fn = self._prompt_first(fn)
         if self.s.has_units:
             fn = self._one_frame(fn)
         if site in ("block_in", "res_neurons", "skip_in", "resid_pre", "attn_heads", "mlp_neurons", "mlp_in", "vis_resid_pre", "vis_mlp_in", "vis_mlp_neurons", "vis_attn_heads"):
             return mod.register_forward_pre_hook(self._pre_hook(fn), with_kwargs=True)
         return self._output_hook(mod, self._post_hook(fn))
+
+    def _prompt_first(self, fn):
+        """A model whose tokens are [picture | prompt]: give fn (B, T, d) as [prompt | picture] and put the result back."""
+        def wrapped(h):
+            new = fn(torch.roll(h, self._text, 1))
+            return None if new is None else torch.roll(new, -self._text, 1)
+        return wrapped
 
     @staticmethod
     def _one_frame(fn):
@@ -759,9 +778,8 @@ class HookManager:
     def _offset_hook(self):
         if self.s.kind == "dit":                           # hidden_states are picture latents, not token ids
             def dit_hook(module, args, kwargs):
-                emb = kwargs.get("encoder_hidden_states")
                 self._offset, self._batch, self._img = 0, 1, None
-                self._text = (emb if emb is not None else args[1]).shape[1]
+                self._text = self.s._dit["family"].text_len(args, kwargs)
                 return None
             return dit_hook
         if self.s.has_units:                               # args[0] is a picture or latent, not token ids
@@ -821,7 +839,7 @@ class HookManager:
         if self.s.kind == "dit":
             other = sorted({i.kind for i in ivs if i.kind not in DIT_KINDS})
             if other:
-                raise ValueError(f"{', '.join(other)} does not work on a text-to-image transformer")
+                raise ValueError(f"{', '.join(other)} does not work on a {self.s.dit_name}")
         self._cond_len = cond_len
         handles = [self.s.model.register_forward_pre_hook(self._offset_hook(), with_kwargs=True)]
         self._prompt_len = prompt_len if prompt_len is not None else 10 ** 9

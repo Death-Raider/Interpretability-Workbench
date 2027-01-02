@@ -46,11 +46,13 @@ class ToolSpec:
     long: bool = False          # run in background as a job
     needs_model: bool = True    # hold the model lock while running
     kinds: tuple | None = ("lm",)   # model kinds it works on ("lm" covers vision-language); None = any
+    video: bool | None = None       # kind "dit": True = video models only, False = image models only, None = both
 
     def schema(self) -> dict:
         return {"name": self.name, "group": self.group, "title": self.title, "desc": self.desc,
                 "long": self.long, "needs_model": self.needs_model,
                 "kinds": None if self.kinds is None else list(self.kinds),
+                **({} if self.video is None else {"video": self.video}),
                 "schema": self.Inputs.model_json_schema()}
 
     def check_kind(self):
@@ -58,19 +60,23 @@ class ToolSpec:
         kind = SESSION.kind
         if kind == "file" and self.kinds is not None and "file" not in self.kinds:
             raise SESSION.view_only(self.title)
+        if kind == "dit" and self.video is not None and SESSION._dit["family"].video != self.video:
+            raise ValueError(f"{self.title} makes videos; the loaded model makes pictures: use Text to image" if self.video else
+                             f"{self.title} makes pictures; the loaded model makes videos: use Text to video")
         if self.kinds is None or SESSION.model is None or ("lm" if kind == "vlm" else kind) in self.kinds:
             return
         on = "language models" if "lm" in self.kinds else "image UNets" if "unet" in self.kinds else \
             "image VAEs" if "image_vae" in self.kinds else \
-            "text-to-image transformers" if "dit" in self.kinds else "open model files"
-        got = {"unet": "an image UNet", "image_vae": "an image VAE", "dit": "a text-to-image transformer"}.get(kind, "a language model")
+            ("text-to-video transformers" if self.video else "text-to-image transformers") if "dit" in self.kinds else "open model files"
+        got = f"a {SESSION.dit_name}" if kind == "dit" else \
+            {"unet": "an image UNet", "image_vae": "an image VAE"}.get(kind, "a language model")
         raise ValueError(f"{self.title} works on {on}; the loaded model is {got}")
 
 
 def tool(name: str, group: str, title: str, desc: str, Inputs: type[BaseModel],
-         long: bool = False, needs_model: bool = True, kinds: tuple | None = ("lm",)):
+         long: bool = False, needs_model: bool = True, kinds: tuple | None = ("lm",), video: bool | None = None):
     def deco(fn):
-        TOOLS[name] = ToolSpec(name, group, title, desc, Inputs, fn, long, needs_model, kinds if needs_model else None)
+        TOOLS[name] = ToolSpec(name, group, title, desc, Inputs, fn, long, needs_model, kinds if needs_model else None, video)
         return fn
     return deco
 

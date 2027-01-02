@@ -21,7 +21,7 @@ function topBar() {
   b.classList.toggle('loaded', !!m?.loaded);
   $('status-line').title = m?.kind === 'file' ? fileFacts(m).join(' · ') : '';
   $('status-line').textContent = !m?.loaded ? '' : m.kind === 'file' ? fileFacts(m).join(' · ') : m.kind === 'unet' ? `${m.n_layers} units · ${[m.sample_size].flat()[0]}x${[m.sample_size].flat().at(-1)} · ${m.device} · ${m.dtype}`
-    : m.kind === 'dit' ? `text to image · ${m.n_layers} blocks · d ${m.d_model}${m.blocks_on_gpu == null ? '' : ` · ${m.blocks_on_gpu} on the GPU`} · ${m.device} · ${m.dtype}`
+    : m.kind === 'dit' ? `text to ${m.video ? 'video' : 'image'} · ${m.n_layers} blocks · d ${m.d_model}${m.blocks_on_gpu == null ? '' : ` · ${m.blocks_on_gpu} on the GPU`} · ${m.device} · ${m.dtype}`
     : m.kind === 'image_vae' ? `image VAE · ${m.n_layers} blocks · ${m.latent_channels} latent channels · ${m.device} · ${m.dtype}`
     : `${m.n_layers} layers · d ${m.d_model} · ${m.device} · ${m.dtype}`;
   const running = store.state.jobs.filter(j => j.status === 'running').length;

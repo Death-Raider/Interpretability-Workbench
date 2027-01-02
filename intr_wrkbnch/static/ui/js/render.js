@@ -186,11 +186,18 @@ function carried(name, value, cls) {
  *  Any other model: the schema as it is. */
 function forKind(tool) {
   const props = tool.schema?.properties || {}, s = store.state.structure;
+  if (modelKind() === 'dit' && ['text_to_image', 'dit_block_scan'].includes(tool.name) && s?.model) {     // the model's own defaults
+    const out = {...props};
+    if (s.model.video) for (const k of ['guidance', 'negative']) if (out[k]) out[k] = {...out[k], hidden: true, default: k === 'guidance' ? s.model.guidance : ''};     // no uncond call
+    if (out.guidance && s.model.guidance != null) out.guidance = {...out.guidance, default: s.model.guidance};
+    if (tool.name === 'text_to_image' && s.model.steps) out.steps = {...out.steps, default: s.model.steps};
+    return out;
+  }
   if (modelKind() === 'dit' && tool.name === 'stack_add' && s?.sites) {       // its own sites, token positions and denoising steps
     const out = {...props};
     if (out.site) out.site = {...out.site, enum: Object.keys(s.sites), default: 'resid_post'};
     if (out.layers) out.layers = {...out.layers, default: '0', description: `block 0-${s.layers.length - 1}, e.g. 14 | 20-27 | all`};
-    if (out.positions) out.positions = {...out.positions, description: 'all | text (prompt) | image (picture) | numbers: click a square of the picture to add its number'};
+    if (out.positions) out.positions = {...out.positions, description: s.model?.video ? 'all | image (the video) | numbers: click a square of the front frame to add its number (the prompt is not in the stream)' : 'all | text (prompt) | image (picture) | numbers: click a square of the picture to add its number'};
     if (out.steps) out.steps = {...out.steps, only_kind: undefined, description: 'denoising steps, e.g. 6-11 (blank = all)'};
     return out;
   }

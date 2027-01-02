@@ -26,7 +26,7 @@ INTRO = ROOT / "docs" / "tools_intro.md"
 OUT = ROOT / "docs" / "TOOLS.md"
 
 MODEL_WORDS = {"lm": "language models (vision-language too)", "unet": "image UNets",
-               "image_vae": "image VAEs", "dit": "text-to-image transformers", "file": "model files"}
+               "image_vae": "image VAEs", "dit": "text-to-image and text-to-video transformers", "file": "model files"}
 CHOICE_WORDS = {"datasets": "datasets loaded in the workbench", "uploads": "files you uploaded",
                 "directions": "saved vectors and SAE feature directions", "layers": "layers of the loaded model",
                 "sites": "sites of the loaded model", "builtins": "built-in items", "parts": "parts of the loaded model",
@@ -180,7 +180,9 @@ def tool_block(name: str, spec, note: dict) -> list[str]:
     props = schema.get("properties", {})
     required = set(schema.get("required", []))
     models = "no model" if not spec.needs_model else (
-        "any model" if spec.kinds is None else ", ".join(MODEL_WORDS.get(k, k) for k in spec.kinds))
+        "any model" if spec.kinds is None else ", ".join(
+            MODEL_WORDS.get(k, k) if k != "dit" or spec.video is None else f"text-to-{'video' if spec.video else 'image'} transformers"
+            for k in spec.kinds))
     runs = "background job (progress bar; cancel it from the app or Ctrl+C in code)" if spec.long else "quick"
     out = [f"### `{name}`: {spec.title}", "",
            f"**In the app:** {spec.group} > {spec.title} · **Works on:** {models} · **Runs:** {runs} · "

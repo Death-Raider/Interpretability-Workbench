@@ -1792,7 +1792,7 @@ HELP["text_to_image"] = r"""
 """
 
 HELP["dit_step_lens"] = r"""
-**What it does.** At chosen steps, decodes the clean picture the model predicts from the noisy one, and measures how far each prediction is from the final one.
+**What it does.** At chosen steps, decodes the clean picture (or video) the model predicts from the noisy one, and measures how far each prediction is from the final one.
 
 **When to use it**
 - Seeing when shapes and colours get decided.
@@ -1802,11 +1802,11 @@ HELP["dit_step_lens"] = r"""
 - `prompt`: blank = the last picture; with a prompt a new one is made first.
 - `at`: the steps, for example `0,3,8-11`.
 
-**How to read the output.** Left to right from noisy to finished. The curve is the RMS distance of each predicted latent from the final one.
+**How to read the output.** Left to right from noisy to finished; on a video model one strip of frames per step. The curve is the RMS distance of each predicted latent from the final one.
 """
 
 HELP["word_maps"] = r"""
-**What it does.** For every token of the prompt, shows how much each part of the picture looks at it: the attention weight, mean over heads and over the chosen blocks and steps.
+**What it does.** For every token of the prompt, shows how much each part of the picture looks at it: the attention weight, mean over heads and over the chosen blocks and steps. On a video model the weight is that of cross-attention, and each map shows the latent frames side by side.
 
 **When to use it**
 - Seeing which part of the picture can draw on which word.
@@ -1832,6 +1832,40 @@ HELP["dit_block_scan"] = r"""
 - `confirm`: off makes one picture and gives a time estimate; tick it to scan.
 
 **How to read the output.** Heatmap: blocks (down) against parts of the run (across); bright = switching it off changes the picture a lot. It runs on top of the active Stack. One seed and one prompt: check another before drawing conclusions.
+"""
+
+
+HELP["text_to_video"] = r"""
+**What it does.** Starts from seeded noise and runs the video transformer for `steps` steps under the active Stack until a short video comes out. With an active Stack it also makes the plain video from the same noise.
+
+**When to use it**
+- The first run after loading a text-to-video transformer. The newest video is kept: it is what the model view, **Step lens**, **Word maps** and **Frame maps** show.
+- Seeing what an edit does to the video.
+
+**Inputs that matter**
+- `prompt`: what should happen. This model takes no negative prompt and no guidance.
+- `size`, `frames`: 256 px and 17 frames is the quick setting; more of either is slower.
+- `steps`: the model is made for 8.
+- `seed`: same values = same video.
+- `compare_stack`: also make the plain video.
+
+**How to read the output.** A strip of at most 9 frames, each with its number. With a Stack: plain above, edited below, then |difference| (scaled so the largest change is white) and the RMS difference of every frame. The sound the model also makes is thrown away.
+
+**Next step.** `word_maps` to see where the video looks at each word.
+"""
+
+HELP["frame_maps"] = r"""
+**What it does.** For each block, shows how much each latent frame looks at each latent frame in self-attention (mean over heads, the frame's tokens and the chosen steps). A latent frame holds 8 frames; the first holds frame 0 alone.
+
+**When to use it**
+- Seeing which blocks tie the frames together and which work inside one frame.
+- Finding blocks to switch off when you study motion.
+
+**Inputs that matter**
+- `blocks`: for example `8-20`; blank = all.
+- `at`: steps; blank = 3 spread over the run. One model call per step.
+
+**How to read the output.** In a map the row looks at the column, and each row adds up to 1. The second map has one line per block. The table gives the share a frame puts on itself, and what the later frames put on the first. Attention shows where information could come from, not that it caused anything.
 """
 
 
@@ -1863,7 +1897,11 @@ Load the VAE of an image model (`AutoencoderKL`, `AutoencoderKLFlux2`, `Autoenco
 
 ## Text-to-image transformers
 
-Load a Qwen-Image 2.1 transformer file with its text encoder and VAE beside it. The layers are its blocks: **Text to image**, **Step lens**, **Word maps** and **Block scan**, and Stack edits on the blocks, which can be limited to some steps. The language-model tools are hidden for it.
+Load a Qwen-Image 2.1 or MOSS-Image transformer file with its text encoder and VAE beside it. The layers are its blocks: **Text to image**, **Step lens**, **Word maps** and **Block scan**, and Stack edits on the blocks, which can be limited to some steps. The language-model tools are hidden for it.
+
+## Text-to-video transformers
+
+Load an LTX 2.5 transformer file with its text encoder and video VAE beside it. It works like a text-to-image transformer with one more axis, time: **Text to video**, **Step lens**, **Word maps**, **Frame maps** and **Block scan**. The prompt is not in the stream: it enters every block through cross-attention (Stack site `cross_out`), so positions are `all` or token numbers, counted latent frame by latent frame, row by row.
 
 ## One example, end to end
 
