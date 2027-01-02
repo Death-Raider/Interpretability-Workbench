@@ -156,7 +156,7 @@ function modelBody(m) {
     : m.kind === 'image_vae' ? [['source', shortModel(m.source)], ['class', m.class], ['kind', 'image VAE'], ['blocks', m.n_layers], ['latent', `${m.latent_channels} channels`], ['channels', `up to ${m.d_model}`],
     ['params', m.params_M != null ? `${m.params_M} M` : null], ['device', m.device], ['dtype', m.dtype]]
     : m.kind === 'unet' ? [['source', shortModel(m.source)], ['class', m.class], ['units', m.n_layers], ['channels', `up to ${m.d_model}`], ['picture', `${[m.sample_size].flat()[0]} px · ${m.in_channels} ch`],
-    ['scheduler', m.scheduler], ['params', m.params_M != null ? `${m.params_M} M` : null], ['device', m.device], ['dtype', m.dtype]]
+    [m.text ? 'trained with' : 'scheduler', m.scheduler], ['params', m.params_M != null ? `${m.params_M} M` : null], ['device', m.device], ['dtype', m.dtype]]
     : [['source', shortModel(m.source)], ['class', m.class], ['layers', m.n_layers], ['d_model', m.d_model], ['heads', `${m.n_heads} (${m.n_kv_heads} kv)`],
     ['vocab', m.vocab], ['params', m.params_M != null ? `${m.params_M} M` : null], ['device', m.device], ['dtype', m.dtype]];
   return `<button class="main modelbtn" data-act="go" data-id="model" data-sel="model" title="${esc(m.source)}"><dl class="kv num">${

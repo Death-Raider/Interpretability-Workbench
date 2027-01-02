@@ -83,6 +83,7 @@ export function parseId(id) {
   const [kind, a, ...rest] = String(id).split(':');
   if (kind === 'mod') return {kind, layer: +a, path: rest.join(':')};
   if (kind === 'resid') return {kind, layer: +a};
+  if (kind === 'part') return {kind, part: a, i: rest.length ? +rest[0] : null};     // 'part:text', 'part:vae:3' (js/parts.js)
   if (kind === 'vis') return {kind, vl: +a, path: rest.join(':')};      // vision-encoder block (VLMs): 'vis:5' or 'vis:5:self_attn.q_proj'; 'vproj' = the projector
   if (['iv', 'art', 'run'].includes(kind)) return {kind, id: +a};
   if (kind === 'tool') return {kind, name: a};
@@ -108,6 +109,7 @@ export function stepsText(steps) {
 }
 export const stackSite = iv => iv.kind === 'expert_scale' && iv.params?.expert != null ? `expert ${iv.params.expert}` : iv.site;
 export function stackWhere(iv) {
+  if (iv.part) return `${iv.part === 'text' ? 'T' : 'VAE '}${[].concat(iv.layer).join(',')}`;       // layer numbers count inside a part
   if (hasUnits(store.state.structure)) {                                     // a UNet's "layers" are named units: D1.0, M.0, U3.2
     const m = /^model\.layers\.(\d+)\./.exec(iv.params?.module || iv.params?.param || '');
     return (m ? [+m[1]] : [].concat(iv.layer ?? [])).map(i => unitOf(i)?.label ?? `unit ${i}`).join(',');

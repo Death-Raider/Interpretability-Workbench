@@ -66,3 +66,11 @@
   .un-steps .un-read { min-width: 0; font-size: var(--fs-xs); }
   .un-steps .ov-seg button { font-size: var(--fs-xs); padding-left: 6px; padding-right: 6px; min-width: 0; }
 }
+
+/* the text encoder and the VAE decoder (js/parts.js), in the U view and in the transformer view */
+.sl.ext.part { white-space: pre; text-align: center; line-height: 1.25; cursor: pointer; }
+.sl.ext.part.head { border-color: var(--accent); }
+.sl.ext.part.cl-steer { border-color: var(--steer); } .sl.ext.part.cl-modified { border-color: var(--modified); } .sl.ext.part.cl-ablate { border-color: var(--ablate); } .sl.ext.part.cl-mixed { border-color: var(--text-2); }
+.sl.wire.part-note { max-width: 260px; white-space: normal; text-align: center; }
+.insp button.part-mod { display: block; text-align: left; font-size: var(--fs-s); }
+.insp button.part-mod[aria-pressed=true] { color: var(--accent); }

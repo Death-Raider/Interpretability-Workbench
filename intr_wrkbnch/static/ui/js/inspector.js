@@ -8,6 +8,7 @@ import {mountMatrix, mountSphere} from './rotview.js';
 import {weightView} from './wview.js';
 import {outputView} from './outview.js';
 import {buildUnit} from './unet.js';
+import {buildPart} from './parts.js';
 import {buildImgUnit, buildLatent} from './imgvae.js';
 import {buildFileBlock, buildFileInfo} from './modelfile.js';
 import {buildTutorialPanel, buildLearnPanel, lessonButtons} from './tutorial.js';
@@ -95,7 +96,7 @@ function closeWin(w) {
 function place(w) {
   const sc = document.getElementById('scene')?.getBoundingClientRect() ?? {left: 0, top: 0, right: innerWidth, bottom: innerHeight};
   const area = {l: sc.left + 4, t: Math.max(sc.top, 0) + 4, r: sc.right - 4, b: Math.min(sc.bottom, innerHeight) - 4};
-  const est = Math.min(380, area.b - area.t), rect = store.anchorOf?.(w.key) ?? null;
+  const est = Math.min(380, area.b - area.t), rect = store.partAnchor?.(w.key) ?? store.anchorOf?.(w.key) ?? null;
   const clampT = t => Math.max(area.t, Math.min(t, area.b - est));
   let pos = null;
   if (rect && !w.el.classList.contains('big')) {       // free space is the top-left / bottom-right corner: take the one farther from the object
@@ -125,7 +126,7 @@ function place(w) {
 function makeRoom(w) {
   if (w.el.classList.contains('big') || innerWidth <= 760 || !w.body.querySelector('.insp-tensor, .ov')) return;
   const sc = document.getElementById('scene')?.getBoundingClientRect() ?? {top: 0, bottom: innerHeight}, l = w.el.offsetLeft, t = w.el.offsetTop, bottom = Math.min(sc.bottom, innerHeight) - 12;
-  const rect = store.anchorOf?.(w.key) ?? null, beside = !rect || l + WIDTH < rect.left || l > rect.right;
+  const rect = store.partAnchor?.(w.key) ?? store.anchorOf?.(w.key) ?? null, beside = !rect || l + WIDTH < rect.left || l > rect.right;
   let top = Math.max(sc.top + 12, bottom - 720);
   if (!beside && rect.bottom + 12 <= t) top = Math.max(top, rect.bottom + 12);
   if (top >= t) return;
@@ -174,6 +175,7 @@ async function build(w) {
     else if (p.kind === 'model' && st().model?.kind === 'file' && st().structure?.kind === 'file') buildFileInfo(w, {section, setTitle, kv, actions, weightView});
     else if (p.kind === 'vis' || p.kind === 'vproj') buildVision(w, key);
     else if (p.kind === 'iv') buildIv(w, p.id);
+    else if (p.kind === 'part') await buildPart(w, p, {section, setTitle, kv, actions, weightView}, live);
     else if (p.kind === 'art') buildArt(w, p.id);
     else if (p.kind === 'tool') buildTool(w, p.name);
     else if (p.kind === 'model') buildModelInfo(w);
@@ -596,7 +598,7 @@ function buildIv(w, id) {
   apply.onclick = async () => {
     const changes = dirty().map(i => `${i.name}: ${i.dataset.live || '(blank)'} → ${i.value || '(blank)'}`);
     if (!await confirmDialog(`Apply changes to edit #${id}?`, `${changes.join('; ')}. A new edit is added with these values (enabled, at the end of the stack); only after the server confirms it, edit #${id} is removed.`, 'Apply', false)) return;
-    const inputs = {kind: live.kind, site: live.site};
+    const inputs = {kind: live.kind, site: live.site, ...(live.part ? {part: live.part} : {})};
     form.querySelectorAll('[data-live]').forEach(i => { inputs[i.name] = i.value; });
     apply.disabled = true;
     try {
@@ -905,6 +907,7 @@ export function initInspector(container) {
     }
     if (wasUnits !== (hasUnits(st) && st.kind)) for (const w of wins.filter(w => /^(mod|resid):\d+/.test(w.key))) closeWin(w);      // text layers, UNet units and image VAE blocks share ids
     wasUnits = hasUnits(st) && st.kind;
+    wins.filter(w => w.key?.startsWith('part:')).forEach(closeWin);            // the parts of the model before
     if (st?.kind !== 'image_vae') wins.filter(w => w.key?.startsWith('latent:')).forEach(closeWin);
     const nVis = st?.vision?.n_layers | 0, nL = st?.layers?.length | 0;
     for (const w of wins.filter(w => /^(vis|vproj)/.test(w.key) && !nVis)) closeWin(w);                      // the new model has no vision encoder: its vision windows have nothing to show
