@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
+from types import SimpleNamespace
 
 import torch
 from pydantic import Field
@@ -47,9 +48,9 @@ def _start(inp, prompt: str, ctx) -> tuple[PI.Shot, PI.Measure]:
     return shot, PI.Measure(shot.run, parse_steps(inp.record), inp.region, inp.use_stack)
 
 
-def _again(inp, prompt: str, ivs: list) -> PI.Shot:
+def _again(inp, prompt: str, ivs: list, live=None) -> PI.Shot:
     return PI.render(_prompt(prompt), seed=inp.seed, steps=inp.steps or None, size=inp.size or None,
-                     guidance=None if inp.guidance < 0 else inp.guidance, use_stack=inp.use_stack, extra=ivs)
+                     guidance=None if inp.guidance < 0 else inp.guidance, use_stack=inp.use_stack, extra=ivs, live=live)
 
 
 def _names() -> list[str]:
@@ -134,6 +135,18 @@ def _two_prompts(inp, ctx, site: str):
     return layers, shot, m, other, pairs, caps, pred_a, den, note
 
 
+def _patched(inp, m: PI.Measure, other, layer: int, site: str) -> PI.Shot:
+    """Picture B with A's activation at one layer at every step. A is run live on the latents the patched run has reached:
+    those of the plain B run drift away from them. Only the call with the prompt is patched: the other one has B's negative
+    prompt, which is A's too, so what it holds is already A's."""
+    def live(s: int, x: torch.Tensor) -> list:
+        if SESSION.kind == "dit":                       # (1, tokens, channels) -> (channels, h, w)
+            x = x[0].T.reshape(-1, *m.grid)
+        now = SimpleNamespace(**{**vars(other), "xs": {s: x.float().cpu()}})
+        return [_patch(layer, site, m.at(s, [(layer, site)], run=now)[0][(layer, site)], s, m)]
+    return _again(inp, inp.corrupt, [], live)
+
+
 def _recovery(m: PI.Measure, l: int, site: str, s: int, h: torch.Tensor, pred_a: dict, den: float) -> tuple[float, float]:
     """(1 - |patched - A|^2 / |B - A|^2, change of the prediction) of one layer patched at one step."""
     pred = m.at(s, extra=[_patch(l, site, h, s, m)])[1]
@@ -159,8 +172,7 @@ def activation_patching(inp, ctx) -> dict:
     inner = [i for i, l in enumerate(layers) if l != SESSION.n_layers - 1] or [0]
     best = layers[max(inner, key=lambda i: total[i])]
     ctx.log(f"making the picture with layer {names[best]} patched at every step ...")
-    ivs = [_patch(best, site, m.at(s, [(best, site)], run=other)[0][(best, site)], s, m) for s in range(len(m.run.timesteps))]
-    patched, shot_a = _again(inp, inp.corrupt, ivs), _again(inp, inp.clean, [])
+    patched, shot_a = _patched(inp, m, other, best, site), _again(inp, inp.clean, [])
     to_a, b_to_a = PI.change(patched.picture, shot_a.picture), PI.change(shot.picture, shot_a.picture)
     y = [names[l] for l in layers]
     fig = _heat(rec, m.steps, y, f"Activation patching ({site}): share of the way from B to A", "step", "layer")
@@ -220,7 +232,8 @@ def attribution_patching(inp, ctx) -> dict:
         true = _recovery(m, l, site, s, caps[s][(l, site)], pred_a, den[s])[0]
         verify.append({"layer": l, "step": s, "estimate": v, "actual": true})
     said = "; ".join(f"{names[r['layer']]} step {r['step']}: {r['estimate']:.3f} -> {r['actual']:.3f}" for r in verify)
-    return {"text": "Estimated recovery = (activation from A - activation from B) x gradient of the recovery at B."
+    return {"text": "Estimated recovery = (activation from A - activation from B) x gradient of the recovery at B: a first-order "
+                    "value, right for small effects and about twice the real recovery for a patch that goes nearly all the way."
                     + (f" Verified (estimate -> actual): {said}." if verify else "") + note,
             "table": P.table(["layer", "step", "estimate", "actual (true patch)"],
                              [[names[r["layer"]], r["step"], round(r["estimate"], 4), round(r["actual"], 4)] for r in verify]),

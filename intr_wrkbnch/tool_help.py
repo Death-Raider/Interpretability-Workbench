@@ -384,6 +384,8 @@ HELP["attention"] = r"""
 
 **Pitfall.** Attention weights show where a head reads from, not what it writes. A head with a striking pattern can still be unimportant; confirm with `head_ablation_scan`.
 
+**On image models.** Pick a `place` (row,col on the layer's grid, blank = the centre) and see where the picture looks from there: one map per head plus the mean, over the finished picture, at one denoising step (`record`). `layer` -1 = the last layer with self-attention. For attention to words use `word_maps`.
+
 **Next step.** `head_ablation_scan`, `circuit_graph`.
 """
 
@@ -403,6 +405,8 @@ HELP["layer_stats"] = r"""
 - attn_out / mlp_out norms: how much each block writes.
 - Cosine between consecutive residuals: close to 1 means the layer barely changes the direction.
 - With a single prompt you also get a layer x position heatmap; the position-0 column is the massive-activation token.
+
+**On image models.** The mean size of each layer's output at each recorded step, as a heatmap and a table. A wider UNet unit is bigger by itself: compare a unit with itself across steps.
 
 **Next step.** `steer_sweep` or `make_direction` at a layer with enough room.
 """
@@ -461,6 +465,8 @@ HELP["activation_pca_3d"] = r"""
 
 **How to read the output.** Each plot title gives the variance explained by the 3 components. Tight, separated clouds mean the property is linearly dominant at that layer; overlapping clouds mean it is not in the top directions (it can still be linearly decodable in a lower one). PCA is fitted per layer, so axes are not comparable between plots.
 
+**On image models.** Each place of each prompt's picture is one point, coloured as the finished picture is there. Places of similar content that lie together show what the layer separates. `layers` blank = the middle one.
+
 **Next step.** `make_direction` for a direction that separates the clouds, or `layer_trajectory_3d`.
 """
 
@@ -479,6 +485,8 @@ HELP["layer_trajectory_3d"] = r"""
 **How to read the output.** A path that is far from the others early has an input-specific representation; paths that merge show the model treating prompts alike. For `compare_stack`, the distance plot is zero before the edit's layer and then grows; the last-layer distances are printed. If the stack is empty the two paths coincide and a log line says so. In the 3D scene, all layers of a run share one scale, so prompts that are nearly the same at early layers lie together there. The **each layer** switch in the "Above the model" list blows every layer up to its own spread: it shows the arrangement, not the size of the gap.
 
 **Pitfall.** PCA is fitted jointly over all points of all prompts and only about 3 dimensions are shown; distance in the plot is not distance in the model.
+
+**On image models.** Follows one `place` of the picture for each prompt, through the layers or (`along` = steps) through the denoising steps at one `layer`. On a UNet only layers of one width and grid are drawn together.
 
 **Next step.** `logit_lens` or `edit_effect` on the same prompt.
 """
@@ -908,7 +916,7 @@ HELP["attribution_patching"] = r"""
 
 **Next step.** Confirm the top cells with `activation_patching`, then `head_ablation_scan`.
 
-**On image models.** UNets only, as a gradient estimate of the same recovery, layer by step. A compressed transformer has no gradients, so it says to use activation_patching.
+**On image models.** UNets only, as a gradient estimate of the same recovery, layer by step. The estimate is first-order: right for small effects and about twice the real recovery for a patch that goes nearly all the way. A compressed transformer has no gradients, so it says to use activation_patching.
 """
 
 HELP["head_ablation_scan"] = r"""
@@ -2117,6 +2125,8 @@ HELP["save_trajectories"] = r"""
 **How to read the output.** The text lists what went in; the artifact's metadata has the item names and kinds. Nothing is recomputed: the set is a copy of the run data.
 
 **Pitfall.** The set holds a copy; deleting the artifact does not delete the runs.
+
+**On image models.** Trajectories of image models are saved the same way.
 
 **Next step.** Show it in the scene (eye in the library) next to a new run.
 """

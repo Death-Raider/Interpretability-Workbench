@@ -10,9 +10,12 @@ from ..core import datasets as DS
 from ..core import plots as P
 from ..core.gen import format_prompt, target_logprob
 from ..core.hooks import STACK
+from ..core import picture_acts as PA
+from ..core.picture_form import KINDS, LM, PICTURE, _PictureIn
 from ..core.registry import tool
 from ..core.session import SESSION
 from ..core.vectors import resolve_direction
+from . import view_pictures as VP
 
 
 def _tok(i: int) -> str:
@@ -108,17 +111,25 @@ def logit_lens(inp: LensIn, ctx):
 # =====================================================================================
 # 2. attention
 # =====================================================================================
-class AttnIn(BaseModel):
-    prompt: str = Field("The quick brown fox jumps over the lazy dog", json_schema_extra={"multiline": True})
-    chat: bool = False
-    layer: int = 14
+class AttnIn(_PictureIn):
+    prompt: str = Field("The quick brown fox jumps over the lazy dog",
+                        json_schema_extra={"multiline": True, "picture_default": "a photo of a cat"})
+    chat: bool = Field(False, json_schema_extra=LM)
+    layer: int = Field(14, json_schema_extra={"picture_default": -1})
     heads: str = Field("all", description="'all' or e.g. 0,3,5 (max 16 plotted)")
     use_stack: bool = True
+    place: str = Field("", description="the place to look from: row,col on the layer's grid (blank = the centre)",
+                       json_schema_extra=PICTURE)
+    record: str = Field("", description="the one denoising step to look at (blank = the middle of the run)",
+                        json_schema_extra=PICTURE)
 
 
 @tool("attention", "Inspect", "Attention maps",
-      "The model's own attention weights (query rows x key columns) for chosen heads of one layer.", AttnIn)
+      "The model's own attention weights for chosen heads of one layer. Image models: where one place of the picture looks, "
+      "as a map per head over the picture (layer -1 = the last one with attention).", AttnIn, kinds=KINDS)
 def attention(inp: AttnIn, ctx):
+    if PA.is_picture_model():
+        return VP.attention(inp, ctx)
     n = SESSION.n_layers
     layer = inp.layer % n if inp.layer < 0 else inp.layer
     if not 0 <= layer < n:
@@ -162,21 +173,26 @@ def attention(inp: AttnIn, ctx):
 # =====================================================================================
 # 3. layer stats
 # =====================================================================================
-class StatsIn(BaseModel):
-    prompt: str = Field("The capital of France is", json_schema_extra={"multiline": True},
+class StatsIn(_PictureIn):
+    prompt: str = Field("The capital of France is",
+                        json_schema_extra={"multiline": True, "picture_default": "a photo of a cat"},
                         description="used when dataset is blank")
     dataset: str = Field("", description="optional dataset (blank = use the prompt)",
-                         json_schema_extra={"optional": True, "choices": "datasets"})
-    n_texts: int = Field(20, description="first N texts of the dataset")
-    max_tokens: int = Field(128, description="truncate each dataset text")
-    chat: bool = False
-    exclude_first_token: bool = Field(True, description="drop position 0 from means (attention-sink token has a huge norm)")
+                         json_schema_extra={"optional": True, "choices": "datasets", **LM})
+    n_texts: int = Field(20, description="first N texts of the dataset", json_schema_extra=LM)
+    max_tokens: int = Field(128, description="truncate each dataset text", json_schema_extra=LM)
+    chat: bool = Field(False, json_schema_extra=LM)
+    exclude_first_token: bool = Field(True, description="drop position 0 from means (attention-sink token has a huge norm)",
+                                      json_schema_extra=LM)
     use_stack: bool = True
 
 
 @tool("layer_stats", "Inspect", "Layer statistics",
-      "Per layer: residual norm, attn/mlp update norms, cosine between consecutive residuals.", StatsIn, long=True)
+      "Per layer: residual norm, attn/mlp update norms, cosine between consecutive residuals. Image models: the size of each "
+      "layer's output per denoising step.", StatsIn, long=True, kinds=KINDS)
 def layer_stats(inp: StatsIn, ctx):
+    if PA.is_picture_model():
+        return VP.layer_stats(inp, ctx)
     n = SESSION.n_layers
     keys = [(0, "resid_pre")] + [(l, s) for l in range(n) for s in ("resid_post", "attn_out", "mlp_out")]
     texts = DS.texts(inp.dataset, inp.n_texts) if inp.dataset.strip() else [inp.prompt]

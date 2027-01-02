@@ -336,7 +336,7 @@ def test_stack_tool_and_saving(loaded):
 
 
 def test_text_tools_refuse_it(loaded):
-    for name in ("generate", "logit_lens", "attention"):
+    for name in ("generate", "logit_lens", "token_probs"):
         with pytest.raises(ValueError, match="text-to-image transformer"):
             registry.TOOLS[name].check_kind()
     assert tool("model_info")["table"]["rows"]

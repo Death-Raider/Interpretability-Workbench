@@ -80,10 +80,15 @@ def test_patching_the_last_layer_goes_all_the_way(model):
         assert 0 < part["total"][0] <= 1
 
 
-def test_guidance_patches_both_calls(model):
+def test_patched_picture_with_guidance(model):
+    """Every step of the patched picture takes A's activation on its own latents; the call without the prompt is left alone."""
     with_prompt(model)
-    got = tool("activation_patching", clean=A, corrupt=B, layers="0", **{**run(model), "guidance": 3.0})
-    assert got["data"]["patched_to_a"] >= 0
+    kw = {**run(model), "guidance": 3.0}
+    # prompts of one token count: on a transformer another count rounds differently in the last layers (a pixel level)
+    whole = tool("activation_patching", clean=A, corrupt="a red dog", layers=str(last()), **kw)["data"]
+    assert whole["patched_to_a"] == 0 and whole["b_to_a"] > 0                  # the last layer everywhere = picture A
+    same = tool("activation_patching", clean=B, corrupt=B, layers="0", **kw)["data"]
+    assert same["patched_to_a"] == 0                                           # A = B: exactly picture B
 
 
 def test_attribution_patching(model):
@@ -106,7 +111,7 @@ def test_attribution_patching(model):
     moved = m.at(s, extra=[Intervention("patch", l, "block_out", "all", {"source": source, "picture": True})])[1]
     den = m.parts(m.base[s], a)[0]
     true = 1 - m.parts(moved, a)[0] / den
-    assert true * res["verify"][0]["estimate"] > 0
+    assert true == pytest.approx(.01 * res["verify"][0]["estimate"], rel=.15)      # first-order: right for a small step
 
 
 def test_neuron_attribution(model):

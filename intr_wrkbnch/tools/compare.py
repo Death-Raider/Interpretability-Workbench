@@ -21,9 +21,12 @@ from ..core import db
 from ..core import plots as P
 from ..core.gen import forward
 from ..core.hooks import STACK
+from ..core import picture_acts as PA
+from ..core.picture_form import KINDS, LM, PICTURE, _PictureIn
 from ..core.registry import tool
 from ..core.session import SESSION
 from ..core.vectors import load_vector, save_vector
+from . import view_pictures as VP
 from .stack import parse_layers
 
 FP16_MAX = 65000.0
@@ -432,23 +435,31 @@ def _short_text(t: str) -> str:
     return t[:60].replace("\n", " ")
 
 
-class Pca3In(BaseModel):
-    dataset: str = Field("probe_words", json_schema_extra={"choices": "datasets"})
+class Pca3In(_PictureIn):
+    prompts: str = Field("a photo of a cat\na photo of a dog", description="one prompt per line, one picture each",
+                         json_schema_extra={"multiline": True, **PICTURE})
+    dataset: str = Field("probe_words", json_schema_extra={"choices": "datasets", **LM})
     snapshot: int = Field(0, description="0 = run the model now; otherwise read activations from this snapshot",
-                          json_schema_extra={"optional": True, "choices": "artifacts:snapshot"})
-    layers: str = Field("4,14,24", description="up to 4 layers, e.g. 4,14,24")
-    pooling: Literal["mean", "last"] = "mean"
-    max_texts: int = 200
-    max_length: int = 64
+                          json_schema_extra={"optional": True, "choices": "artifacts:snapshot", **LM})
+    layers: str = Field("4,14,24", description="up to 4 layers, e.g. 4,14,24 (image models: blank = the middle one)",
+                        json_schema_extra={"picture_default": ""})
+    pooling: Literal["mean", "last"] = Field("mean", json_schema_extra=LM)
+    max_texts: int = Field(200, json_schema_extra=LM)
+    max_length: int = Field(64, json_schema_extra=LM)
+    record: str = Field("", description="the one denoising step to look at (blank = the middle of the run)",
+                        json_schema_extra=PICTURE)
     use_stack: bool = False
     standardize: bool = Field(True, description="z-score each dimension before PCA (otherwise a few huge "
                                                 "outlier dims dominate PC1)")
 
 
 @tool("activation_pca_3d", "Inspect", "Activation PCA (3D)",
-      "PCA to 3 dims of a dataset's pooled activations at chosen layers (fitted per layer), coloured by category/side.",
-      Pca3In, long=True)
+      "PCA to 3 dims of a dataset's pooled activations at chosen layers (fitted per layer), coloured by category/side. "
+      "Image models: one point per place of the prompts' pictures, coloured as the picture is there.",
+      Pca3In, long=True, kinds=KINDS)
 def activation_pca_3d(inp: Pca3In, ctx):
+    if PA.is_picture_model():
+        return VP.activation_pca_3d(inp, ctx)
     if inp.snapshot:
         S = load_snap(inp.snapshot)
         texts, cats = S["texts"], S["categories"]
@@ -495,19 +506,31 @@ def _lens_top(x: torch.Tensor, k: int = 3) -> list[list[str]]:
     return [[SESSION.tok.decode([int(t)]) for t in row] for row in logits.topk(k, -1).indices.cpu()]
 
 
-class TrajIn(BaseModel):
+class TrajIn(_PictureIn):
     prompts: str = Field("The capital of France is\nThe capital of Germany is\nI hate this so much",
-                         description="one prompt per line", json_schema_extra={"multiline": True})
+                         description="one prompt per line",
+                         json_schema_extra={"multiline": True, "picture_default": "a photo of a cat\na photo of a dog"})
     use_stack: bool = Field(False, description="apply the intervention stack")
     compare_stack: bool = Field(False, description="draw each prompt twice: stack off (solid) and on (dashed)")
     unit_norm: bool = Field(False, description="normalise every point to unit norm before PCA (removes norm growth)")
+    along: str = Field("layers", description="layers = through the layers at one step | steps = through the denoising steps "
+                                             "at one layer", json_schema_extra=PICTURE)
+    place: str = Field("", description="the place to follow: row,col on the layer's grid (blank = the centre)",
+                       json_schema_extra=PICTURE)
+    layers: str = Field("all", description="along = layers: which ones, e.g. 'all' or 2,3,4", json_schema_extra=PICTURE)
+    layer: int = Field(-1, description="along = steps: the layer to follow (-1 = the middle one)", json_schema_extra=PICTURE)
+    record: str = Field("", description="along = layers: the one step (blank = the middle); along = steps: the steps "
+                                        "(blank = all)", json_schema_extra=PICTURE)
 
 
 @tool("layer_trajectory_3d", "Inspect", "Layer trajectories (3D)",
-      "Last-token residual at every layer for each prompt; joint PCA; each prompt drawn as a 3D path through layers.",
-      TrajIn)
+      "Last-token residual at every layer for each prompt; joint PCA; each prompt drawn as a 3D path through layers. Image "
+      "models: one place of the picture through the layers or the denoising steps.",
+      TrajIn, kinds=KINDS)
 def layer_trajectory_3d(inp: TrajIn, ctx):
     SESSION.require()
+    if PA.is_picture_model():
+        return VP.layer_trajectory_3d(inp, ctx)
     prompts = [p for p in (x.strip() for x in inp.prompts.splitlines()) if p]
     if not prompts:
         raise ValueError("no prompts")

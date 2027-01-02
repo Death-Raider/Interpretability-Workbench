@@ -33,11 +33,11 @@ def require():
 
 
 def render(prompt: str, *, seed: int = 0, steps: int | None = None, size: int | None = None, guidance: float | None = None,
-           use_stack: bool = True, extra: list[Intervention] | None = None, progress=None) -> Shot:
+           use_stack: bool = True, extra: list[Intervention] | None = None, progress=None, live=None) -> Shot:
     """The picture Text to image (or Denoise) makes at the same settings; None = the model's own."""
     with SESSION.lock:
         require()
-        kw = dict(seed=seed, guidance=guidance, use_stack=use_stack, extra=extra, progress=progress)
+        kw = dict(seed=seed, guidance=guidance, use_stack=use_stack, extra=extra, progress=progress, live=live)
         if SESSION.kind == "unet":
             if steps is None:
                 steps = text_unet.STEPS if SESSION.is_text else 20

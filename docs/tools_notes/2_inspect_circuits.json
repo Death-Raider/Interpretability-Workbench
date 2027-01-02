@@ -17,7 +17,7 @@
     }
   },
   "attribution_patching": {
-    "does": "Estimates the same recovery grid as activation_patching with two passes instead of one pass per cell. The clean prompt runs once and records the site at each chosen layer. The corrupt prompt runs once with gradients on those sites. Each cell's estimate is the dot product of (clean minus corrupt activation) and the metric gradient, divided by (clean metric minus corrupt metric). The verify_top cells with the largest estimates are then patched for real, one forward pass each, and the real value is shown next to the estimate. On image models: UNets only, as a gradient estimate of the same recovery, layer by step. A compressed transformer has no gradients, so it says to use activation_patching.",
+    "does": "Estimates the same recovery grid as activation_patching with two passes instead of one pass per cell. The clean prompt runs once and records the site at each chosen layer. The corrupt prompt runs once with gradients on those sites. Each cell's estimate is the dot product of (clean minus corrupt activation) and the metric gradient, divided by (clean metric minus corrupt metric). The verify_top cells with the largest estimates are then patched for real, one forward pass each, and the real value is shown next to the estimate. On image models: UNets only, as a gradient estimate of the same recovery, layer by step. The estimate is first-order: right for small effects and about twice the real recovery for a patch that goes nearly all the way. A compressed transformer has no gradients, so it says to use activation_patching.",
     "returns": {
       "text": "The metric, clean and corrupt values, the normalisation, and the verified pairs 'estimate -> actual'.",
       "table": "Columns: layer, pos, token, estimate, actual (true patch). Up to 5 rows: the verified cells first, with their actual values, then other top cells with an empty actual.",
@@ -184,7 +184,7 @@
     "needs": "A trained CLT artifact (train_clt) whose layer range covers both layers."
   },
   "activation_pca_3d": {
-    "does": "Makes one vector per text at each chosen layer. The vector is the mean over all tokens of the text (token 0 is included) or the last token. The texts come from a dataset, run now on the model (with the Stack only if use_stack is on), or from a stored snapshot. For each layer it fits a PCA with 3 components, after z-scoring each dimension when standardize is on, and plots the texts in 3D coloured by category. Only the first 4 layers in the list are used.",
+    "does": "Makes one vector per text at each chosen layer. The vector is the mean over all tokens of the text (token 0 is included) or the last token. The texts come from a dataset, run now on the model (with the Stack only if use_stack is on), or from a stored snapshot. For each layer it fits a PCA with 3 components, after z-scoring each dimension when standardize is on, and plots the texts in 3D coloured by category. Only the first 4 layers in the list are used. On image models: one picture per line of prompts (seed + line number). Every place of the picture at one denoising step (record, blank = the middle) is a point, coloured as the finished picture is at that place; a PCA is fitted per layer over all pictures. layers blank = the middle layer. At most about 4000 points per plot. The pictures are shown next to the plots.",
     "returns": {
       "text": "Number of texts, layers, pooling, source, and the explained variance of PC1 to PC3 per layer.",
       "plots": "One 3D scatter per layer, in layer order, coloured by category (or side), with the explained variance in the title.",
@@ -199,7 +199,7 @@
     "needs": "A loaded model, or a snapshot id in snapshot. probe_words is built in."
   },
   "layer_trajectory_3d": {
-    "does": "Runs each prompt (one per line) through the model, with the Stack if use_stack is on, and takes the last-token residual after every layer. With compare_stack on, each prompt runs twice: without the Stack and with it. One PCA is fitted over all the points together, after each point is normalised to unit length if unit_norm is on. Each prompt is drawn as a 3D line through the layers. The data also holds the top 3 logit-lens tokens per layer for each path. With compare_stack it adds the distance between the two paths per layer.",
+    "does": "Runs each prompt (one per line) through the model, with the Stack if use_stack is on, and takes the last-token residual after every layer. With compare_stack on, each prompt runs twice: without the Stack and with it. One PCA is fitted over all the points together, after each point is normalised to unit length if unit_norm is on. Each prompt is drawn as a 3D line through the layers. The data also holds the top 3 logit-lens tokens per layer for each path. With compare_stack it adds the distance between the two paths per layer. On image models: one place (place = row,col, blank = the centre) is followed for each prompt, along = layers (through the layers at one step) or steps (through the denoising steps at the layer `layer`). Only layers of one width and grid share a space: on a UNet the largest such set of the chosen layers is used and the others are named; if none share one, the tool says which to pick.",
     "returns": {
       "text": "Number of prompts and conditions, and the variance of PC1 to PC3. With compare_stack it also gives the stack-vs-off distance at the last layer.",
       "plots": "1. 3D scatter of the paths (lines with markers). 2. Only with compare_stack: distance between stack-on and stack-off residuals per layer, one line per prompt.",
@@ -227,7 +227,7 @@
     }
   },
   "attention": {
-    "does": "Runs the prompt once with attention weights requested and takes the weights of one layer (the model's own weights after softmax). It draws the chosen heads, at most 16, as heatmaps: rows are query positions, columns are key positions. For each head the table gives the mean weight on the first token (the attention sink), the mean weight on the previous token, and the token the last position attends to most. The model must return attention weights (eager attention), otherwise the tool raises an error.",
+    "does": "Runs the prompt once with attention weights requested and takes the weights of one layer (the model's own weights after softmax). It draws the chosen heads, at most 16, as heatmaps: rows are query positions, columns are key positions. For each head the table gives the mean weight on the first token (the attention sink), the mean weight on the previous token, and the token the last position attends to most. The model must return attention weights (eager attention), otherwise the tool raises an error. On image models: where the picture looks. From one place (place = row,col on the layer's grid, blank = the centre) the self-attention weights onto every place are read at one denoising step (record, blank = the middle), in the call with the prompt, and drawn over the finished picture, one map per head plus the mean. A UNet unit's transformer blocks are averaged. On a text-to-image transformer each head also keeps a share on the words, shown in the table (word_maps shows which words). layer -1 = the last layer with self-attention; a UNet unit without it is refused. data: layer, step, n_heads, grid, place, heads, attention (heads x rows x columns), words (transformers only).",
     "returns": {
       "text": "Layer, number of heads plotted out of the total, and the Stack status. A note is added when heads were skipped.",
       "table": "Columns: head, mean attention to first token, mean attention to previous token, last query attends most to. One row per plotted head.",
@@ -243,7 +243,7 @@
     }
   },
   "layer_stats": {
-    "does": "Runs each text once with the Stack and captures the residual stream before layer 0 and after every layer, plus the attention and MLP outputs. For each layer it takes the mean over token positions of the L2 norm of the residual, of the attention output and of the MLP output, and the mean cosine between the residual before and after the layer. With exclude_first_token on, position 0 is left out. Values are averaged over all texts. When there is a single text it also draws a layer by position heatmap of residual norms.",
+    "does": "Runs each text once with the Stack and captures the residual stream before layer 0 and after every layer, plus the attention and MLP outputs. For each layer it takes the mean over token positions of the L2 norm of the residual, of the attention output and of the MLP output, and the mean cosine between the residual before and after the layer. With exclude_first_token on, position 0 is left out. Values are averaged over all texts. When there is a single text it also draws a layer by position heatmap of residual norms. On image models: one picture is made from the prompt and, at each recorded step, the mean length over all places of each layer's output is measured. A table and a heatmap of layer by step, and a line per step. Units of a UNet differ in width, so compare a unit with itself across steps. data: layers, steps, norm.",
     "returns": {
       "text": "Number of texts and the Stack status.",
       "table": "Columns: layer, resid norm, attn_out norm, mlp_out norm, cos(prev, this). One row per layer, averaged over texts.",
@@ -324,7 +324,7 @@
     "needs": "A loaded model, and the prompt datasets named in the settings (defaults: train_harm, train_safe, test_harm, test_safe, alpaca_small, country_capitals, gsm8k_probe). With start set to 'current' the live Stack is the starting version."
   },
   "save_trajectories": {
-    "does": "Reads each given run from the run log. A layer_trajectory_3d, patch_trajectory or logit_lens run is turned into one drawable item by copying its saved data (nothing is recomputed). A run that did not finish, or that was recorded before the needed data existed, raises an error. All items are written to set.json inside a new trajectory artifact folder.",
+    "does": "Reads each given run from the run log. A layer_trajectory_3d, patch_trajectory or logit_lens run is turned into one drawable item by copying its saved data (nothing is recomputed). A run that did not finish, or that was recorded before the needed data existed, raises an error. All items are written to set.json inside a new trajectory artifact folder. Runs of layer_trajectory_3d on image models are saved the same way.",
     "returns": {
       "text": "The name of the new set, its artifact id, and the item names.",
       "artifacts": "[the new trajectory artifact id]",

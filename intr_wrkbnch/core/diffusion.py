@@ -283,11 +283,13 @@ def _conditioning(prompt, negative, guidance, size, use_stack=True, extra=None) 
 @torch.no_grad()
 def sample(seed: int = 0, steps: int = 20, n: int = 1, scheduler: str = "ddim", use_stack: bool = True,
            extra: list[Intervention] | None = None, progress=None, keep: bool = False, prompt: str | None = None,
-           negative: str | None = None, guidance: float | None = None, size: int | None = None, tap: tuple | None = None) -> Run:
+           negative: str | None = None, guidance: float | None = None, size: int | None = None, tap: tuple | None = None,
+           live=None) -> Run:
     """A seeded denoising run. With an empty Stack it equals diffusers' DDIMPipeline / DDPMPipeline at the same seed (a text
     UNet: StableDiffusionPipeline). prompt, negative, guidance, size: text UNets only, see _conditioning; above guidance 1
     every step calls the model twice and the Stack applies to both calls.
     tap = (pairs, steps, fn): at those steps fn(step, captured) is given what the call with the prompt held at pairs.
+    live = fn(step, x): further edits of the call with the prompt, made from the latent that step starts from.
     progress(iterable, total=, desc=) must return an iterable over the same items (Ctx.progress does)."""
     global LAST, VERSION
     with SESSION.lock:
@@ -321,7 +323,8 @@ def sample(seed: int = 0, steps: int = 20, n: int = 1, scheduler: str = "ddim", 
                 act.update(step=s, n_steps=len(timesteps))
                 t = sched.timesteps[s]
                 read = tap is not None and s in tap[1]
-                with STACK.run(use_stack=use_stack, extra=extra, step=s, capture=tap[0] if read else None) as cap:
+                with STACK.run(use_stack=use_stack, extra=list(extra or []) + (live(s, x) if live else []), step=s,
+                               capture=tap[0] if read else None) as cap:
                     eps = call(run, x, t)
                 if read:
                     tap[2](s, cap)

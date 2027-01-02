@@ -76,6 +76,14 @@ def _look(q: torch.Tensor, k: torch.Tensor, columns: list[int]) -> torch.Tensor:
     return (part / len(q)).cpu()
 
 
+def _row(q: torch.Tensor, k: torch.Tensor, pictures: slice) -> tuple[torch.Tensor, torch.Tensor]:
+    """q (heads, 1, d) of one picture token, k (heads, all tokens, d) -> (its weights on the picture tokens at `pictures`
+    (heads, n), its weight on all the others (heads,))."""
+    p = torch.softmax(q @ k.transpose(1, 2) / math.sqrt(q.shape[-1]), -1)[:, 0]
+    part = p[:, pictures]
+    return part.cpu(), (p.sum(-1) - part.sum(-1)).cpu()
+
+
 # ---------------------------------------------------------------- Qwen-Image 2.1
 class Qwen:
     name = "Qwen-Image 2.1"
@@ -227,8 +235,9 @@ class Qwen:
         return y[0, :3, 0]
 
     # ---- views
-    def watch_attention(self, block, grid, tokens: list[int], keep) -> list:
-        """Hooks for one call that give keep() this block's (picture tokens, len(tokens)) attention."""
+    def watch_attention(self, block, grid, tokens: list[int], keep, place: int | None = None) -> list:
+        """Hooks for one call that give keep() this block's (picture tokens, len(tokens)) attention, mean over heads; with
+        `place`, what that picture token puts on every picture token per head (_row) instead."""
         from diffusers.models.transformers.transformer_qwenimage21 import apply_rotary_emb_qwen
 
         def look(attn, args, kwargs):
@@ -240,7 +249,9 @@ class Qwen:
                 return apply_rotary_emb_qwen(x, where, use_real=False)[0].transpose(0, 1).float()     # (heads, tokens, d)
 
             # picture tokens see the whole sequence, so no mask is needed
-            keep(_look(heads(attn.to_q(h[:, T:]), attn.norm_q, rope[T:]), heads(attn.to_k(h), attn.norm_k, rope), tokens))
+            who = slice(T, None) if place is None else slice(T + place, T + place + 1)
+            q, k = heads(attn.to_q(h[:, who]), attn.norm_q, rope[who]), heads(attn.to_k(h), attn.norm_k, rope)
+            keep(_look(q, k, tokens) if place is None else _row(q, k, slice(T, None)))
 
         return [block.attn.register_forward_pre_hook(look, with_kwargs=True)]
 
@@ -411,7 +422,7 @@ class Moss:
         return y[0, :3]
 
     # ---- views
-    def watch_attention(self, block, grid, tokens: list[int], keep) -> list:
+    def watch_attention(self, block, grid, tokens: list[int], keep, place: int | None = None) -> list:
         n, seen = grid[0] * grid[1], {}
 
         def rope(mod, args):
@@ -424,8 +435,9 @@ class Moss:
                 x = norm(x.unflatten(-1, (-1, block.head_dim)))
                 return moss._rotate(x, where)[0].transpose(0, 1).float()        # (heads, tokens, d)
 
-            keep(_look(heads(q[:, :n], block.q_norm, seen["rope"][:n]), heads(k, block.k_norm, seen["rope"]),
-                       [n + t for t in tokens]))
+            who = slice(0, n) if place is None else slice(place, place + 1)
+            q, k = heads(q[:, who], block.q_norm, seen["rope"][who]), heads(k, block.k_norm, seen["rope"])
+            keep(_look(q, k, [n + t for t in tokens]) if place is None else _row(q, k, slice(0, n)))
 
         return [block.register_forward_pre_hook(rope), block.proj["qkv"].register_forward_hook(look)]
 

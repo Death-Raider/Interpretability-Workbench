@@ -1323,7 +1323,7 @@ r = iwb.run("activation_patching", clean="The Eiffel Tower is in the city of", c
 
 **In the app:** Circuits > Attribution patching · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Estimates the same recovery grid as activation_patching with two passes instead of one pass per cell. The clean prompt runs once and records the site at each chosen layer. The corrupt prompt runs once with gradients on those sites. Each cell's estimate is the dot product of (clean minus corrupt activation) and the metric gradient, divided by (clean metric minus corrupt metric). The verify_top cells with the largest estimates are then patched for real, one forward pass each, and the real value is shown next to the estimate. On image models: UNets only, as a gradient estimate of the same recovery, layer by step. A compressed transformer has no gradients, so it says to use activation_patching.
+**What it does.** Estimates the same recovery grid as activation_patching with two passes instead of one pass per cell. The clean prompt runs once and records the site at each chosen layer. The corrupt prompt runs once with gradients on those sites. Each cell's estimate is the dot product of (clean minus corrupt activation) and the metric gradient, divided by (clean metric minus corrupt metric). The verify_top cells with the largest estimates are then patched for real, one forward pass each, and the real value is shown next to the estimate. On image models: UNets only, as a gradient estimate of the same recovery, layer by step. The estimate is first-order: right for small effects and about twice the real recovery for a patch that goes nearly all the way. A compressed transformer has no gradients, so it says to use activation_patching.
 
 **When to use it**
 
@@ -2619,9 +2619,9 @@ r = iwb.run("clt_feature_report", clt=1, layer=-1, features="top", n=10)
 
 ### `activation_pca_3d`: Activation PCA (3D)
 
-**In the app:** Inspect > Activation PCA (3D) · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Inspect > Activation PCA (3D) · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Makes one vector per text at each chosen layer. The vector is the mean over all tokens of the text (token 0 is included) or the last token. The texts come from a dataset, run now on the model (with the Stack only if use_stack is on), or from a stored snapshot. For each layer it fits a PCA with 3 components, after z-scoring each dimension when standardize is on, and plots the texts in 3D coloured by category. Only the first 4 layers in the list are used.
+**What it does.** Makes one vector per text at each chosen layer. The vector is the mean over all tokens of the text (token 0 is included) or the last token. The texts come from a dataset, run now on the model (with the Stack only if use_stack is on), or from a stored snapshot. For each layer it fits a PCA with 3 components, after z-scoring each dimension when standardize is on, and plots the texts in 3D coloured by category. Only the first 4 layers in the list are used. On image models: one picture per line of prompts (seed + line number). Every place of the picture at one denoising step (record, blank = the middle) is a point, coloured as the finished picture is at that place; a PCA is fitted per layer over all pictures. layers blank = the middle layer. At most about 4000 points per plot. The pictures are shown next to the plots.
 
 **When to use it**
 
@@ -2636,9 +2636,15 @@ Each plot title gives the variance explained by the 3 components. Tight, separat
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
+| `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
+| `record` | text | blank | the one denoising step to look at (blank = the middle of the run) |
+| `prompts` | text | `a photo of a cat a photo of a dog` | one prompt per line, one picture each |
 | `dataset` | text | `probe_words` | Dropdown, filled from datasets loaded in the workbench; the app fills the first one in when the field is empty. |
 | `snapshot` | whole number | `0` | 0 = run the model now; otherwise read activations from this snapshot Dropdown, filled from saved snapshot artifacts from earlier runs; the app fills the first one in when the field is empty. Can be left blank. |
-| `layers` | text | `4,14,24` | up to 4 layers, e.g. 4,14,24 |
+| `layers` | text | `4,14,24` | up to 4 layers, e.g. 4,14,24 (image models: blank = the middle one) |
 | `pooling` | one of: mean, last | `mean` |  |
 | `max_texts` | whole number | `200` |  |
 | `max_length` | whole number | `64` |  |
@@ -2669,9 +2675,9 @@ r = iwb.run("activation_pca_3d", dataset="probe_words", layers="4,14,24")
 
 ### `layer_trajectory_3d`: Layer trajectories (3D)
 
-**In the app:** Inspect > Layer trajectories (3D) · **Works on:** language models (vision-language too) · **Runs:** quick · **Needs a model:** yes
+**In the app:** Inspect > Layer trajectories (3D) · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** quick · **Needs a model:** yes
 
-**What it does.** Runs each prompt (one per line) through the model, with the Stack if use_stack is on, and takes the last-token residual after every layer. With compare_stack on, each prompt runs twice: without the Stack and with it. One PCA is fitted over all the points together, after each point is normalised to unit length if unit_norm is on. Each prompt is drawn as a 3D line through the layers. The data also holds the top 3 logit-lens tokens per layer for each path. With compare_stack it adds the distance between the two paths per layer.
+**What it does.** Runs each prompt (one per line) through the model, with the Stack if use_stack is on, and takes the last-token residual after every layer. With compare_stack on, each prompt runs twice: without the Stack and with it. One PCA is fitted over all the points together, after each point is normalised to unit length if unit_norm is on. Each prompt is drawn as a 3D line through the layers. The data also holds the top 3 logit-lens tokens per layer for each path. With compare_stack it adds the distance between the two paths per layer. On image models: one place (place = row,col, blank = the centre) is followed for each prompt, along = layers (through the layers at one step) or steps (through the denoising steps at the layer `layer`). Only layers of one width and grid share a space: on a UNet the largest such set of the chosen layers is used and the others are named; if none share one, the tool says which to pick.
 
 **When to use it**
 
@@ -2686,10 +2692,19 @@ A path that is far from the others early has an input-specific representation; p
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
+| `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
+| `record` | text | blank | along = layers: the one step (blank = the middle); along = steps: the steps (blank = all) |
 | `prompts` | text | `The capital of France is The capital of Germany is I hate this so much` | one prompt per line |
 | `use_stack` | yes/no | no | apply the intervention stack |
 | `compare_stack` | yes/no | no | draw each prompt twice: stack off (solid) and on (dashed) |
 | `unit_norm` | yes/no | no | normalise every point to unit norm before PCA (removes norm growth) |
+| `along` | text | `layers` | layers = through the layers at one step \| steps = through the denoising steps at one layer |
+| `place` | text | blank | the place to follow: row,col on the layer's grid (blank = the centre) |
+| `layers` | text | `all` | along = layers: which ones, e.g. 'all' or 2,3,4 |
+| `layer` | whole number | `-1` | along = steps: the layer to follow (-1 = the middle one) |
 
 **Returns**
 
@@ -2763,9 +2778,9 @@ r = iwb.run("logit_lens", prompt="The capital of France is", target=" Paris")
 
 ### `attention`: Attention maps
 
-**In the app:** Inspect > Attention maps · **Works on:** language models (vision-language too) · **Runs:** quick · **Needs a model:** yes
+**In the app:** Inspect > Attention maps · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** quick · **Needs a model:** yes
 
-**What it does.** Runs the prompt once with attention weights requested and takes the weights of one layer (the model's own weights after softmax). It draws the chosen heads, at most 16, as heatmaps: rows are query positions, columns are key positions. For each head the table gives the mean weight on the first token (the attention sink), the mean weight on the previous token, and the token the last position attends to most. The model must return attention weights (eager attention), otherwise the tool raises an error.
+**What it does.** Runs the prompt once with attention weights requested and takes the weights of one layer (the model's own weights after softmax). It draws the chosen heads, at most 16, as heatmaps: rows are query positions, columns are key positions. For each head the table gives the mean weight on the first token (the attention sink), the mean weight on the previous token, and the token the last position attends to most. The model must return attention weights (eager attention), otherwise the tool raises an error. On image models: where the picture looks. From one place (place = row,col on the layer's grid, blank = the centre) the self-attention weights onto every place are read at one denoising step (record, blank = the middle), in the call with the prompt, and drawn over the finished picture, one map per head plus the mean. A UNet unit's transformer blocks are averaged. On a text-to-image transformer each head also keeps a share on the words, shown in the table (word_maps shows which words). layer -1 = the last layer with self-attention; a UNet unit without it is refused. data: layer, step, n_heads, grid, place, heads, attention (heads x rows x columns), words (transformers only).
 
 **When to use it**
 
@@ -2781,11 +2796,17 @@ r = iwb.run("logit_lens", prompt="The capital of France is", target=" Paris")
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
+| `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
+| `record` | text | blank | the one denoising step to look at (blank = the middle of the run) |
 | `prompt` | text | `The quick brown fox jumps over the lazy dog` |  |
 | `chat` | yes/no | no |  |
 | `layer` | whole number | `14` |  |
 | `heads` | text | `all` | 'all' or e.g. 0,3,5 (max 16 plotted) |
 | `use_stack` | yes/no | yes |  |
+| `place` | text | blank | the place to look from: row,col on the layer's grid (blank = the centre) |
 
 **Returns**
 
@@ -2810,9 +2831,9 @@ r = iwb.run("attention", prompt="The quick brown fox jumps over the lazy dog", l
 
 ### `layer_stats`: Layer statistics
 
-**In the app:** Inspect > Layer statistics · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Inspect > Layer statistics · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Runs each text once with the Stack and captures the residual stream before layer 0 and after every layer, plus the attention and MLP outputs. For each layer it takes the mean over token positions of the L2 norm of the residual, of the attention output and of the MLP output, and the mean cosine between the residual before and after the layer. With exclude_first_token on, position 0 is left out. Values are averaged over all texts. When there is a single text it also draws a layer by position heatmap of residual norms.
+**What it does.** Runs each text once with the Stack and captures the residual stream before layer 0 and after every layer, plus the attention and MLP outputs. For each layer it takes the mean over token positions of the L2 norm of the residual, of the attention output and of the MLP output, and the mean cosine between the residual before and after the layer. With exclude_first_token on, position 0 is left out. Values are averaged over all texts. When there is a single text it also draws a layer by position heatmap of residual norms. On image models: one picture is made from the prompt and, at each recorded step, the mean length over all places of each layer's output is measured. A table and a heatmap of layer by step, and a line per step. Units of a UNet differ in width, so compare a unit with itself across steps. data: layers, steps, norm.
 
 **When to use it**
 
@@ -2830,6 +2851,11 @@ r = iwb.run("attention", prompt="The quick brown fox jumps over the lazy dog", l
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
+| `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
+| `record` | text | blank | denoising steps to look at, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
 | `prompt` | text | `The capital of France is` | used when dataset is blank |
 | `dataset` | text | blank | optional dataset (blank = use the prompt) Dropdown, filled from datasets loaded in the workbench; the app fills the first one in when the field is empty. Can be left blank. |
 | `n_texts` | whole number | `20` | first N texts of the dataset |
@@ -2954,9 +2980,9 @@ r = iwb.run("direction_tokens", direction="random:0", top_k=10)
 
 ### `save_trajectories`: Save trajectory set
 
-**In the app:** Inspect > Save trajectory set · **Works on:** language models (vision-language too) · **Runs:** quick · **Needs a model:** yes
+**In the app:** Inspect > Save trajectory set · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** quick · **Needs a model:** yes
 
-**What it does.** Reads each given run from the run log. A layer_trajectory_3d, patch_trajectory or logit_lens run is turned into one drawable item by copying its saved data (nothing is recomputed). A run that did not finish, or that was recorded before the needed data existed, raises an error. All items are written to set.json inside a new trajectory artifact folder.
+**What it does.** Reads each given run from the run log. A layer_trajectory_3d, patch_trajectory or logit_lens run is turned into one drawable item by copying its saved data (nothing is recomputed). A run that did not finish, or that was recorded before the needed data existed, raises an error. All items are written to set.json inside a new trajectory artifact folder. Runs of layer_trajectory_3d on image models are saved the same way.
 
 **When to use it**
 
