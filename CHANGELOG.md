@@ -4,6 +4,23 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [2.0.2] - 2027-01-02
+
+Trained blocks and LoRAs on image models. Language models behave as before. See `docs/IMAGE_TOOLS.md`.
+
+### Added
+
+- On UNets and image transformers: `train_transcoder`, `train_crosscoder`, `train_clt`, `train_vae`, `vae_size_sweep` and their browsers (`transcoder_features`, `crosscoder_features`, `clt_features`, `clt_feature_report`, `sae_feature_report`), `vae_trajectory`, `vae_steer`, `compare_coders`.
+- `latent_map` on image models: a pad where every cell is a picture.
+- LoRAs on image transformers in `lora_import` and `lora_apply`, and `lora_compare` on image models.
+- `distil_stack` on text-guided UNets: a LoRA that copies what the Stack does.
+- Stack kind `tc_replace`: a transcoder in place of the MLP. Also on language models.
+- `make_direction` on image models also gives the strength for a Stack edit.
+
+### Changed
+
+- Where a unit or block has many tools, the buttons are grouped in folds.
+
 ## [2.0.1] - 2027-01-02
 
 SAEs and steering on image models. Language models behave as before. See `docs/IMAGE_TOOLS.md`.
@@ -285,7 +302,8 @@ First release, on PyPI as `interpretability-workbench`.
 - Verification against TransformerLens on Qwen3-0.6B: 48 of 48 comparisons within tolerance ([docs/VERIFICATION.md](docs/VERIFICATION.md)).
 - The in-app Learning tab with lessons, and guides for every tool.
 
-[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.0.1...HEAD
+[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.0.2...HEAD
+[2.0.2]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.5.1...v2.0.0
 [1.5.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.5.0...v1.5.1
