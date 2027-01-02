@@ -332,12 +332,12 @@ def clt_features(inp: CLTFIn, ctx):
 # =====================================================================================
 # 3. clt_graph
 # =====================================================================================
-class CLTGIn(BaseModel):
+class CLTGIn(G._PictureGraph):
     clt: int = Field(..., description="CLT artifact", json_schema_extra={"choices": "artifacts:clt"})
     src_layer: int = Field(5, description="source layer a (a feature's writes to ALL layers >= a are removed when it is ablated)")
     dst_layer: int = Field(7, description="target layer b > a: the change of its features (read at the MLP input) is measured")
     dataset: str = Field("probe_words", json_schema_extra={"choices": "datasets"})
-    max_texts: int = 16
+    max_texts: int = Field(16, json_schema_extra={"picture_default": 3})
     prompts: str = Field("", description="one text per line; overrides the dataset when non-empty", json_schema_extra={"multiline": True})
     n_src: int = Field(12, description="source features kept (largest mean activation)")
     n_dst: int = Field(12, description="target features kept (largest mean activation)")
@@ -346,7 +346,7 @@ class CLTGIn(BaseModel):
 
 @tool("clt_graph", "Graph", "CLT graph",
       "Edges between the top features of CLT layer a and layer b > a by ablation: clamp a source feature to 0 (its writes to "
-      "every later layer vanish) and measure the change of the target features. Saved as a 'graph' artifact.", CLTGIn, long=True)
+      "every later layer vanish) and measure the change of the target features. Saved as a 'graph' artifact.", CLTGIn, long=True, kinds=KINDS)
 def clt_graph(inp: CLTGIn, ctx):
     SESSION.require()
     clt = K.load_clt(inp.clt, _dev())
@@ -356,6 +356,10 @@ def clt_graph(inp: CLTGIn, ctx):
     if b <= a:
         raise ValueError(f"dst_layer ({b}) must be after src_layer ({a})")
     src, dst = K.LayerView(clt, a), K.LayerView(clt, b)
+    if PA.is_picture_model():
+        from . import graph_pictures as GP
+        return GP.build(inp, ctx, src, dst, GP.prompts_of(inp), "ablation", {"src_clt": inp.clt, "dst_clt": inp.clt},
+                        inp.name or f"clt_graph_c{inp.clt}_L{a}-L{b}")
     texts = G._texts(inp.dataset, inp.max_texts, inp.prompts)
     ks, kd = (a, "mlp_in"), (b, "mlp_in")
     zs, zd = G._run(texts, [ks, kd], [src, dst], ctx=ctx, desc="baseline")

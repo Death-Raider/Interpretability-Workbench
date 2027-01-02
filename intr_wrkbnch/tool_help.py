@@ -783,6 +783,8 @@ _GRAPH_BG = r"""
 
 HELP["feature_graph"] = r"""
 **What it does.** Builds a graph between the most active features of a source dictionary and the most active features of a later target dictionary, with one edge weight per (source, target) pair, and saves it as a **graph** artifact. It draws the graph (source features in the left column, target features in the right, line width = |weight|, blue positive, red negative), an edge heatmap and an edge table.
+
+**On image models.** Each text is a prompt (3 unless set). Features are read over the places at the recorded steps, or at one place. Each feature also has an edge to 'prediction': the change of the prediction (in a region) with the feature clamped to 0. Labels are feature numbers.
 """ + _GRAPH_BG + r"""
 **When to use it**
 - "Which early features feed this later feature?" and "if I turn one of them up, what happens downstream?" (that second part is `graph_edit`).
@@ -830,6 +832,8 @@ HELP["graph_view"] = r"""
 
 HELP["graph_edit"] = r"""
 **What it does.** Turns a change to the feature graph into a **real intervention on the intervention stack**, then reports how the source and target features and the generated text changed. It is how you test whether an edge is causal.
+
+**On image models.** The same Stack items, shown as the picture without and with them, the two feature means and the change of the prediction. An edge edit needs two layers with the same grid.
 """ + _GRAPH_BG + r"""
 **When to use it**
 - "If I strengthen this connection, does the target feature (and the behaviour) follow?" "If I cut it, does it go away?"
@@ -872,7 +876,10 @@ HELP["activation_patching"] = r"""
 
 **Inputs that matter**
 - `clean`, `corrupt`: must tokenise to the **same length** (the tool errors and shows both token lists otherwise).
-- `target`/`foil`: the clean and corrupt answers, with leading spaces. """ + _METRIC + r"""
+- `target`/`foil`: the clean and corrupt answers, with leading spaces. 
+
+**On image models.** Two prompts on the same latents. A layer's output at the recorded steps is copied from prompt A into prompt B, and the result is a heatmap of layer by step. Recovery is 1 - |patched - A|^2 / |B - A|^2 of the predicted noise or velocity: 0 = still B, 1 = A. With a region, only those places are copied and read. Three pictures are shown: A, B, and B with the best layer before the last patched at every step. The UNet without a prompt is refused.
+""" + _METRIC + r"""
 - `site`: `resid_post` (default: the whole residual stream), or `attn_out` / `mlp_out` to see what each block adds.
 - `layers`: `all` is fast (6-8 s in the report).
 - `use_stack`: off by default, so it analyses the base model. Turn it on to analyse the edited model.
@@ -900,6 +907,8 @@ HELP["attribution_patching"] = r"""
 **Pitfall.** First-order estimates can fail where the metric is strongly non-linear (saturated softmax, large edits).
 
 **Next step.** Confirm the top cells with `activation_patching`, then `head_ablation_scan`.
+
+**On image models.** UNets only, as a gradient estimate of the same recovery, layer by step. A compressed transformer has no gradients, so it says to use activation_patching.
 """
 
 HELP["head_ablation_scan"] = r"""
@@ -909,7 +918,10 @@ HELP["head_ablation_scan"] = r"""
 - "Which heads matter for this answer?"
 
 **Inputs that matter**
-- `prompt`, `target`, `foil`: the answer you care about. """ + _METRIC + r"""
+- `prompt`, `target`, `foil`: the answer you care about. 
+
+**On image models.** Every head of every unit or block is zeroed in turn (a UNet: the self-attention heads) and the cell is the change of the prediction, |new - old|^2 / |old|^2, at the recorded steps. Zero mode only. The plain picture and the three strongest heads switched off are shown.
+""" + _METRIC + r"""
 - `mode`: `zero` (simple, but creates an unusual input to the next layer) or `mean` (replace with the corpus average: more neutral; costs an extra pass over `mean_dataset`).
 - `layers`: `all` takes about 97 s for 28 x 16 heads.
 - `push_top`: pushes ablations of the top-N heads onto the stack so you can see the effect with `generate`.
@@ -932,6 +944,8 @@ HELP["neuron_attribution"] = r"""
 - `prompt`, `target`, `foil` (see the metric below), `layers`, `top_k` (20).
 - `positions`: `last` (only the last token) or `all` (summed over positions).
 - `verify`: keep on; it zero-ablates each top neuron and reports the real change.
+
+**On image models.** UNets only. Neurons are the channels inside each resnet. Attribution is activation times gradient of the prediction's strength <new, old> / |old|^2, and the table also gives the change of the prediction with the neuron zeroed. A compressed transformer has no gradients and the tool says so.
 """ + _METRIC + r"""
 
 **How to read the output.** Table: layer, neuron, activation, gradient, attribution (act x grad), the **estimated** change if zeroed (negative of the attribution) and the **actual** change. Bars compare the two. The text gives their correlation over the top neurons (0.926 over the top 20 in the report), which is the trust level for the estimate. Large positive attribution = the neuron supports the answer.
@@ -956,7 +970,10 @@ HELP["circuit_graph"] = r"""
 
 **Inputs that matter**
 - `conditions`: one version per line; the **first is the reference**. `base`, `current`, `stack:<id>`, `lora:<id>`, or combinations with `+`.
-- `clean`/`corrupt` (same token length), `target`/`foil`: behaviour and its flip. The default is "The movie was wonderful. I felt so" -> " happy" vs "...terrible..." -> " sad". """ + _METRIC + r"""
+- `clean`/`corrupt` (same token length), `target`/`foil`: behaviour and its flip. The default is "The movie was wonderful. I felt so" -> " happy" vs "...terrible..." -> " sad". 
+
+**On image models.** Only the clean prompt is used. Each node is the attention, MLP or resnet of a layer, and its strength is the change of the prediction with it switched off. Edges are left out, because there is no shared residual stream to follow a connection through. Versions are base, current or stack:<id>.
+""" + _METRIC + r"""
 - `top_k` 60 edges. `min_layer` hides senders below that layer (the embedding stays).
 - `trace_change`: also draw the change-trace graphs (below).
 
@@ -1016,6 +1033,8 @@ HELP["circuit_diff"] = r"""
 **Pitfall.** Distilling an edit into a LoRA can reproduce the output while using different components; the difference heatmap shows exactly where.
 
 **Next step.** `circuit_graph` with the same conditions for the wiring view.
+
+**On image models.** Activation_patching, head_ablation_scan or neuron_attribution (UNets) on the change of the prediction, with base, current or stack:<id>. logit_metric is refused, since there are no words.
 """
 
 # =====================================================================================
@@ -1484,6 +1503,8 @@ HELP["clt_graph"] = r"""
 **How to read the output.** As in `feature_graph`: positive weight = the source excites the target; weights are in target-activation units. Because the ablation removes the feature's writes to all later layers, an edge is the **total** effect through layers `a` to `b`, direct and indirect.
 
 **Pitfalls.** `graph_edit` supports `clamp_src` / `clamp_dst` on these graphs; `scale_edge` / `cut_edge` are not implemented for CLT features. The saved graph has `src_clt` / `dst_clt` in place of `src_sae` / `dst_sae`.
+
+**On image models.** As feature_graph, with an edge from every feature to the prediction.
 """
 
 HELP["train_crosscoder"] = r"""
@@ -1574,6 +1595,8 @@ HELP["stack_head_curve"] = r"""
 **How to read the output.** The list of items added. Heads left at 1 add nothing.
 
 **Next step.** `edit_effect` to measure, `stack_save` to keep.
+
+**On image models.** Works on transformer blocks and on the UNet units that have self-attention.
 """
 
 HELP["stack_bypass"] = r"""

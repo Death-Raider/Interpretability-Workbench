@@ -8,10 +8,13 @@ import torch
 from pydantic import BaseModel, Field
 
 from ..core import datasets as DS
+from ..core import picture_acts as PA
 from ..core import plots as P
 from ..core.hooks import STACK, Intervention
+from ..core.picture_form import KINDS, LM
 from ..core.registry import tool
 from ..core.session import SESSION
+from . import circuit_pictures as CP
 from .stack import parse_layers
 
 SITES = ("resid_post", "resid_pre", "attn_out", "mlp_out")
@@ -156,11 +159,13 @@ def _grad_pass(ids, t, f, keys, use_stack):
 # =====================================================================================
 # 1. activation patching
 # =====================================================================================
-class PatchIn(BaseModel):
-    clean: str = Field("The Eiffel Tower is in the city of", json_schema_extra={"multiline": True})
-    corrupt: str = Field("The Colosseum is in the city of", json_schema_extra={"multiline": True})
-    target: str = Field(" Paris", description="target token (mind the leading space)")
-    foil: str = Field(" Rome", description="foil token; blank = use log P(target) as the metric")
+class PatchIn(CP.PicIn):
+    clean: str = Field("The Eiffel Tower is in the city of", description="on an image model: prompt A, copied from",
+                       json_schema_extra={"multiline": True, "picture_default": "a photo of a cat"})
+    corrupt: str = Field("The Colosseum is in the city of", description="on an image model: prompt B, copied into",
+                         json_schema_extra={"multiline": True, "picture_default": "a photo of a dog"})
+    target: str = Field(" Paris", description="target token (mind the leading space)", json_schema_extra=LM)
+    foil: str = Field(" Rome", description="foil token; blank = use log P(target) as the metric", json_schema_extra=LM)
     site: str = Field("resid_post", description="resid_post | resid_pre | attn_out | mlp_out")
     layers: str = Field("all", description="'all', '0-27' or 0,6,12")
     use_stack: bool = False
@@ -168,8 +173,10 @@ class PatchIn(BaseModel):
 
 @tool("activation_patching", "Circuits", "Activation patching",
       "Patch each (layer, position) of the clean run into the corrupt run; heatmap of recovered metric.",
-      PatchIn, long=True)
+      PatchIn, long=True, kinds=KINDS)
 def activation_patching(inp: PatchIn, ctx):
+    if PA.is_picture_model():
+        return CP.activation_patching(inp, ctx)
     _check_site(inp.site)
     notes: list[str] = []
     clean_ids, corrupt_ids, toks = _pair(inp.clean, inp.corrupt)
@@ -223,8 +230,10 @@ class AttrPatchIn(PatchIn):
 
 @tool("attribution_patching", "Circuits", "Attribution patching",
       "Gradient approximation of activation patching: (clean - corrupt) . dMetric/dact for every cell in 2 passes.",
-      AttrPatchIn, long=True)
+      AttrPatchIn, long=True, kinds=KINDS)
 def attribution_patching(inp: AttrPatchIn, ctx):
+    if PA.is_picture_model():
+        return CP.attribution_patching(inp, ctx)
     _check_site(inp.site)
     notes: list[str] = []
     clean_ids, corrupt_ids, toks = _pair(inp.clean, inp.corrupt)
@@ -278,15 +287,16 @@ def attribution_patching(inp: AttrPatchIn, ctx):
 # =====================================================================================
 # 3. head ablation scan
 # =====================================================================================
-class HeadScanIn(BaseModel):
-    prompt: str = Field("The Eiffel Tower is in the city of", json_schema_extra={"multiline": True})
-    target: str = Field(" Paris", description="target token (mind the leading space)")
-    foil: str = Field(" Rome", description="foil token; blank = use log P(target)")
+class HeadScanIn(CP.PicIn):
+    prompt: str = Field("The Eiffel Tower is in the city of",
+                        json_schema_extra={"multiline": True, "picture_default": "a photo of a cat"})
+    target: str = Field(" Paris", description="target token (mind the leading space)", json_schema_extra=LM)
+    foil: str = Field(" Rome", description="foil token; blank = use log P(target)", json_schema_extra=LM)
     layers: str = Field("all", description="'all', '0-27' or 0,6,12")
     mode: str = Field("zero", description="zero | mean (mean = head's o_proj input averaged over a corpus)")
     mean_dataset: str = Field("corpus_mix", description="corpus used for mean ablation",
-                              json_schema_extra={"choices": "datasets:corpus"})
-    mean_texts: int = Field(64, description="number of corpus texts for the mean")
+                              json_schema_extra={"choices": "datasets:corpus", **LM})
+    mean_texts: int = Field(64, description="number of corpus texts for the mean", json_schema_extra=LM)
     push_top: int = Field(0, description="if > 0, push ablations of the top-N heads onto the stack after the scan")
     use_stack: bool = False
 
@@ -310,8 +320,10 @@ def _head_means(layers: list[int], dataset: str, n: int, max_tokens: int, ctx) -
 
 @tool("head_ablation_scan", "Circuits", "Head ablation scan",
       "Ablate every attention head one at a time (zero or corpus-mean) and measure the metric change.",
-      HeadScanIn, long=True)
+      HeadScanIn, long=True, kinds=KINDS)
 def head_ablation_scan(inp: HeadScanIn, ctx):
+    if PA.is_picture_model():
+        return CP.head_ablation_scan(inp, ctx)
     if inp.mode not in ("zero", "mean"):
         raise ValueError("mode must be 'zero' or 'mean'")
     notes: list[str] = []
@@ -353,21 +365,24 @@ def head_ablation_scan(inp: HeadScanIn, ctx):
 # =====================================================================================
 # 4. neuron attribution
 # =====================================================================================
-class NeuronIn(BaseModel):
-    prompt: str = Field("The Eiffel Tower is in the city of", json_schema_extra={"multiline": True})
-    target: str = Field(" Paris", description="target token (mind the leading space)")
-    foil: str = Field(" Rome", description="foil token; blank = use log P(target)")
+class NeuronIn(CP.PicIn):
+    prompt: str = Field("The Eiffel Tower is in the city of",
+                        json_schema_extra={"multiline": True, "picture_default": "a photo of a cat"})
+    target: str = Field(" Paris", description="target token (mind the leading space)", json_schema_extra=LM)
+    foil: str = Field(" Rome", description="foil token; blank = use log P(target)", json_schema_extra=LM)
     layers: str = Field("all", description="'all', '0-27' or 0,6,12")
     top_k: int = 20
-    positions: str = Field("last", description="last | all (sum attribution over positions)")
+    positions: str = Field("last", description="last | all (sum attribution over positions)", json_schema_extra=LM)
     verify: bool = Field(True, description="zero-ablate each top neuron and report the actual metric change")
     use_stack: bool = False
 
 
 @tool("neuron_attribution", "Circuits", "Neuron attribution",
       "MLP neurons ranked by activation x gradient of the metric; optionally verified by zero-ablation.",
-      NeuronIn, long=True)
+      NeuronIn, long=True, kinds=KINDS)
 def neuron_attribution(inp: NeuronIn, ctx):
+    if PA.is_picture_model():
+        return CP.neuron_attribution(inp, ctx)
     if inp.positions not in ("last", "all"):
         raise ValueError("positions must be 'last' or 'all'")
     notes: list[str] = []

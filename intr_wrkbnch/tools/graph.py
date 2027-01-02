@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from ..core import datasets as D
 from ..core import db
+from ..core import picture_acts as PA
 from ..core import plots as P
 from ..core import visacts as VA
 from ..core.clt import LayerView, load_clt
@@ -24,7 +25,7 @@ from ..core.hooks import STACK, Intervention, site_order, tc_sites
 from ..core.registry import tool
 from ..core.sae import load_artifact
 from ..core.session import SESSION
-from .sae_tools import _clean, _dev
+from .sae_tools import KINDS, LM, PICTURE, _clean, _dev, _PictureIn
 
 GROUP = "Graph"
 VIRTUAL_NOTE = "virtual weights: ignores everything between the layers"
@@ -178,7 +179,7 @@ def _promoted(sae, f: int, n: int = 3) -> list[str]:
 
 
 def _label(sae, f: int) -> str:
-    if _is_vis(sae):                                  # a vision feature has no logit-lens words: the number is its label
+    if _is_vis(sae) or PA.is_picture_model():                                  # a vision feature has no logit-lens words: the number is its label
         return f"{f}"
     return f"{f}: " + " ".join(_promoted(sae, f))
 
@@ -194,12 +195,18 @@ def _render(g: dict, min_abs: float = 0.0, top_edges: int = 40, title: str = "")
     cand = [(abs(float(W[i, j])), i, j) for i in range(len(sf)) for j in range(len(df))]
     cand = [c for c in sorted(cand, reverse=True) if c[0] >= min_abs][:top_edges]
     edges = [{"src": f"s{sf[i]}", "dst": f"d{df[j]}", "w": float(W[i, j])} for _, i, j in cand]
+    pred = [(side, feats[i], float(v)) for side, feats in (("src", sf), ("dst", df))
+            for i, v in enumerate(g.get(f"pred_{side}", []))]                 # image models: the prediction as a target
+    if pred:
+        nodes.append({"id": "prediction", "x": 2.4, "y": 0.0, "label": "prediction", "hover": "change of the prediction"})
+        edges += [{"src": f"{side[0]}{f}", "dst": "prediction", "w": v} for side, f, v in pred if v >= min_abs]
     kind, s_id, d_id = ("CLT", g["src_clt"], g["dst_clt"]) if "src_clt" in g else ("SAE", g["src_sae"], g["dst_sae"])
     net = P.network(nodes, edges, title or f"feature graph: {kind} {s_id} ({_ly(g['src_layer'], g['src_site'])} {g['src_site']}) "
                                           f"-> {kind} {d_id} ({_ly(g['dst_layer'], g['dst_site'])} {g['dst_site']}), {g['method']}")
     hm = P.heatmap(W.tolist(), [f"d{f}" for f in df], [f"s{f}" for f in sf],
                    f"edge weights ({g['method']})", "target feature", "source feature", colorscale="RdBu")
     rows = [[sf[i], df[j], round(float(W[i, j]), 5), g["src_labels"][i], g["dst_labels"][j]] for _, i, j in cand]
+    rows += [[f, "prediction", round(v, 6), f"{side} feature", ""] for side, f, v in sorted(pred, key=lambda p: -p[2])]
     tab = P.table(["src", "dst", "weight", "src label", "dst label"], rows)
     return net, hm, tab, edges
 
@@ -214,14 +221,21 @@ def _load_graph(aid: int) -> dict:
 # =====================================================================================
 # 1. feature_graph
 # =====================================================================================
-class GraphIn(BaseModel):
+class _PictureGraph(_PictureIn):
+    place: str = Field("", description="one place 'row,column' on the prediction's grid: features are read and clamped there "
+                                       "(blank = every place)", json_schema_extra=PICTURE)
+    region: str = Field("", description="part of the picture the prediction is measured in: rows,columns, e.g. 0-7,8-15 "
+                                        "(blank = all of it)", json_schema_extra=PICTURE)
+
+
+class GraphIn(_PictureGraph):
     src_sae: int = Field(..., description="source dictionary: SAE or transcoder (earlier layer)",
                          json_schema_extra={"choices": CHOICES})
     dst_sae: int = Field(..., description="target dictionary: SAE or transcoder (later layer, or same layer + later site)",
                          json_schema_extra={"choices": CHOICES})
     dataset: str = Field("probe_words", description="texts; for vision SAEs (vis_* sites) an IMAGE dataset instead",
                          json_schema_extra={"choices": "datasets"})
-    max_texts: int = 16
+    max_texts: int = Field(16, json_schema_extra={"picture_default": 3})
     prompts: str = Field("", description="one text per line; overrides the dataset when non-empty (not used for vision SAEs)",
                          json_schema_extra={"multiline": True})
     n_src: int = Field(12, description="source features kept (largest mean activation)")
@@ -234,10 +248,14 @@ class GraphIn(BaseModel):
 
 @tool("feature_graph", GROUP, "Feature graph",
       "Edges between the top features of a source SAE and a target SAE (ablation effect or virtual weights); "
-      "saved as a 'graph' artifact.", GraphIn, long=True)
+      "saved as a 'graph' artifact.", GraphIn, long=True, kinds=KINDS)
 def feature_graph(inp: GraphIn, ctx):
     SESSION.require()
     src, dst = load_artifact(inp.src_sae, _dev()), load_artifact(inp.dst_sae, _dev())
+    if PA.is_picture_model():
+        from . import graph_pictures as GP
+        return GP.build(inp, ctx, src, dst, GP.prompts_of(inp), inp.method, {"src_sae": inp.src_sae, "dst_sae": inp.dst_sae},
+                        inp.name or f"graph_s{inp.src_sae}_d{inp.dst_sae}_{inp.method}")
     ls, ss, ld, sd = _sites(src, dst)
     vis = _is_vis(src)
     ks, kd = (ls, ss), (ld, sd)
@@ -317,7 +335,7 @@ def graph_view(inp: ViewIn, ctx):
 # =====================================================================================
 # 3. graph_edit
 # =====================================================================================
-class EditIn(BaseModel):
+class EditIn(_PictureIn):
     graph: int = Field(0, description="graph artifact (optional; supplies the SAE ids and the edge weights for cut_edge)",
                        json_schema_extra={"choices": "artifacts:graph"})
     src_sae: int = Field(0, description="used when no graph is given (SAE or transcoder)", json_schema_extra={"optional": True, "choices": CHOICES})
@@ -328,8 +346,10 @@ class EditIn(BaseModel):
     value: float = Field(0.0, description="clamp_src / clamp_dst: value to clamp the feature to")
     weight: float = Field(1.0, description="scale_edge: dst feature += weight * src activation")
     prompt: str = Field("The cat sat on the mat. Paris is the capital of France.", description="test prompt",
-                        json_schema_extra={"multiline": True})
-    max_new_tokens: int = 30
+                        json_schema_extra={"multiline": True, "picture_default": "a photo of a cat"})
+    max_new_tokens: int = Field(30, json_schema_extra=LM)
+    region: str = Field("", description="part of the picture the prediction is measured in: rows,columns (blank = all of it)",
+                        json_schema_extra=PICTURE)
     label: str = ""
 
 
@@ -340,7 +360,7 @@ def _feat_mean(sae, key, text: str, use_stack: bool, f: int) -> float:
 
 @tool("graph_edit", GROUP, "Graph edit",
       "Push a graph edit (clamp a node, scale or cut an edge) onto the intervention stack and show its effect.",
-      EditIn, long=True)
+      EditIn, long=True, kinds=KINDS)
 def graph_edit(inp: EditIn, ctx):
     SESSION.require()
     g = _load_graph(inp.graph) if inp.graph else None
@@ -352,7 +372,11 @@ def graph_edit(inp: EditIn, ctx):
         src, dst = LayerView(load_clt(sid, _dev()), g["src_layer"]), LayerView(load_clt(did, _dev()), g["dst_layer"])
     else:
         src, dst = load_artifact(sid, _dev()), load_artifact(did, _dev())
-    ls, ss, ld, sd = _sites(src, dst)
+    if PA.is_picture_model():
+        from . import graph_pictures as GP
+        GP._sites(src, dst)
+    else:
+        ls, ss, ld, sd = _sites(src, dst)
     lab = inp.label or f"{inp.action} s{sid}:{inp.feature}->s{did}:{inp.feature2}"
     notes = []
     if inp.action == "clamp_src":
@@ -389,6 +413,8 @@ def graph_edit(inp: EditIn, ctx):
         notes.append(f"target is a transcoder: the edit writes into its OUTPUT point (L{lo} {so}, the feature's contribution), "
                      "so the target feature's own activation (read at its input point) is not expected to change; read the "
                      "generation / downstream effect instead.")
+    if PA.is_picture_model():
+        return GP.edit(inp, ctx, src, dst, ivs, notes, lab, (sid, did))
     base_gen = generate(inp.prompt, inp.max_new_tokens, use_stack=False)
     edit_gen = generate(inp.prompt, inp.max_new_tokens, use_stack=True)
     kd, ks = (ld, sd), (ls, ss)

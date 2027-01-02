@@ -27,11 +27,14 @@ from __future__ import annotations
 import torch
 from pydantic import BaseModel, Field
 
+from ..core import picture_acts as PA
 from ..core import plots as P
 from ..core.conditions import condition, label as cond_label
 from ..core.hooks import STACK
+from ..core.picture_form import KINDS, LM
 from ..core.registry import tool
 from ..core.session import SESSION
+from . import circuit_pictures as CP
 from . import circuits as C
 
 STRONGER, WEAKER = 1.25, 0.8
@@ -40,19 +43,21 @@ COLORS = {"stronger": "rgba(44,160,44,0.85)", "weaker": "rgba(214,39,40,0.85)", 
           "new": "rgba(148,103,189,0.9)", "lost": "rgba(127,127,127,0.6)", "same": "rgba(31,119,180,0.45)"}
 
 
-class GraphIn(BaseModel):
+class GraphIn(CP.PicIn):
     conditions: str = Field("base", json_schema_extra={"multiline": True},
                             description="one per line; the first is the reference (base | stack:<id> | lora:<id> | a+b)")
-    clean: str = Field("The movie was wonderful. I felt so", description="prompt where the behaviour happens")
-    corrupt: str = Field("The movie was terrible. I felt so", description="same length; the behaviour should flip")
-    target: str = Field(" happy", description="token the clean prompt should predict")
-    foil: str = Field(" sad", description="token the corrupt prompt should predict (blank = use log P(target))")
+    clean: str = Field("The movie was wonderful. I felt so", description="prompt where the behaviour happens",
+                       json_schema_extra={"picture_default": "a photo of a cat"})
+    corrupt: str = Field("The movie was terrible. I felt so", description="same length; the behaviour should flip", json_schema_extra=LM)
+    target: str = Field(" happy", description="token the clean prompt should predict", json_schema_extra=LM)
+    foil: str = Field(" sad", description="token the corrupt prompt should predict (blank = use log P(target))", json_schema_extra=LM)
     top_k: int = Field(60, description="edges drawn per graph / that define 'the circuit'")
     min_layer: int = Field(0, description="hide edges whose sender is below this layer (the embedding is always kept)")
     trace_change: bool = Field(True, description="also draw, per version, the connections that carry the DIFFERENCE "
-                               "between that version and the reference on the clean prompt (where the edit lives)")
+                               "between that version and the reference on the clean prompt (where the edit lives)",
+                               json_schema_extra=LM)
     verify: int = Field(20, description="patch the top N connections FOR REAL (one forward pass each) and show the true "
-                        "effect next to the first-order estimate; also patches all N at once. 0 = off")
+                        "effect next to the first-order estimate; also patches all N at once. 0 = off", json_schema_extra=LM)
 
 
 def _norm_mods():
@@ -312,9 +317,11 @@ def _top(E: dict, k: int, min_layer: int) -> list:
 @tool("circuit_graph", "Circuits", "Circuit graph (compare versions)",
       "Draw the circuit (heads, MLPs, logits and the connections between them) for a clean/corrupt prompt pair, "
       "for each model version, plus a difference graph: which connections got stronger, weaker, new or lost.",
-      GraphIn, long=True)
+      GraphIn, long=True, kinds=KINDS)
 def circuit_graph(inp: GraphIn, ctx):
     SESSION.require()
+    if PA.is_picture_model():
+        return CP.circuit_graph(inp, ctx)
     flags = [(p, p.requires_grad) for p in SESSION.model.parameters()]
     ctx.cleanup.append(lambda: [p.requires_grad_(on) for p, on in flags])
     for p, _ in flags:

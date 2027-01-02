@@ -527,9 +527,15 @@ class HeadCurveIn(BaseModel):
 
 @tool("stack_head_curve", "Stack", "Scale each attention head of one layer",
       "The second level of the layer curve: one factor per head of one layer (scales that head's output before o_proj). Each head whose factor is not 1 "
-      "becomes one Stack item.", HeadCurveIn)
+      "becomes one Stack item.", HeadCurveIn, kinds=("lm", "unet", "dit"))
 def stack_head_curve(inp: HeadCurveIn, ctx):
-    hd, nh = SESSION.head_dim, SESSION.n_heads
+    if SESSION.kind == "unet":
+        if not 0 <= inp.layer < SESSION.n_layers:
+            raise ValueError("layer out of range")
+        SESSION.module_for(inp.layer, "attn_heads")            # a clear error on a unit without attention
+        hd, nh = SESSION.head_dim_at(inp.layer), SESSION.layers[inp.layer].meta["heads"]
+    else:
+        hd, nh = SESSION.head_dim, SESSION.n_heads
     f = [float(x) for x in re.split(r"[,\s;]+", inp.factors.strip()) if x]
     if len(f) != nh:
         raise ValueError(f"need {nh} factors (one per head), got {len(f)}")

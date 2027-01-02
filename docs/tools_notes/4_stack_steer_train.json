@@ -102,7 +102,7 @@
     }
   },
   "stack_head_curve": {
-    "does": "Scales the output of every attention head of one layer, with one factor per head. A factor of 1 adds nothing. Each head whose factor is not 1 becomes one Stack item, with a scale over that head's dims, applied at the input of o_proj. The number of factors must equal the number of heads in the loaded model.",
+    "does": "Scales the output of every attention head of one layer, with one factor per head. A factor of 1 adds nothing. Each head whose factor is not 1 becomes one Stack item, with a scale over that head's dims, applied at the input of o_proj. The number of factors must equal the number of heads in the loaded model. On image models: works on transformer blocks and on the UNet units that have self-attention.",
     "returns": {
       "text": "'added N head scale(s) at L<layer>'.",
       "data": "One description per added item."

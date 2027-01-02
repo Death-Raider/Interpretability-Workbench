@@ -9,10 +9,13 @@ from typing import Literal
 import torch
 from pydantic import BaseModel, Field
 
+from ..core import picture_acts as PA
 from ..core import plots as P
 from ..core.conditions import condition, label as cond_label
+from ..core.picture_form import KINDS, LM
 from ..core.registry import tool
 from ..core.session import SESSION
+from . import circuit_pictures as CP
 from . import circuits as C
 
 # Verdict heuristics (not statistics): thresholds on grid correlation and top-10 overlap.
@@ -23,17 +26,17 @@ ILL_DEFINED = 0.5       # |m_clean - m_corrupt| below this -> patching recovery 
 TOP_OVERLAP = 10
 
 
-class DiffIn(BaseModel):
+class DiffIn(CP.PicIn):
     analysis: Literal["activation_patching", "head_ablation_scan", "neuron_attribution", "logit_metric"] = \
         "activation_patching"
     conditions: str = Field("base", json_schema_extra={"multiline": True},
                             description="one condition per line (base | current | stack:<id> | lora:<id> | a+b); "
                                         "the first line is the reference")
-    clean: str = Field("The capital of France is", json_schema_extra={"multiline": True})
-    corrupt: str = Field("The capital of Italy is", json_schema_extra={"multiline": True},
+    clean: str = Field("The capital of France is", json_schema_extra={"multiline": True, "picture_default": "a photo of a cat"})
+    corrupt: str = Field("The capital of Italy is", json_schema_extra={"multiline": True, "picture_default": "a photo of a dog"},
                          description="used by activation_patching (same token length as clean) and for the metric line")
-    target: str = Field(" Paris", description="target token (mind the leading space)")
-    foil: str = Field(" Rome", description="foil token; blank = log P(target)")
+    target: str = Field(" Paris", description="target token (mind the leading space)", json_schema_extra=LM)
+    foil: str = Field(" Rome", description="foil token; blank = log P(target)", json_schema_extra=LM)
     layers: str = Field("all", description="'all', '10-27' or 0,6,12")
     site: str = Field("resid_post", description="activation_patching site: resid_post | resid_pre | attn_out | mlp_out")
     mode: str = Field("zero", description="head_ablation_scan: zero | mean")
@@ -125,8 +128,10 @@ def _sym(grids: list[list[list[float]]]) -> float:
 
 @tool("circuit_diff", "Circuits", "Circuit diff across conditions",
       "Run activation patching / head scan / neuron attribution / logit metric under several model conditions "
-      "(base, stack:<id>, lora:<id>) and compare the circuits.", DiffIn, long=True)
+      "(base, stack:<id>, lora:<id>) and compare the circuits.", DiffIn, long=True, kinds=KINDS)
 def circuit_diff(inp: DiffIn, ctx):
+    if PA.is_picture_model():
+        return CP.circuit_diff(inp, ctx)
     specs = [s.strip() for s in inp.conditions.splitlines() if s.strip()]
     if len(specs) < 1:
         raise ValueError("give at least one condition")

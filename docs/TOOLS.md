@@ -1106,9 +1106,9 @@ r = iwb.run("stack_weight_edit", param="model.layers.12.self_attn.q_proj.weight"
 
 ### `stack_head_curve`: Scale each attention head of one layer
 
-**In the app:** Stack > Scale each attention head of one layer · **Works on:** language models (vision-language too) · **Runs:** quick · **Needs a model:** yes
+**In the app:** Stack > Scale each attention head of one layer · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** quick · **Needs a model:** yes
 
-**What it does.** Scales the output of every attention head of one layer, with one factor per head. A factor of 1 adds nothing. Each head whose factor is not 1 becomes one Stack item, with a scale over that head's dims, applied at the input of o_proj. The number of factors must equal the number of heads in the loaded model.
+**What it does.** Scales the output of every attention head of one layer, with one factor per head. A factor of 1 adds nothing. Each head whose factor is not 1 becomes one Stack item, with a scale over that head's dims, applied at the input of o_proj. The number of factors must equal the number of heads in the loaded model. On image models: works on transformer blocks and on the UNet units that have self-attention.
 
 **When to use it**
 
@@ -1269,9 +1269,9 @@ r = iwb.run("stack_moe_patch", artifact=1)
 
 ### `activation_patching`: Activation patching
 
-**In the app:** Circuits > Activation patching · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Circuits > Activation patching · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Runs the clean and corrupt prompts, which must have the same token count. It records the chosen site (residual stream, residual before the block, attention output or MLP output) at each chosen layer of the clean run. For each layer it runs the corrupt prompt as a batch with one copy per position, and in copy i it overwrites position i with the clean activation. The metric is logit(target) minus logit(foil) at the last token, or log P(target) when foil is blank. Each cell's recovery is (patched metric minus corrupt metric) divided by (clean metric minus corrupt metric).
+**What it does.** Runs the clean and corrupt prompts, which must have the same token count. It records the chosen site (residual stream, residual before the block, attention output or MLP output) at each chosen layer of the clean run. For each layer it runs the corrupt prompt as a batch with one copy per position, and in copy i it overwrites position i with the clean activation. The metric is logit(target) minus logit(foil) at the last token, or log P(target) when foil is blank. Each cell's recovery is (patched metric minus corrupt metric) divided by (clean metric minus corrupt metric). On image models: two prompts on the same latents. A layer's output at the recorded steps is copied from prompt A into prompt B, and the result is a heatmap of layer by step. Recovery is 1 - |patched - A|^2 / |B - A|^2 of the predicted noise or velocity: 0 = still B, 1 = A. With a region, only those places are copied and read. Three pictures are shown: A, B, and B with the best layer before the last patched at every step. The UNet without a prompt is refused.
 
 **When to use it**
 
@@ -1285,8 +1285,14 @@ Heatmap, rows = layers, columns = clean tokens. Each cell is the **recovery** = 
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
-| `clean` | text | `The Eiffel Tower is in the city of` |  |
-| `corrupt` | text | `The Colosseum is in the city of` |  |
+| `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
+| `record` | text | blank | denoising steps to look at, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
+| `region` | text | blank | part of the picture to measure in: rows,columns of the prediction's grid, e.g. 0-7,8-15 (blank = all of it) |
+| `clean` | text | `The Eiffel Tower is in the city of` | on an image model: prompt A, copied from |
+| `corrupt` | text | `The Colosseum is in the city of` | on an image model: prompt B, copied into |
 | `target` | text | ` Paris` | target token (mind the leading space) |
 | `foil` | text | ` Rome` | foil token; blank = use log P(target) as the metric |
 | `site` | text | `resid_post` | resid_post \| resid_pre \| attn_out \| mlp_out |
@@ -1315,9 +1321,9 @@ r = iwb.run("activation_patching", clean="The Eiffel Tower is in the city of", c
 
 ### `attribution_patching`: Attribution patching
 
-**In the app:** Circuits > Attribution patching · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Circuits > Attribution patching · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Estimates the same recovery grid as activation_patching with two passes instead of one pass per cell. The clean prompt runs once and records the site at each chosen layer. The corrupt prompt runs once with gradients on those sites. Each cell's estimate is the dot product of (clean minus corrupt activation) and the metric gradient, divided by (clean metric minus corrupt metric). The verify_top cells with the largest estimates are then patched for real, one forward pass each, and the real value is shown next to the estimate.
+**What it does.** Estimates the same recovery grid as activation_patching with two passes instead of one pass per cell. The clean prompt runs once and records the site at each chosen layer. The corrupt prompt runs once with gradients on those sites. Each cell's estimate is the dot product of (clean minus corrupt activation) and the metric gradient, divided by (clean metric minus corrupt metric). The verify_top cells with the largest estimates are then patched for real, one forward pass each, and the real value is shown next to the estimate. On image models: UNets only, as a gradient estimate of the same recovery, layer by step. A compressed transformer has no gradients, so it says to use activation_patching.
 
 **When to use it**
 
@@ -1333,8 +1339,14 @@ r = iwb.run("activation_patching", clean="The Eiffel Tower is in the city of", c
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
-| `clean` | text | `The Eiffel Tower is in the city of` |  |
-| `corrupt` | text | `The Colosseum is in the city of` |  |
+| `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
+| `record` | text | blank | denoising steps to look at, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
+| `region` | text | blank | part of the picture to measure in: rows,columns of the prediction's grid, e.g. 0-7,8-15 (blank = all of it) |
+| `clean` | text | `The Eiffel Tower is in the city of` | on an image model: prompt A, copied from |
+| `corrupt` | text | `The Colosseum is in the city of` | on an image model: prompt B, copied into |
 | `target` | text | ` Paris` | target token (mind the leading space) |
 | `foil` | text | ` Rome` | foil token; blank = use log P(target) as the metric |
 | `site` | text | `resid_post` | resid_post \| resid_pre \| attn_out \| mlp_out |
@@ -1365,9 +1377,9 @@ r = iwb.run("attribution_patching", clean="The Eiffel Tower is in the city of", 
 
 ### `head_ablation_scan`: Head ablation scan
 
-**In the app:** Circuits > Head ablation scan · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Circuits > Head ablation scan · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Computes the metric (logit(target) minus logit(foil) at the last token) on the unchanged prompt. Then, for each chosen layer and each head, it runs the prompt once with that head's output removed. In mode zero the head output is set to 0. In mode mean it is replaced by the head's average over every token of mean_texts texts from mean_dataset, which needs one extra pass per text. Each cell is the ablated metric minus the unablated metric. The top 10 heads by absolute change are listed.
+**What it does.** Computes the metric (logit(target) minus logit(foil) at the last token) on the unchanged prompt. Then, for each chosen layer and each head, it runs the prompt once with that head's output removed. In mode zero the head output is set to 0. In mode mean it is replaced by the head's average over every token of mean_texts texts from mean_dataset, which needs one extra pass per text. Each cell is the ablated metric minus the unablated metric. The top 10 heads by absolute change are listed. On image models: every head of every unit or block is zeroed in turn (a UNet: the self-attention heads) and the cell is the change of the prediction, |new - old|^2 / |old|^2, at the recorded steps. Zero mode only. The plain picture and the three strongest heads switched off are shown.
 
 **When to use it**
 
@@ -1381,6 +1393,12 @@ Heatmap (rows layers, columns heads) of metric change = ablated - unablated. **N
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
+| `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
+| `record` | text | blank | denoising steps to look at, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
+| `region` | text | blank | part of the picture to measure in: rows,columns of the prediction's grid, e.g. 0-7,8-15 (blank = all of it) |
 | `prompt` | text | `The Eiffel Tower is in the city of` |  |
 | `target` | text | ` Paris` | target token (mind the leading space) |
 | `foil` | text | ` Rome` | foil token; blank = use log P(target) |
@@ -1414,9 +1432,9 @@ r = iwb.run("head_ablation_scan", prompt="The Eiffel Tower is in the city of", t
 
 ### `neuron_attribution`: Neuron attribution
 
-**In the app:** Circuits > Neuron attribution · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Circuits > Neuron attribution · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Runs the prompt once with gradients on the MLP hidden neurons (the input of the down projection) at each chosen layer. For each neuron it computes attribution = activation times gradient of the metric, at the last position or summed over all positions. It keeps the top_k neurons per layer and then the top_k overall by absolute attribution. With verify on, each kept neuron is zeroed for one forward pass and the real metric change is recorded. The estimated change if zeroed is minus the attribution. The text gives the correlation between estimate and actual.
+**What it does.** Runs the prompt once with gradients on the MLP hidden neurons (the input of the down projection) at each chosen layer. For each neuron it computes attribution = activation times gradient of the metric, at the last position or summed over all positions. It keeps the top_k neurons per layer and then the top_k overall by absolute attribution. With verify on, each kept neuron is zeroed for one forward pass and the real metric change is recorded. The estimated change if zeroed is minus the attribution. The text gives the correlation between estimate and actual. On image models: UNets only. Neurons are the channels inside each resnet. Attribution is activation times gradient of the prediction's strength <new, old> / |old|^2, and the table also gives the change of the prediction with the neuron zeroed. A compressed transformer has no gradients and the tool says so.
 
 **When to use it**
 
@@ -1430,6 +1448,12 @@ Table: layer, neuron, activation, gradient, attribution (act x grad), the **esti
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
+| `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
+| `record` | text | blank | denoising steps to look at, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
+| `region` | text | blank | part of the picture to measure in: rows,columns of the prediction's grid, e.g. 0-7,8-15 (blank = all of it) |
 | `prompt` | text | `The Eiffel Tower is in the city of` |  |
 | `target` | text | ` Paris` | target token (mind the leading space) |
 | `foil` | text | ` Rome` | foil token; blank = use log P(target) |
@@ -1462,9 +1486,9 @@ r = iwb.run("neuron_attribution", prompt="The Eiffel Tower is in the city of", t
 
 ### `circuit_diff`: Circuit diff across conditions
 
-**In the app:** Circuits > Circuit diff across conditions · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Circuits > Circuit diff across conditions · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** For each condition (the first line is the reference) it sets the model to that version: the Stack items and LoRAs are set to exactly that version, and model: checkpoints are loaded on the fly. It then runs the chosen analysis with the Stack on. Activation patching and the head scan give a grid per condition. Neuron attribution gives a dict of top neurons per condition. logit_metric gives only the clean and corrupt metric. Each condition is compared with the reference by correlation and cosine over the flattened grid, the overlap of the top 10 cells, the five most changed cells, and a verdict (same circuit, partly changed, or rewired) from fixed thresholds. The previous model state is restored afterwards.
+**What it does.** For each condition (the first line is the reference) it sets the model to that version: the Stack items and LoRAs are set to exactly that version, and model: checkpoints are loaded on the fly. It then runs the chosen analysis with the Stack on. Activation patching and the head scan give a grid per condition. Neuron attribution gives a dict of top neurons per condition. logit_metric gives only the clean and corrupt metric. Each condition is compared with the reference by correlation and cosine over the flattened grid, the overlap of the top 10 cells, the five most changed cells, and a verdict (same circuit, partly changed, or rewired) from fixed thresholds. The previous model state is restored afterwards. On image models: activation_patching, head_ablation_scan or neuron_attribution (UNets) on the change of the prediction, with base, current or stack:<id>. logit_metric is refused, since there are no words.
 
 **When to use it**
 
@@ -1482,6 +1506,12 @@ r = iwb.run("neuron_attribution", prompt="The Eiffel Tower is in the city of", t
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
+| `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
+| `record` | text | blank | denoising steps to look at, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
+| `region` | text | blank | part of the picture to measure in: rows,columns of the prediction's grid, e.g. 0-7,8-15 (blank = all of it) |
 | `analysis` | one of: activation_patching, head_ablation_scan, neuron_attribution, logit_metric | `activation_patching` |  |
 | `conditions` | text | `base` | one condition per line (base \| current \| stack:&lt;id> \| lora:&lt;id> \| a+b); the first line is the reference |
 | `clean` | text | `The capital of France is` |  |
@@ -1519,9 +1549,9 @@ r = iwb.run("circuit_diff", analysis="activation_patching", conditions="base\ncu
 
 ### `circuit_graph`: Circuit graph (compare versions)
 
-**In the app:** Circuits > Circuit graph (compare versions) · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Circuits > Circuit graph (compare versions) · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** For each condition it runs the clean and corrupt prompts, which must have the same token count. It scores every connection from a sender (token embedding, each attention head, each MLP output) to a receiver (input of each attention block, input of each MLP block, the final logits). The score is a gradient estimate: the sum over positions of the sender's change (corrupt minus clean) dotted with the receiver's gradient of the metric, with importance = minus that score. It draws the top_k edges by absolute importance as one graph per condition, and a difference graph against the reference, with edges classed as stronger (at least 1.25 times), weaker (at most 0.8 times), flipped, new, lost, or about the same. With trace_change on it also traces which connections carry the change from the reference to each version on the clean prompt. With verify above 0 it patches the top connections for real, one forward pass each, and compares them with the estimate.
+**What it does.** For each condition it runs the clean and corrupt prompts, which must have the same token count. It scores every connection from a sender (token embedding, each attention head, each MLP output) to a receiver (input of each attention block, input of each MLP block, the final logits). The score is a gradient estimate: the sum over positions of the sender's change (corrupt minus clean) dotted with the receiver's gradient of the metric, with importance = minus that score. It draws the top_k edges by absolute importance as one graph per condition, and a difference graph against the reference, with edges classed as stronger (at least 1.25 times), weaker (at most 0.8 times), flipped, new, lost, or about the same. With trace_change on it also traces which connections carry the change from the reference to each version on the clean prompt. With verify above 0 it patches the top connections for real, one forward pass each, and compares them with the estimate. On image models: only the clean prompt is used. Each node is the attention, MLP or resnet of a layer, and its strength is the change of the prediction with it switched off. Edges are left out, because there is no shared residual stream to follow a connection through. Versions are base, current or stack:<id>.
 
 **When to use it**
 
@@ -1532,6 +1562,12 @@ r = iwb.run("circuit_diff", analysis="activation_patching", conditions="base\ncu
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
+| `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
+| `record` | text | blank | denoising steps to look at, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
+| `region` | text | blank | part of the picture to measure in: rows,columns of the prediction's grid, e.g. 0-7,8-15 (blank = all of it) |
 | `conditions` | text | `base` | one per line; the first is the reference (base \| stack:&lt;id> \| lora:&lt;id> \| a+b) |
 | `clean` | text | `The movie was wonderful. I felt so` | prompt where the behaviour happens |
 | `corrupt` | text | `The movie was terrible. I felt so` | same length; the behaviour should flip |
@@ -1898,9 +1934,9 @@ r = iwb.run("feature_search", sae=1, prompt="Tom had 12 apples and gave away 5."
 
 ### `feature_graph`: Feature graph
 
-**In the app:** Graph > Feature graph · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Graph > Feature graph · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Runs the texts (one per line in prompts, or max_texts rows of the dataset; image files for vision dictionaries) through the model once, encoding the source site with the source dictionary and the target site with the target dictionary. It keeps the n_src source and n_dst target features with the largest mean activation; position 0 is dropped for text. With ablation, each kept source feature is clamped to 0 at every token, the texts are run again, and each edge weight is the drop in the target feature's mean activation (base minus ablated). With virtual, no model run is done: each weight is the source decoder direction dotted with the target encoder column. The result is saved as a graph artifact and drawn as a network and a heatmap.
+**What it does.** Runs the texts (one per line in prompts, or max_texts rows of the dataset; image files for vision dictionaries) through the model once, encoding the source site with the source dictionary and the target site with the target dictionary. It keeps the n_src source and n_dst target features with the largest mean activation; position 0 is dropped for text. With ablation, each kept source feature is clamped to 0 at every token, the texts are run again, and each edge weight is the drop in the target feature's mean activation (base minus ablated). With virtual, no model run is done: each weight is the source decoder direction dotted with the target encoder column. The result is saved as a graph artifact and drawn as a network and a heatmap. On image models: each text is a prompt (3 unless set). Features are read over the places at the recorded steps, or at one place. Each feature also has an edge to 'prediction': the change of the prediction (in a region) with the feature clamped to 0. Labels are feature numbers.
 
 **When to use it**
 
@@ -1917,6 +1953,13 @@ r = iwb.run("feature_search", sae=1, prompt="Tom had 12 apples and gave away 5."
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
+| `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
+| `record` | text | blank | denoising steps to look at, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
+| `place` | text | blank | one place 'row,column' on the prediction's grid: features are read and clamped there (blank = every place) |
+| `region` | text | blank | part of the picture the prediction is measured in: rows,columns, e.g. 0-7,8-15 (blank = all of it) |
 | `src_sae` | whole number | required | source dictionary: SAE or transcoder (earlier layer) Dropdown, filled from saved sae or transcoder artifacts from earlier runs; the app fills the first one in when the field is empty. |
 | `dst_sae` | whole number | required | target dictionary: SAE or transcoder (later layer, or same layer + later site) Dropdown, filled from saved sae or transcoder artifacts from earlier runs; the app fills the first one in when the field is empty. |
 | `dataset` | text | `probe_words` | texts; for vision SAEs (vis_* sites) an IMAGE dataset instead Dropdown, filled from datasets loaded in the workbench; the app fills the first one in when the field is empty. |
@@ -2001,9 +2044,9 @@ r = iwb.run("graph_view", graph=1, top_edges=40)
 
 ### `graph_edit`: Graph edit
 
-**In the app:** Graph > Graph edit · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Graph > Graph edit · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Finds the two dictionaries, from the graph or from src_sae and dst_sae, and pushes interventions onto the live Stack. clamp_src and clamp_dst push one clamp that sets the feature to value at every token. scale_edge and cut_edge push two items: a read-only tap on the source feature, and an edge that adds weight times the tapped activation times the target decoder direction to the target feature. cut_edge takes its weight from the graph: for an ablation graph it is minus the edge divided by the source mean, for a virtual graph it is minus the edge. It then generates text for the prompt without the Stack and with the whole Stack, and records the source and target feature means with and without the Stack.
+**What it does.** Finds the two dictionaries, from the graph or from src_sae and dst_sae, and pushes interventions onto the live Stack. clamp_src and clamp_dst push one clamp that sets the feature to value at every token. scale_edge and cut_edge push two items: a read-only tap on the source feature, and an edge that adds weight times the tapped activation times the target decoder direction to the target feature. cut_edge takes its weight from the graph: for an ablation graph it is minus the edge divided by the source mean, for a virtual graph it is minus the edge. It then generates text for the prompt without the Stack and with the whole Stack, and records the source and target feature means with and without the Stack. On image models: the same Stack items, shown as the picture without and with them, the two feature means and the change of the prediction. An edge edit needs two layers with the same grid.
 
 **When to use it**
 
@@ -2019,6 +2062,11 @@ r = iwb.run("graph_view", graph=1, top_edges=40)
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
+| `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
+| `record` | text | blank | denoising steps to look at, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
 | `graph` | whole number | `0` | graph artifact (optional; supplies the SAE ids and the edge weights for cut_edge) Dropdown, filled from saved graph artifacts from earlier runs; the app fills the first one in when the field is empty. |
 | `src_sae` | whole number | `0` | used when no graph is given (SAE or transcoder) Dropdown, filled from saved sae or transcoder artifacts from earlier runs; the app fills the first one in when the field is empty. Can be left blank. |
 | `dst_sae` | whole number | `0` | used when no graph is given (SAE or transcoder) Dropdown, filled from saved sae or transcoder artifacts from earlier runs; the app fills the first one in when the field is empty. Can be left blank. |
@@ -2029,6 +2077,7 @@ r = iwb.run("graph_view", graph=1, top_edges=40)
 | `weight` | number | `1.0` | scale_edge: dst feature += weight * src activation |
 | `prompt` | text | `The cat sat on the mat. Paris is the capital of France.` | test prompt |
 | `max_new_tokens` | whole number | `30` |  |
+| `region` | text | blank | part of the picture the prediction is measured in: rows,columns (blank = all of it) |
 | `label` | text | blank |  |
 
 **Returns**
@@ -2055,9 +2104,9 @@ r = iwb.run("graph_edit", graph=1, action="scale_edge", feature=3, feature2=5, w
 
 ### `clt_graph`: CLT graph
 
-**In the app:** Graph > CLT graph · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Graph > CLT graph · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Runs the texts through the layers of one CLT and takes the mean activation of the top n_src features at layer src_layer and the top n_dst features at layer dst_layer (both read at the MLP input). For each source feature it clamps the feature to 0 in the CLT, which removes its writes to every layer from src_layer on. It runs the texts again and sets each edge weight to the drop in the target feature's mean activation. The result is saved as a graph artifact with CLT ids, and drawn as a network and a heatmap.
+**What it does.** Runs the texts through the layers of one CLT and takes the mean activation of the top n_src features at layer src_layer and the top n_dst features at layer dst_layer (both read at the MLP input). For each source feature it clamps the feature to 0 in the CLT, which removes its writes to every layer from src_layer on. It runs the texts again and sets each edge weight to the drop in the target feature's mean activation. The result is saved as a graph artifact with CLT ids, and drawn as a network and a heatmap. On image models: as feature_graph, with an edge from every feature to the prediction.
 
 **How to read the output**
 
@@ -2067,6 +2116,13 @@ As in `feature_graph`: positive weight = the source excites the target; weights 
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
+| `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
+| `record` | text | blank | denoising steps to look at, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
+| `place` | text | blank | one place 'row,column' on the prediction's grid: features are read and clamped there (blank = every place) |
+| `region` | text | blank | part of the picture the prediction is measured in: rows,columns, e.g. 0-7,8-15 (blank = all of it) |
 | `clt` | whole number | required | CLT artifact Dropdown, filled from saved clt artifacts from earlier runs; the app fills the first one in when the field is empty. |
 | `src_layer` | whole number | `5` | source layer a (a feature's writes to ALL layers >= a are removed when it is ablated) |
 | `dst_layer` | whole number | `7` | target layer b > a: the change of its features (read at the MLP input) is measured |

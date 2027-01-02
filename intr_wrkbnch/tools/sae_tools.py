@@ -29,6 +29,7 @@ from ..core import picture_acts as PA
 from ..core import plots as P
 from ..core.gen import forward
 from ..core.hooks import STACK
+from ..core.picture_form import KINDS, LM, PICTURE, _PictureIn
 from ..core.registry import tool
 from ..core.sae import SAE, load_artifact
 from ..core.session import SESSION, TEXT_SITES, UNET_SITES, parse_hf_ref
@@ -40,10 +41,6 @@ Site = Literal["resid_post", "resid_pre", "attn_out", "mlp_out",
 SITES = ("resid_post", "resid_pre", "attn_out", "mlp_out")
 SAE_GROUP = "SAE"
 IMAGE_SITES = tuple(dict.fromkeys(SITES + UNET_SITES + TEXT_SITES + ("attn_heads", "mlp_neurons")))
-KINDS = ("lm", "unet", "dit")
-LM, PICTURE = {"on": "lm"}, {"on": "picture"}          # form fields of one side only
-
-
 def _picture() -> bool:
     return SESSION.model is not None and SESSION.kind in ("unet", "dit", "image_vae")
 
@@ -53,17 +50,6 @@ def _known_site(v: str, more: tuple = ()) -> str:
     if v not in known:
         raise ValueError(f"unknown site {v!r}: one of {', '.join(known)}")
     return v
-
-
-class _PictureIn(BaseModel):
-    """How the pictures are made, on an image model."""
-    steps: int = Field(0, ge=0, description="denoising steps of each picture (0 = the model's own)", json_schema_extra=PICTURE)
-    size: int = Field(0, ge=0, description="side of the pictures in pixels (0 = the model's own; image transformers: 256)",
-                      json_schema_extra=PICTURE)
-    guidance: float = Field(-1.0, description="how strongly the prompt steers (-1 = the model's own)", json_schema_extra=PICTURE)
-    seed: int = Field(0, ge=0, description="seed of the first picture; picture i uses seed + i", json_schema_extra=PICTURE)
-    record: str = Field("", description="denoising steps to look at, e.g. 5,10 or 4-8 (blank = 4 spread over the run)",
-                        json_schema_extra=PICTURE)
 
 
 def _collect_pictures(inp: _PictureIn, prompts, layer: int, site: str, use_stack: bool, per_picture: int = 0, ctx=None, **kw):

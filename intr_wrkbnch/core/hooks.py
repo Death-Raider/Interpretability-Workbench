@@ -31,6 +31,7 @@ Kinds and params:
   zero       dims?                      h[..., dims] = 0
   set_dims   dims, values               h[..., dims] = values
   patch      source (T_src, d)          h[pos] = source[pos]  (positions present in source)
+             picture                    on a transformer: source holds the picture tokens only
   set_vec    vector (d,)                h[pos] = vector   (REPLACE the state at the positions, e.g. positions=[7] with a vector
                                         from another model; used by fit_rotation's patch test)
   sae_clamp  sae (SAE object), feature, value   set one SAE feature to value, edit h by decoder diff
@@ -92,6 +93,8 @@ UNET_KINDS = ("add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "pat
 DIT_KINDS = ("add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "set_vec", "ablate_heads", "weight_edit",
              "weight_mask", "bypass", "sae_clamp", "vae_replace", "vae_steer",
     "tc_replace", "tc_clamp", "clt_replace", "clt_clamp")
+# what tools put on an image model themselves (patching, graph edges); stack_add does not offer them there
+TOOL_KINDS = ("patch", "sae_tap", "sae_edge", "tc_tap", "tc_edge")
 # where each site sits inside a layer (mlp_in = between attn_out and mlp_out)
 SITE_ORDER = {"resid_pre": 0, "attn_out": 2, "cross_out": 2.5, "mlp_in": 3, "mlp_out": 4, "resid_post": 5}
 
@@ -306,7 +309,9 @@ class HookManager:
         elif k == "patch":
             src = p["source"].to(x.device, torch.float32)  # (T_src, d) absolute positions
             absolute = torch.arange(self._offset, self._offset + T, device=h.device)[mask]
-            ok = absolute < src.shape[0]
+            if p.get("picture") and self.s.kind == "dit":  # source holds the picture tokens only: the same in both calls
+                absolute = absolute - self._text
+            ok = (absolute >= 0) & (absolute < src.shape[0])
             x[:, ok] = src[absolute[ok]]
         elif k == "set_vec":
             x[:] = p["vector"].to(x.device, torch.float32)          # replace (not add) the state at the selected positions
@@ -880,12 +885,12 @@ class HookManager:
         ivs = [i for i in (self.stack if use_stack else []) if i.enabled] + list(extra or [])
         ivs = [i for i in ivs if not i.part and (i.steps is None or step in i.steps)]    # parts: core/parts.py
         if self.s.has_units:
-            other = sorted({i.kind for i in ivs if i.kind not in UNET_KINDS})
+            other = sorted({i.kind for i in ivs if i.kind not in UNET_KINDS + TOOL_KINDS})
             if other:
                 what = "VAE" if self.s.kind == "image_vae" else "UNet"
                 raise ValueError(f"{', '.join(other)} works on language models; the loaded model is an image {what}")
         if self.s.kind == "dit":
-            other = sorted({i.kind for i in ivs if i.kind not in DIT_KINDS})
+            other = sorted({i.kind for i in ivs if i.kind not in DIT_KINDS + TOOL_KINDS})
             if other:
                 raise ValueError(f"{', '.join(other)} does not work on a {self.s.dit_name}")
         self._cond_len, self._hidden = cond_len, 0

@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 from . import diffusion as D
-from . import dit, text_unet
+from . import dit, picture_acts, text_unet
 from .hooks import STACK, Intervention
 from .session import SESSION
 
@@ -70,6 +70,68 @@ def at_step(run, step: int, pairs: list[tuple[int, str]], use_stack: bool, extra
             else:
                 v = dit._call(x, torch.tensor(run.timesteps[step], dtype=torch.float32), run.emb, run.grid)
         return {**{p: cap[p][0] for p in pairs}, **({"noise": v.float().cpu()} if out else {})}
+
+
+def parse_region(text: str) -> tuple | None:
+    """'rows,columns' such as '0-7,8-15' or '3,4' on the grid of the prediction (the latent); blank = the whole picture."""
+    if not (text or "").strip():
+        return None
+    try:
+        rows, cols = text.replace(" ", "").split(",")
+        (r0, r1), (c0, c1) = ([int(v) for v in (x.split("-") * 2)[:2]] for x in (rows, cols))
+    except ValueError:
+        raise ValueError(f"region must be rows,columns such as 0-7,8-15, got {text!r}") from None
+    return r0, r1, c0, c1
+
+
+def region_mask(region: tuple | None, grid: tuple, of: tuple) -> torch.Tensor:
+    """(places of `grid`,) bool: which places of a layer's grid touch `region`, given in rows and columns of the grid `of`."""
+    if region is None:
+        return torch.ones(grid[0] * grid[1], dtype=torch.bool)
+    r0, r1, c0, c1 = region
+    if not (0 <= r0 <= r1 < of[0] and 0 <= c0 <= c1 < of[1]):
+        raise ValueError(f"region is outside the {of[0]}x{of[1]} grid of the prediction (rows 0-{of[0] - 1}, columns 0-{of[1] - 1})")
+
+    def along(n: int, full: int, a: int, b: int) -> torch.Tensor:
+        at = torch.arange(n) * full / n
+        return (at < b + 1) & (at + full / n > a)
+    return (along(grid[0], of[0], r0, r1)[:, None] & along(grid[1], of[1], c0, c1)[None]).flatten()
+
+
+class Measure:
+    """The change of the prediction (docs/PLAN_JOIN.md): sum |new - old|^2 / sum |old|^2 of what the model predicts at the
+    recorded steps of one finished run, optionally over one region of the picture. One model call per step, on the latents
+    the run had there. A prediction is (channels, h, w); a set of them is {step: prediction}."""
+
+    def __init__(self, run, record=None, region: str = "", use_stack: bool = True):
+        self.run, self.use_stack = run, use_stack
+        self.steps = picture_acts.record_steps(record, len(run.timesteps))
+        self.grid = tuple(run.xs[0].shape[-2:])
+        self.region = parse_region(region)
+        self.mask = region_mask(self.region, self.grid, self.grid).reshape(self.grid)
+        self.base = self.predict()
+
+    def at(self, step: int, pairs=(), extra=None, run=None) -> tuple[dict, torch.Tensor]:
+        """One call: ({(layer, site): activation}, prediction). run: another run's prompt on its latents."""
+        got = at_step(run or self.run, step, list(pairs), self.use_stack, extra, out=True)
+        v = got.pop("noise")[0]
+        if SESSION.kind == "dit":
+            v = v[-self.grid[0] * self.grid[1]:].T.reshape(-1, *self.grid)
+        return got, v
+
+    def predict(self, extra=None, run=None) -> dict:
+        return {s: self.at(s, extra=extra, run=run)[1] for s in self.steps}
+
+    def parts(self, new: torch.Tensor, old: torch.Tensor) -> tuple[float, float]:
+        """(sum |new - old|^2, sum |old|^2) of one step, inside the region."""
+        return float(((new - old)[:, self.mask] ** 2).sum()), float((old[:, self.mask] ** 2).sum())
+
+    def change(self, new: dict, old: dict | None = None) -> float:
+        got = [self.parts(v, (old or self.base)[s]) for s, v in new.items()]
+        return sum(n for n, _ in got) / max(sum(d for _, d in got), 1e-12)
+
+    def __call__(self, extra: list[Intervention]) -> float:
+        return self.change(self.predict(extra))
 
 
 def change(a: np.ndarray, b: np.ndarray) -> float:
