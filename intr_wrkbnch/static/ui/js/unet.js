@@ -487,7 +487,7 @@ function createView(el) {
     const seg = (a, b) => links.add(lineOf([a, b], '#cfc9bd', .55));
     seg(picIn.spr.position.clone().add(new THREE.Vector3(PIC / 2, 0, 0)), portIn(convIn));
     for (let k = 0; k + 1 < nodes.length; k++) seg(portOut(nodes[k]), portIn(nodes[k + 1]));
-    seg(portOut(convOut), picOut.spr.position.clone().add(new THREE.Vector3(-PIC / 2, 0, 0)));
+    if (open || !parts?.openable('vae')) seg(portOut(convOut), picOut.spr.position.clone().add(new THREE.Vector3(-PIC / 2, 0, 0)));      // else through the VAE decoder's box
     for (const k of skips) {
       const a = k.a, b = k.b, z = (1 - k.r) * Math.min(a.s, b.s) * .34, opened = o => open && open.i === o.i;
       const p0 = opened(a) ? portOut(a) : new THREE.Vector3(a.x + a.t / 2, a.y + (a.sOut ?? a.s) / 2 - .1, z);
@@ -563,19 +563,36 @@ function createView(el) {
     const k = open?.k ?? 0, extra = open ? Math.max(0, open.w - nodes[open.i + 1].t) / 2 * k : 0;
     for (const o of nodes) { o.x = o.bx + (open ? Math.sign(o.i - open.i) * extra : 0); o.g.position.set(o.x, o.y, 0); o.g.visible = !(open && o.i === open.i && k > .25); }
     const gap = PIC / 2 + 6;
-    picIn.spr.position.set(nodes[0].x - gap, 0, 0); picOut.spr.position.set(nodes.at(-1).x + gap + 6, 0, 0);
+    picIn.spr.position.set(nodes[0].x - gap, 0, 0); placeOut();
     if (open) { const o = nodes[open.i + 1]; open.group.position.set(o.x, o.y, 0); open.group.scale.set(Math.max(.01, k), 1, 1); }
     timeBox.position.set(convIn.x - 2, convIn.s / 2 + 7, 0); timeBox.visible = !open;
     placeVaes(); relink(); drawParts(); requestRender();
   }
 
-  // ---------- the text encoder and the VAE decoder: closed boxes under the input and under the output link, unfolding outwards
+  // ---------- the text encoder and the VAE decoder: closed boxes under the input and on the line to the output picture, unfolding outwards
   const partGroup = new THREE.Group(); scene.add(partGroup);
   let partWires = [];
   const partSpot = name => {
     const y = -PIC / 2 - Math.max(7.5, 36 * (2 * halfW + 2.4 * PIC) / (stage.clientWidth || 900));       // lower on a small stage: room for the picture's name
-    return name === 'text' ? {x: picIn.spr.position.x - 1, y, z: 0, s: 5, dir: -1, grow: 'down'} : {x: nodes.at(-1).x + 7, y, z: 0, s: 5, dir: 1, grow: 'down'};
+    if (name === 'text') return {x: picIn.spr.position.x - 1, y, z: 0, s: 5, dir: -1, grow: 'down', rowY: y - 9,          // unfolded: under the picture, ending at conv_in
+      to: new THREE.Vector3(convIn.x, convIn.y - convIn.s / 2, 0)};
+    const spot = {x: nodes.at(-1).x + 17, y: 0, z: 0, s: 7, dir: 1, grow: 'down', rowX: nodes.at(-1).x + 9, rowY: 0, from: portOut(convOut)};         // on the line to the picture
+    if (parts?.open === 'vae') {
+      const p = picOut.spr.position, below = parts.exit('vae', spot).below;
+      spot.to = p.clone().add(new THREE.Vector3(below ? 0 : -PIC / 2, below ? PIC / 2 : 0, 0));
+      spot.extent = [spot.from, ...[-1, 1].flatMap(a => [-1, 1].map(b => p.clone().add(new THREE.Vector3(a * PIC / 2, b * (PIC / 2 + 2.5), 0))))];
+      if (tx.beside()) spot.extent.push(p.clone().add(new THREE.Vector3(PIC * 1.5, 0, 0)));       // room for the words
+    }
+    return spot;
   };
+  /** The output picture: after the U, further when the VAE decoder's box is on the line, at the end of its row when that is unfolded. */
+  function placeOut() {
+    const x = nodes.at(-1).x + PIC / 2 + 6 + (textual ? 32 : 6);
+    if (parts?.open !== 'vae') return picOut.spr.position.set(x, 0, 0);
+    const e = parts.exit('vae', partSpot('vae'));
+    if (e.below) picOut.spr.position.set(e.x, e.y - e.s / 2 - 7 - PIC / 2, 0);
+    else picOut.spr.position.set(e.x + e.half + (stage.clientWidth < 600 ? 5 : 13) + PIC / 2, e.y, 0);
+  }
   function drawParts() {
     if (!parts) return;
     for (const m of partWires) { const j = pick.indexOf(m); if (j >= 0) pick.splice(j, 1); }
@@ -586,21 +603,27 @@ function createView(el) {
     const has = n => partWires.some(m => m.userData.part_ === n) && parts.open !== n;
     const wire = (a, b) => partGroup.add(lineOf([a, b], '#cfc9bd', .4)), at = (o, dx, dy) => new THREE.Vector3(o.x + dx, o.y + dy, 0);
     if (has('text')) wire(at(partSpot('text'), 2.5, 0), at(convIn, 0, -convIn.s / 2));
-    if (has('vae')) { const p = partSpot('vae'); wire(at(convOut, 0, -convOut.s / 2), at(p, -2.5, 0)); wire(at(p, 2.5, 0), picOut.spr.position.clone().add(new THREE.Vector3(-PIC / 2, -PIC / 2, 0))); }
+    if (has('vae')) { const p = partSpot('vae'); wire(portOut(convOut), at(p, -p.s / 2, 0)); wire(at(p, p.s / 2, 0), picOut.spr.position.clone().add(new THREE.Vector3(-PIC / 2, 0, 0))); }
   }
-  const redrawParts = () => { drawParts(); labelsDirty(); requestRender(); };
+  const redrawParts = () => { placeOut(); relink(); drawParts(); labelsDirty(); requestRender(); };
   if (textual) {
     parts = createParts({key: S0.model.source, host: {
-      plate({x, y, z, w, h, d, part, oid, cls, off}) {
-        const look = partLook(part), m = plate(d, w, h, look.fill, look.edge);
-        m.rotation.y = Math.PI / 2; m.scale.y = h / w; m.position.set(x, y, z);                // thin towards the camera
+      plate({x, y, z, w, h, d, part, oid, cls, off, slab}) {
+        const look = partLook(part), m = slab ? plate(slab.t, slab.sIn, slab.sOut, slab.fill, slab.edge) : plate(d, w, h, look.fill, look.edge);
+        m.position.set(x, y, z);
+        if (slab) m.rotation.y = slab.turn; else { m.rotation.y = Math.PI / 2; m.scale.y = h / w; }     // the closed box: thin towards the camera
         if (cls) { m.material.emissive.set(css(cls === 'mixed' ? '--text-2' : `--${cls}`)); m.material.emissiveIntensity = off ? .08 : .45; }
         Object.assign(m.userData, {oid, cls, part_: part}); partGroup.add(m); pick.push(m); partWires.push(m); return m;
       },
       add: o => partGroup.add(o),
+      openUnit(i, l) {                                                // a decoder unit's real parts, as the image VAE view opens a block
+        const o = buildParts({i, u: {type: l.type, skip_ch: 0}, layer: {modules: l.modules.map(m => ({name: m.name, params: {weight: m.shape}}))}, plate, scene: partGroup, pick});
+        for (const q of o.parts) { Object.assign(q.mesh.userData, {oid: `part:vae:${i}:${q.m.name}`, part_: 'vae'}); partWires.push(q.mesh); }
+        return {w: o.w, group: o.group, marks: o.marks, items: o.parts.map(q => ({mesh: q.mesh, name: q.m.name, x: q.x, y: q.y}))};
+      },
       label: (pos, text, o) => label(text, () => pos, {cls: o.cls, oid: o.oid, title: o.title, prio: o.fixed ? 10 : o.cls?.startsWith('badge') ? 8 : 6}),
       spot: partSpot, rebuild: redrawParts, render: requestRender,
-      frame: pts => { kit.userMoved = true; framePoints(pts, new THREE.Vector3(0, .1, 1).normalize(), true); tx.place(); },
+      frame: pts => { kit.userMoved = true; framePoints(pts, new THREE.Vector3(-.28, .2, 1).normalize(), true); tx.place(); },
       pose: () => ({t: controls.target.clone(), p: camera.position.clone(), moved: kit.userMoved}),
       fly: q => { tx.place(); if (!q.moved) return frameHome(); flyTo(q.t, q.p.distanceTo(q.t), q.p.clone().sub(q.t)); },
       opened: () => { if (open) setOpen(null, false); read.textContent = ''; },
@@ -654,7 +677,7 @@ function createView(el) {
     for (const v of vaes) { const p = v.g.position; add(p.x - 3, p.y - 5); add(p.x + 3, p.y - 5); }
     add(timeBox.position.x, timeLabelY() + 1);
     for (const p of [picIn, picOut]) { const v = p.spr.position; for (const sx of [-1, 1]) { add(v.x + sx * (PIC / 2 + 3), v.y + PIC / 2); add(v.x + sx * (PIC / 2 + 3), v.y - PIC / 2 - 2); } }
-    if (tx && tx.beside()) add(picOut.spr.position.x + PIC * 1.5, 0);          // room for the words
+    if (tx && tx.beside()) add(picOut.spr.position.x + PIC * 2.3, 0);          // room for the words
     return out;
   };
   const frameHome = () => { kit.userMoved = false; framePoints(homePoints(), HOME); };

@@ -4,6 +4,7 @@
 // the model, wired to the exact sites they read/write; a crosscoder over another model/condition brings that model
 // in as a ghosted second architecture behind the first. Text + keyboard targets are DOM labels projected each frame.
 import * as THREE from '../vendor/three.module.js';
+import {unb64, imgCanvas} from './viewkit.js';
 import {OrbitControls} from '../vendor/OrbitControls.js';
 import {unitsText, hasUnits, isDit, store, parseId, editClass, OVERLAY_TYPES, PLE, layerItems, addPoints, normName, weightKey} from './store.js';
 import {isFile, blockTag, groupName, inGroup, planFile, fileWeight, fileName} from './modelfile.js';
@@ -2553,17 +2554,6 @@ export function initScene(el) {
   const SEE = ['blocks', 'neurons', 'weights'];
   let seeMode = 0, actData = null, actLoading = false; const wCache = {};
   const seeBtn = document.getElementById('btn-see');
-  const bf16 = h => { const s = (h & 0x8000) ? -1 : 1, e = (h >> 10) & 0x1f, m = h & 0x3ff; return e === 0 ? s * m * 5.96e-8 : e === 31 ? 0 : s * (1 + m / 1024) * 2 ** (e - 15); };
-  const unb64 = (b64, n) => { const bin = atob(b64), dv = new DataView(new ArrayBuffer(bin.length)); for (let i = 0; i < bin.length; i++) dv.setUint8(i, bin.charCodeAt(i)); return Float32Array.from({length: n}, (_, i) => bf16(dv.getUint16(i * 2, true))); };
-  function imgCanvas(vals, w, h, absmax, fixed = false) {   // fixed: the server's per-tensor scale (99.9th percentile of |w|): the same colour at every zoom
-    const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d'), im = x.createImageData(w, h);
-    if (!fixed) { const n = Math.min(vals.length, w * h), a = Float32Array.from({length: n}, (_, i) => Math.abs(vals[i])).sort(), p = a[Math.floor(n * .995)] || 0; if (p > 0 && p < absmax) absmax = Math.max(p * 1.2, 1e-9); }   // scale to the bulk of the values: a few outliers made whole images black
-    for (let i = 0; i < w * h; i++) {
-      const v = vals[i] ?? 0, t = Math.pow(Math.min(1, Math.abs(v) / absmax), 0.5), [r, g, b] = v >= 0 ? [70, 200, 255] : [255, 150, 60];
-      im.data.set([18 + (r - 18) * t, 20 + (g - 20) * t, 28 + (b - 28) * t, 255], i * 4);
-    }
-    x.putImageData(im, 0, 0); return c;
-  }
   function imgTexture(vals, w, h, absmax, fixed = false) {
     const tex = new THREE.CanvasTexture(imgCanvas(vals, w, h, absmax, fixed)); tex.magFilter = THREE.NearestFilter; tex.colorSpace = THREE.SRGBColorSpace; return tex;
   }

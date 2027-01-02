@@ -1263,6 +1263,12 @@ def parts_text(which: str = "x"):
     return _parts(lambda p: p.text_added(which))
 
 
+@app.get("/api/parts/text/resid")
+@_locked
+def parts_text_resid(which: str = "x", word: int = -1):
+    return _parts(lambda p: p.text_resid(which, word))
+
+
 @app.get("/api/parts/vae")
 @_locked
 def parts_vae(which: str = "x"):

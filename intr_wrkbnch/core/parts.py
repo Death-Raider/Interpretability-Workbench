@@ -168,8 +168,10 @@ def _edit(mod, iv: Intervention, where):
 
 
 @contextmanager
-def text_layer(layer, index: int, ivs: list, offset: int = 0, count: int | None = None, added: list | None = None):
-    """Hooks on one encoder layer for one prompt. added: gets the RMS of what the layer adds to each prompt token."""
+def text_layer(layer, index: int, ivs: list, offset: int = 0, count: int | None = None, added: list | None = None,
+               states: list | None = None):
+    """Hooks on one encoder layer for one prompt. added: gets the RMS of what the layer adds to each prompt token; states: the
+    layer's output at each of them."""
     handles = []
     attn = getattr(layer, "self_attn", None) or getattr(layer, "linear_attn", None)
     mods = {"resid_post": layer, "attn_out": attn, "mlp_out": layer.mlp}
@@ -195,6 +197,8 @@ def text_layer(layer, index: int, ivs: list, offset: int = 0, count: int | None 
                 d = STACK._split(out)[0].float() - entering(args, kwargs).float()
                 rms = d.pow(2).mean(-1).sqrt()[0]
                 added.append(rms[offset:None if count is None else offset + count].cpu())
+                if states is not None:
+                    states.append(STACK._split(out)[0][0, offset:None if count is None else offset + count].float().cpu())
             handles.append(layer.register_forward_hook(watch, with_kwargs=True))
         yield
     finally:
@@ -308,25 +312,48 @@ def _which(which: str):
         raise ValueError("which must be x or plain")
 
 
-def text_added(which: str = "x") -> dict:
-    """{tokens, layers: [[float per token]] | None, lo, hi} of the kept run's prompt."""
+def _text(which: str):
+    """(tokens, (layers, tokens) RMS or None) of the kept run's prompt; the RMS tensor carries the layer outputs as .resid."""
     _which(which)
     run = _run()
-    got = run.text_added
     if which == "plain" and run.text_key:
         if SESSION.kind == "unet":
             from . import text_unet
             text_unet.encode([run.prompt], use_stack=False)
-            got = text_unet.added(run.prompt, use_stack=False)
-        else:
-            from . import dit
-            tokens = dit.encode([run.prompt], use_stack=False)[0][1]
-            got = tokens, dit.added(run.prompt, use_stack=False)
-    tokens, rows = got
+            return text_unet.added(run.prompt, use_stack=False)
+        from . import dit
+        tokens = dit.encode([run.prompt], use_stack=False)[0][1]
+        return tokens, dit.added(run.prompt, use_stack=False)
+    return run.text_added
+
+
+CACHED = "this prompt came from the cache on disk: what each layer does is measured only while encoding"
+
+
+def text_added(which: str = "x") -> dict:
+    """{tokens, layers: [[float per token]] | None, lo, hi} of the kept run's prompt."""
+    tokens, rows = _text(which)
     if rows is None:
-        return {"tokens": tokens, "layers": None,
-                "note": "this prompt came from the cache on disk: what each layer adds is measured only while encoding"}
+        return {"tokens": tokens, "layers": None, "note": CACHED}
     return {"tokens": tokens, "layers": rows.tolist(), "lo": float(rows.min()), "hi": float(rows.max())}
+
+
+def text_resid(which: str = "x", word: int = -1) -> dict:
+    """{tokens, word, layers: [{n, norm, p99, b64}] | None}: the residual stream after every encoder layer at one token of the
+    kept run's prompt, as /api/model/resid_img sends it. word: a token number; -1 = the last token that is not a special one."""
+    tokens, rows = _text(which)
+    resid = getattr(rows, "resid", None)
+    if not 0 <= word < len(tokens):
+        word = next((i for i in range(len(tokens) - 1, -1, -1) if not (tokens[i].startswith("<") and tokens[i].endswith(">"))),
+                    len(tokens) - 1)
+    if resid is None:
+        return {"tokens": tokens, "word": word, "layers": None, "note": CACHED}
+    layers = []
+    for v in resid[:, word]:
+        a = v.numpy()
+        layers.append({"n": int(a.shape[0]), "norm": float(v.norm()), "p99": float(v.abs().quantile(.99)) or 1.0,
+                       "b64": base64.b64encode(a.astype("float16").tobytes()).decode()})
+    return {"tokens": tokens, "word": word, "layers": layers}
 
 
 def vae_maps(which: str = "x") -> dict:
@@ -360,7 +387,15 @@ def vae_maps(which: str = "x") -> dict:
                           "data": base64.b64encode(u8.contiguous().numpy().tobytes()).decode()})
         while len(_MAPS) > 7:
             _MAPS.pop(next(iter(_MAPS)))
-        _MAPS[k] = {"units": units}
+        z = latent[0] if SESSION.kind == "unet" else latent
+        c, z = z.shape[0], z[:4].float().cpu()
+        if z.dim() == 3:                                            # the latent itself, its first channels, signed
+            if max(z.shape[1:]) > MAP:
+                z = torch.nn.functional.interpolate(z[None], size=(MAP, MAP), mode="area")[0]
+            peak = float(z.abs().max()) or 1.0
+            seen = {"c": c, "n": z.shape[0], "h": z.shape[1], "w": z.shape[2],
+                    "data": base64.b64encode((z / peak * 127).round().char().contiguous().numpy().tobytes()).decode()}
+        _MAPS[k] = {"units": units, **({"latent": seen} if z.dim() == 3 else {})}
     return _MAPS[k]
 
 

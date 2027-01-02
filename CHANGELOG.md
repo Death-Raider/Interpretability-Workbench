@@ -26,7 +26,9 @@ Also on language models:
 
 ### Changed
 
+- The text encoder and the VAE decoder unfold into joined 3D plates instead of separate flat tiles: the decoder drawn like the image VAE (with the latent, and a unit opens into its parts), the encoder like a language model's layers, with the residual stream at the picked word (`/api/parts/text/resid`). The bars per word moved to the layer's window.
 - An opened UNet unit shows where its inputs come from and what they do: the denoising step and the shared time embedding (a block beside the U with its sizes and weights) and, on text-guided UNets, the prompt words (a plate that opens the text encoder) and q, k and v.
+- On text-guided UNets the VAE decoder sits on the line between the UNet and the output picture.
 - Forms show only the fields that fit the loaded model, and layer defaults that exist in it.
 - `train_vae` and `vae_size_sweep` on a text-guided UNet learn from pictures of the dataset's prompts. Before, they used pictures made without a prompt. New fields: `denoise_steps`, `size`, `guidance`, `record`.
 - On image models, `iwb.run` uses the same defaults as the forms, and dataset fields default to the new built-in `picture_prompts`.

@@ -176,10 +176,12 @@ function createView(el) {
   // ---------- the text encoder and the VAE decoder (js/parts.js): built inside scene.js's build, beside the ends of the model
   let sc = null, plates = [];                                          // what the last build gave: scene.js's helpers and where things are
   const parts = createParts({key: st.structure.model?.source, video, host: {
-    plate({x, y, z, w, h, d, part, oid, cls, off}) {
-      const look = partLook(part), colour = cls && !off ? css(cls === 'mixed' ? '--text-2' : `--${cls}`) : look.edge;
+    plate({x, y, z, w, h, d, part, oid, cls, off, slab}) {
+      if (slab) { w = slab.t; h = d = Math.max(slab.sIn, slab.sOut); }
+      const look = partLook(part), colour = cls && !off ? css(cls === 'mixed' ? '--text-2' : `--${cls}`) : slab?.edge ?? look.edge;
       const m = sc.box(x, y - h / 2, z, w, h, d, new THREE.Color(colour).multiplyScalar(cls && !off ? .5 : .3), {oid, glass: true, tint: new THREE.Color(colour)});
       if (cls) { m.userData.hl = new THREE.Color(css(cls === 'mixed' ? '--text-2' : `--${cls}`)).multiplyScalar(1.6); m.userData.edges.material.color.copy(m.userData.hl); }
+      if (slab) m.rotation.y = slab.turn;
       m.userData.partClick = point => parts.click(oid, point);
       plates.push(m); return m;
     },
@@ -189,7 +191,7 @@ function createView(el) {
     spot: name => ({x: name === 'text' ? -9.5 : sc.xEnd + 10, y: sc.STREAM.y - 5.5, z: 0, s: 4, dir: 0, grow: 'up', rowY: sc.high + 12}),
     rebuild: () => store.emit('sceneExtra'),
     render: () => sc?.requestRender(),
-    frame: pts => { placeWords(); sc.frame(new THREE.Box3().setFromPoints(pts), new THREE.Vector3(-.12, .16, 1).normalize()); },
+    frame: pts => { placeWords(); sc.frame(new THREE.Box3().setFromPoints(pts), new THREE.Vector3(-.28, .2, 1).normalize()); },
     pose: () => sc.pose(),
     fly: q => { placeWords(); sc.fly(q); },
     ran: () => !!run, which: () => done() && which === 'plain' ? 'plain' : 'x', word: () => list.shown == null ? null : run?.tokens?.[list.shown],

@@ -95,13 +95,15 @@ def encode(prompts: list[str], use_stack: bool = True, extra=None) -> list[tuple
                 got = tok(p, padding="max_length", max_length=tok.model_max_length, truncation=True, return_tensors="pt")
                 mask = got.attention_mask.to(SESSION.device) if getattr(te.config, "use_attention_mask", False) else None
                 ids = tok(p, truncation=True, max_length=tok.model_max_length).input_ids
-                ivs, rows = parts.active("text", use_stack, extra, negative), []
+                ivs, rows, states = parts.active("text", use_stack, extra, negative), [], []
                 with contextlib.ExitStack() as hooked:
                     for n, layer in enumerate(layers):
-                        hooked.enter_context(parts.text_layer(layer, n, ivs, count=len(ids), added=rows))
+                        hooked.enter_context(parts.text_layer(layer, n, ivs, count=len(ids), added=rows, states=states))
                     emb = te(got.input_ids.to(SESSION.device), attention_mask=mask)[0].cpu()
                 pipe.cache[k] = (emb, *_words(tok, ids))
-                pipe.added[k] = [t.removesuffix("</w>") for t in tok.convert_ids_to_tokens(ids)], torch.stack(rows)
+                seen = torch.stack(rows)
+                seen.resid = torch.stack(states)       # kept with it, so a run carries both
+                pipe.added[k] = [t.removesuffix("</w>") for t in tok.convert_ids_to_tokens(ids)], seen
         finally:
             te.to("cpu")
             _free()

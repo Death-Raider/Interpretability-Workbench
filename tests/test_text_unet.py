@@ -229,3 +229,17 @@ def test_text_tools_refuse_an_unconditional_unet(tmp_path):
     assert "text" not in SESSION.info() and "prompt" not in D.state()
     for name in ("text_to_image", "word_maps", "dit_step_lens"):
         assert TOOLS[name].schema()["text"] and "prompt" in run_tool(name, {})["error"]
+
+
+def test_text_encoder_residual_route():
+    from fastapi.testclient import TestClient
+    from intr_wrkbnch.server import app
+    samp(keep=True)
+    got = TestClient(app).get("/api/parts/text/resid").json()
+    assert got["tokens"][got["word"]] != "<|endoftext|>" and len(got["layers"]) == 2
+    pipe = SESSION._pipe
+    ids = pipe.tokenizer(PROMPT, padding="max_length", max_length=pipe.tokenizer.model_max_length, return_tensors="pt").input_ids
+    with torch.no_grad():
+        own = pipe.text_encoder(ids, output_hidden_states=True).hidden_states[-1][0, got["word"]]
+    assert got["layers"][-1]["n"] == own.numel()
+    assert got["layers"][-1]["norm"] == pytest.approx(float(own.norm()), rel=1e-5)

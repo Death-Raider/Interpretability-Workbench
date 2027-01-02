@@ -247,9 +247,10 @@ def encode(prompts: list[str], use_stack: bool = True, extra=None) -> list[tuple
         if todo:
             _offload()
             folder.mkdir(parents=True, exist_ok=True)
-            rows = [[] for _ in todo]
+            rows, states = [[] for _ in todo], [[] for _ in todo]
             ivs = [v for _, v in todo.values()]
-            more = {"watch": lambda layer, n, i, drop: parts.text_layer(layer, n, ivs[i], offset=drop, added=rows[i])} \
+            more = {"watch": lambda layer, n, i, drop: parts.text_layer(layer, n, ivs[i], offset=drop, added=rows[i],
+                                                                       states=states[i])} \
                 if getattr(family(), "has_parts", False) else {}
             outs = family().run_encoder(path, [p for p, _ in todo.values()], SESSION.model, SESSION.device, SESSION.dtype, **more)
             dit_models.free()
@@ -257,6 +258,7 @@ def encode(prompts: list[str], use_stack: bool = True, extra=None) -> list[tuple
                 _TEXT[k] = out
                 if r:
                     _ADDED[k] = torch.stack(r)
+                    _ADDED[k].resid = torch.stack(states[list(todo).index(k)])
                 if "+" not in k:
                     torch.save({"emb": out[0], "tokens": out[1]}, folder / f"{k}.pt")
         return [_TEXT[k] for k in keys]

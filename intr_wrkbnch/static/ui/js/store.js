@@ -83,7 +83,7 @@ export function parseId(id) {
   const [kind, a, ...rest] = String(id).split(':');
   if (kind === 'mod') return {kind, layer: +a, path: rest.join(':')};
   if (kind === 'resid') return {kind, layer: +a};
-  if (kind === 'part') return {kind, part: a, i: rest.length ? +rest[0] : null};     // 'part:text', 'part:vae:3' (js/parts.js)
+  if (kind === 'part') return {kind, part: a, i: rest.length ? +rest[0] : null, mod: rest.slice(1).join(':') || null};     // 'part:text', 'part:vae:3' (js/parts.js)
   if (kind === 'vis') return {kind, vl: +a, path: rest.join(':')};      // vision-encoder block (VLMs): 'vis:5' or 'vis:5:self_attn.q_proj'; 'vproj' = the projector
   if (['iv', 'art', 'run'].includes(kind)) return {kind, id: +a};
   if (kind === 'tool') return {kind, name: a};
