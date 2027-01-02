@@ -3012,7 +3012,7 @@ Red = positive, blue = negative, white = 0, one scale for all maps. The titles a
 | Name | Type | Default | Meaning |
 |---|---|---|---|
 | `layer` | whole number | `0` | unit number, as in the model view (0 = first; -1 = last) Dropdown, filled from layers of the loaded model; the app fills the first one in when the field is empty. |
-| `site` | one of: block_out, block_in, res_out, res_neurons, attn_out, attn_heads, skip_in | `block_out` | where in the unit to read. attn_* only on units with attention, skip_in only on up units; samplers have block_in and block_out only |
+| `site` | one of: block_out, block_in, res_out, res_neurons, attn_out, attn_heads, skip_in, cross_out, ff_out | `block_out` | where in the unit to read. attn_* only on units with attention (cross_out and ff_out: text-guided UNets), skip_in only on up units; samplers have block_in and block_out only |
 | `step` | whole number | `0` | denoising step of the last run (0 = noisiest; -1 = the last). Without a run yet, one with the default settings is made first |
 | `k` | whole number, at least 1, at most 64 | `12` | how many channels to draw, strongest first (1-64) |
 | `use_stack` | yes/no | yes | apply the Stack while reading |
@@ -3091,7 +3091,7 @@ r = iwb.run("block_scan", steps=20, scheduler="ddim", part="block", step_groups=
 
 ### `text_to_image`: Text to image
 
-**In the app:** Text to image > Text to image · **Works on:** text-to-image transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Text to image > Text to image · **Works on:** text-to-image transformers, image UNets · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
 **What it does.** Encodes the prompt (and the negative prompt when guidance is above 1), starts from noise made from the seed and runs the image transformer for the given number of steps under the Stack, then decodes the final latent with the VAE. With compare_stack on and an enabled Stack item, it also runs the same noise without the Stack.
 
@@ -3138,7 +3138,7 @@ r = iwb.run("text_to_image", prompt="a red apple on a wooden table", size=256, s
 
 ### `dit_step_lens`: Step lens (text to image)
 
-**In the app:** Text to image > Step lens (text to image) · **Works on:** text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Text to image > Step lens (text to image) · **Works on:** text-to-image and text-to-video transformers, image UNets · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
 **What it does.** Takes the kept run, or makes one when there is none or a prompt is given. It decodes the clean picture predicted at the chosen steps and measures the RMS distance of every step's predicted latent from the final latent.
 
@@ -3182,7 +3182,7 @@ r = iwb.run("dit_step_lens", at="0,3,6,11")
 
 ### `word_maps`: Word maps
 
-**In the app:** Text to image > Word maps · **Works on:** text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Text to image > Word maps · **Works on:** text-to-image and text-to-video transformers, image UNets · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
 **What it does.** Takes the kept run, or makes one. For each chosen step and block it replays one model call and reads the attention weights from the picture tokens to the prompt tokens, mean over heads. The maps are the mean over the chosen blocks and steps.
 
@@ -5204,7 +5204,7 @@ r = iwb.run("distil_stack", mode="kl_distil")
 
 ### `lora_apply`: Apply / remove LoRA
 
-**In the app:** Train > Apply / remove LoRA · **Works on:** language models (vision-language too) · **Runs:** quick · **Needs a model:** yes
+**In the app:** Train > Apply / remove LoRA · **Works on:** language models (vision-language too), image UNets · **Runs:** quick · **Needs a model:** yes
 
 **What it does.** Attaches a saved LoRA to the live model, detaches it, switches it on or off, or changes its strength. Every tool that runs the model then uses the attached LoRAs. The apply action attaches the LoRA and switches it on, and it sets the strength only when one is given. With the LoRA off or detached, the model is exactly the base model. The base weights are never changed.
 
@@ -5247,7 +5247,7 @@ r = iwb.run("lora_apply", action="apply", lora=1, strength=1.0)
 
 ### `lora_import`: Import a LoRA
 
-**In the app:** Train > Import a LoRA · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Train > Import a LoRA · **Works on:** language models (vision-language too), image UNets · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
 **What it does.** Imports a Hugging Face PEFT LoRA into the library for the loaded model. It reads adapter_config.json and adapter_model.safetensors from a local folder, or downloads only those two files from a repo. It checks the adapter before importing: it must be a LoRA with bias none, no DoRA, no modules_to_save, only linear modules of the decoder layers, and shapes that fit the loaded model. Pickle .bin adapters are refused. With attach on, the LoRA is also attached and switched on.
 
@@ -5259,7 +5259,7 @@ One row per adapter: library id, rank, number of changed layers' modules. "alrea
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
-| `source` | text | blank | folder with adapter_config.json + adapter_model.safetensors, or a Hugging Face repo id |
+| `source` | text | blank | folder with adapter_config.json + adapter_model.safetensors, or a Hugging Face repo id; image models: also a LoRA .safetensors file (kohya, diffusers or PEFT) |
 | `subfolder` | list | blank | blank = the root; a name, a comma list (1-Rq-only, 2-Mt-only) or 'all' |
 | `name` | text | blank | name in the library (blank = folder name) |
 | `attach` | yes/no | no | attach to the live model right after importing |

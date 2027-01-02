@@ -819,7 +819,7 @@ function createView(el) {
       <span class="ov-seg" role="group" aria-label="What the right picture shows"><button type="button" data-b="x" title="The picture after this step (still noisy until the end)">noisy picture</button><button type="button" data-b="x0" title="The clean picture the model predicts at this step">predicted picture</button></span>
       ${tx && comparable() ? '<span class="ov-seg dt-which" role="group" aria-label="Finished picture"><button type="button" data-w="x">with edits</button><button type="button" data-w="plain">plain</button><button type="button" data-w="diff" title="Where the two differ, 4 times stronger">difference</button></span>' : ''}
       ${state.n > 1 ? `<label class="un-img">image <select>${[...Array(state.n).keys()].map(k => `<option value="${k}"${k === uview.i ? ' selected' : ''}>${k + 1}</option>`).join('')}</select></label>` : ''}
-      ${state.stale || busyText ? `<span class="un-stale">${esc(busyText || 'the Stack changed: run again')}${busyText ? '' : ' <button type="button" data-b="run">Run again</button>'}</span>` : ''}`;
+      ${state.stale || busyText ? `<span class="un-stale">${esc(busyText || 'edits or LoRAs changed: run again')}${busyText ? '' : ' <button type="button" data-b="run">Run again</button>'}</span>` : ''}`;
     row.querySelector('.un-slider').oninput = e => { const k = +e.target.value; stopPlay(); goStep(k); };      // stopPlay rewrites the slider
     const sel = row.querySelector('select'); if (sel) sel.onchange = e => { uview.i = +e.target.value; showStep(); stepEvent(); };
     barRead();
