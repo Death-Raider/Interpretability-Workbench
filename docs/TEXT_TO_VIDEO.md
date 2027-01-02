@@ -26,7 +26,7 @@ On a laptop RTX 2050 (4 GB), 8 steps:
 | The video | about 100 s | about 95 s |
 | Peak GPU memory | 2.4 GB | 2.4 GB |
 
-Loading takes about 10 s. The process uses about 15 GB of RAM, most of it the model file itself. With edits in the Stack the video is made twice, so it takes twice as long.
+The first video after loading takes about 3 minutes, because the model file is read from disk. Loading takes about 10 s. The process uses about 15 GB of RAM, most of it the model file itself. With edits in the Stack the video is made twice, so it takes twice as long.
 
 ## Frames
 

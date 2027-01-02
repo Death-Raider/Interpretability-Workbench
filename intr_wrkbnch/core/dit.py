@@ -9,6 +9,7 @@ import io
 import math
 import os
 import time
+from statistics import median
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -369,14 +370,21 @@ def sample(prompt: str, negative: str = "", size: int = 256, steps: int | None =
         edits = [i.describe() for i in STACK.stack if i.enabled] if use_stack else []
         edits += [i.describe() for i in extra or []]
 
-        def todo(desc):
-            return (lambda r: r) if progress is None else (lambda r: progress(r, total=len(r), desc=desc))
+        ticks: list[float] = []
 
-        begin = time.time()
+        def todo(desc):
+            def go(r):
+                for s in r if progress is None else progress(r, total=len(r), desc=desc):
+                    ticks.append(time.time())
+                    yield s
+            return go
+
         xs, x0s, timesteps, aux = _loop(noise, emb, neg, grid, steps, guidance, use_stack, extra, todo("denoising"))
         run = Run(prompt, negative, size, steps, float(guidance), int(seed), bool(use_stack), timesteps, xs, x0s, tokens,
                   grid, emb, neg, edits, frames=frames, fps=family().fps if video else None, aux=aux)
-        run.step_seconds = round((time.time() - begin) / steps, 2)
+        ticks.append(time.time())
+        # the median: the first steps after loading wait for the disk and would spoil the estimate
+        run.step_seconds = round(median(b - a for a, b in zip(ticks, ticks[1:])), 2)
         if plain and edits:
             run.plain = _loop(noise, emb, neg, grid, steps, guidance, False, None, todo("without the Stack"))[0][-1]
         run.seconds = round(time.time() - start, 1)

@@ -187,7 +187,7 @@ Checked and found the same: seeds, sampling (`do_sample`, `temperature`), and th
 | [`text_to_image`](#text_to_image-text-to-image) | Encodes the prompt (and the negative prompt when guidance is above 1), starts from noise made from the seed and runs the image transformer for the given number of steps under the Stack, then decodes the final latent with the VAE |
 | [`dit_step_lens`](#dit_step_lens-step-lens-text-to-image) | Takes the kept run, or makes one when there is none or a prompt is given |
 | [`word_maps`](#word_maps-word-maps) | Takes the kept run, or makes one |
-| [`dit_block_scan`](#dit_block_scan-block-scan-text-to-image) | Makes the picture once, then for every n-th block and each third of the run makes it again from the same noise with that block (or its attention or MLP) bypassed in those steps, and measures the RMS change of the final latent |
+| [`dit_block_scan`](#dit_block_scan-block-scan-image-and-video) | Makes the picture once, then for every n-th block and each third of the run makes it again from the same noise with that block (or its attention or MLP) bypassed in those steps, and measures the RMS change of the final latent |
 
 **Text to video**
 
@@ -983,7 +983,7 @@ r = iwb.run("dataset_delete", name="my_lines")
 
 ### `stack_add`: Add intervention
 
-**In the app:** Stack > Add intervention · **Works on:** language models (vision-language too), image UNets, image VAEs, text-to-image transformers · **Runs:** quick · **Needs a model:** yes
+**In the app:** Stack > Add intervention · **Works on:** language models (vision-language too), image UNets, image VAEs, text-to-image and text-to-video transformers · **Runs:** quick · **Needs a model:** yes
 
 **What it does.** Pushes one edit onto the Stack. Every later run of a tool that uses the Stack applies it in a forward hook. The hook is attached before each forward pass and removed after it, so no weights change. One item is made per layer in layers. sae_edge makes two items (a tap and an edge) and expert_scale makes one. On an image UNet or VAE only the UNet kinds are accepted, and every unit is checked before the first item is added.
 
@@ -1062,7 +1062,7 @@ r = iwb.run("stack_add", kind="add", layers="14", site="resid_post", positions="
 
 ### `stack_weight_edit`: Edit weights (as a stack item)
 
-**In the app:** Stack > Edit weights (as a stack item) · **Works on:** language models (vision-language too), image UNets, image VAEs, text-to-image transformers · **Runs:** quick · **Needs a model:** yes
+**In the app:** Stack > Edit weights (as a stack item) · **Works on:** language models (vision-language too), image UNets, image VAEs, text-to-image and text-to-video transformers · **Runs:** quick · **Needs a model:** yes
 
 **What it does.** Changes single weights of one Linear layer by a given amount, as one Stack item. The stored weights are not touched. A forward hook adds delta times input[col] to output[row], for each edit. The parameter name must end in .weight. For an MoE router, which is not a Linear, the weight is changed in place during each pass and restored exactly afterwards.
 
@@ -1145,7 +1145,7 @@ r = iwb.run("stack_head_curve", layer=14, factors="1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
 
 ### `stack_weight_mask`: Prune weights by size (as a stack item)
 
-**In the app:** Stack > Prune weights by size (as a stack item) · **Works on:** language models (vision-language too), image UNets, image VAEs, text-to-image transformers · **Runs:** quick · **Needs a model:** yes
+**In the app:** Stack > Prune weights by size (as a stack item) · **Works on:** language models (vision-language too), image UNets, image VAEs, text-to-image and text-to-video transformers · **Runs:** quick · **Needs a model:** yes
 
 **What it does.** Zeroes the weights of one Linear (or of a row and column block of it) whose size is below a threshold. With invert on, it zeroes the weights at or above the threshold and keeps the small ones. It is one Stack item: a hook applies the mask in the forward pass, and the stored weights are not touched. It reports how many weights were zeroed.
 
@@ -1189,7 +1189,7 @@ r = iwb.run("stack_weight_mask", param="model.layers.5.mlp.down_proj.weight", th
 
 ### `stack_bypass`: Skip a block (identity)
 
-**In the app:** Stack > Skip a block (identity) · **Works on:** language models (vision-language too), image UNets, image VAEs, text-to-image transformers · **Runs:** quick · **Needs a model:** yes
+**In the app:** Stack > Skip a block (identity) · **Works on:** language models (vision-language too), image UNets, image VAEs, text-to-image and text-to-video transformers · **Runs:** quick · **Needs a model:** yes
 
 **What it does.** Switches a layer, or only its attention or MLP block, off so that it acts as an identity. For part block, the layer's output is replaced by its input, so the residual stream passes through. For part attn or mlp, that block's output is replaced by zeros, so it adds nothing. The block still runs, so the KV cache and earlier hooks stay valid. Each layer in layers becomes one Stack item.
 
@@ -3138,7 +3138,7 @@ r = iwb.run("text_to_image", prompt="a red apple on a wooden table", size=256, s
 
 ### `dit_step_lens`: Step lens (text to image)
 
-**In the app:** Text to image > Step lens (text to image) · **Works on:** text-to-image transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Text to image > Step lens (text to image) · **Works on:** text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
 **What it does.** Takes the kept run, or makes one when there is none or a prompt is given. It decodes the clean picture predicted at the chosen steps and measures the RMS distance of every step's predicted latent from the final latent.
 
@@ -3182,7 +3182,7 @@ r = iwb.run("dit_step_lens", at="0,3,6,11")
 
 ### `word_maps`: Word maps
 
-**In the app:** Text to image > Word maps · **Works on:** text-to-image transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Text to image > Word maps · **Works on:** text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
 **What it does.** Takes the kept run, or makes one. For each chosen step and block it replays one model call and reads the attention weights from the picture tokens to the prompt tokens, mean over heads. The maps are the mean over the chosen blocks and steps.
 
@@ -3226,9 +3226,9 @@ import interpretability_workbench as iwb
 r = iwb.run("word_maps", words="apple,table", blocks="0-31")
 ```
 
-### `dit_block_scan`: Block scan (text to image)
+### `dit_block_scan`: Block scan (image and video)
 
-**In the app:** Text to image > Block scan (text to image) · **Works on:** text-to-image transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Text to image > Block scan (image and video) · **Works on:** text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
 **What it does.** Makes the picture once, then for every n-th block and each third of the run makes it again from the same noise with that block (or its attention or MLP) bypassed in those steps, and measures the RMS change of the final latent. With confirm off it only makes the first picture and estimates the time.
 
@@ -3265,7 +3265,7 @@ Heatmap: blocks (down) against parts of the run (across); bright = switching it 
 
 **Stack.** Runs on top of the live Stack.
 
-**Run it in the app.** Open Tools > Text to image > Block scan (text to image), set `part` to `attn`, `stride` to `4`, `confirm` to `off`, then press Run.
+**Run it in the app.** Open Tools > Text to image > Block scan (image and video), set `part` to `attn`, `stride` to `4`, `confirm` to `off`, then press Run.
 
 **Run it in code.**
 
@@ -3279,7 +3279,7 @@ r = iwb.run("dit_block_scan", part="attn", stride=4, confirm=False)
 
 ### `text_to_video`: Text to video
 
-**In the app:** Text to video > Text to video · **Works on:** text-to-image transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Text to video > Text to video · **Works on:** text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
 **What it does.** Encodes the prompt, starts from noise made from the seed and runs the video transformer for the given number of steps under the Stack, then decodes the final latent with the video VAE. The sound stream the model also makes is thrown away. With compare_stack on and an enabled Stack item, it also runs the same noise without the Stack.
 
@@ -3326,7 +3326,7 @@ r = iwb.run("text_to_video", prompt="A red fox walks through fresh snow, dayligh
 
 ### `frame_maps`: Frame maps
 
-**In the app:** Text to video > Frame maps · **Works on:** text-to-image transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Text to video > Frame maps · **Works on:** text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
 **What it does.** Takes the kept run, or makes one. For each chosen step it replays one model call and reads the self-attention weights of the chosen blocks, summed over the tokens of the looked-at latent frame and averaged over heads, the looking frame's tokens and the steps.
 
@@ -4082,7 +4082,7 @@ r = iwb.run("edit_effect", prompt="The capital of France is")
 
 ### `stack_save`: Save stack
 
-**In the app:** Steer > Save stack · **Works on:** language models (vision-language too), image UNets, image VAEs, text-to-image transformers · **Runs:** quick · **Needs a model:** yes
+**In the app:** Steer > Save stack · **Works on:** language models (vision-language too), image UNets, image VAEs, text-to-image and text-to-video transformers · **Runs:** quick · **Needs a model:** yes
 
 **What it does.** Saves the Stack, with its tensors, as a replayable stack artifact. It saves all Stack items, or one pattern when pattern is filled in, and a pattern save leaves the live Stack unchanged. Unless safety_eval is off, it then runs the refusal and side-effect check on the live Stack (base against the current Stack) and stores the result in the artifact. The check is not run for a pattern save, and it is not run on image UNet or VAE models.
 
@@ -4127,7 +4127,7 @@ r = iwb.run("stack_save", name="my_stack")
 
 ### `stack_load`: Load stack
 
-**In the app:** Steer > Load stack · **Works on:** language models (vision-language too), image UNets, image VAEs, text-to-image transformers · **Runs:** quick · **Needs a model:** yes
+**In the app:** Steer > Load stack · **Works on:** language models (vision-language too), image UNets, image VAEs, text-to-image and text-to-video transformers · **Runs:** quick · **Needs a model:** yes
 
 **What it does.** Replays a saved stack onto the live Stack. Each item is rebuilt with its tensors, and the SAEs, transcoders and CLTs it uses are loaded again. Tap and edge items keep their pairing. Each item keeps its saved enabled flag. With replace on, the live Stack is cleared first. Otherwise the items are added after the current ones, so edits can stack twice.
 

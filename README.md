@@ -37,6 +37,8 @@ Python 3.10+. For CUDA, install torch from pytorch.org first. The first start do
 | `text_to_video` | A video from a prompt, with and without the Stack |
 | `frame_maps` | Which latent frame looks at which, block by block |
 
+![LTX 2.5 making a fox video: the words of the prompt, the current frame, 48 blocks with their maps, and sliders for the step and the frame](https://raw.githubusercontent.com/Death-Raider/Interpretability-Workbench/v1.5.0/docs/img/ui-text-to-video.jpg)
+
 How to use it: [docs/TEXT_TO_VIDEO.md](https://github.com/Death-Raider/Interpretability-Workbench/blob/v1.5.0/docs/TEXT_TO_VIDEO.md).
 
 ### New in 1.4: text to image
