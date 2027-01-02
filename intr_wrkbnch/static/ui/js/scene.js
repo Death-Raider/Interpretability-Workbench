@@ -722,6 +722,7 @@ export function initScene(el) {
   let visSub = null, visE0 = 0, visER0 = 0, visBay = null;
   const visModule = name => (st.structure?.vision?.modules || []).find(m => m.name === name);
   const visCanOpen = name => { const m = visModule(name); return !!m && (m.kind === 'attn' || m.kind === 'mlp') && !!planBay(m, visHeads(st.structure.vision)); };
+  let compOpenAt = -1e9;                // the same for an attention / MLP block opened by the first press
   let visOpenAt = -1e9;                 // when a vision block / part last opened: the second press of a double-click cancels the fly-to it started, so dblclick frames it again
   function setVisOpen(k, sub = null) {
     if (k != null && !(k >= 0 && k < visBlocks())) k = null;
@@ -2469,6 +2470,7 @@ export function initScene(el) {
   canvas.addEventListener('pointerup', e => {
     if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return;
     if (visOpenK != null && performance.now() - visOpenAt < 450) return;       // the second press of a double-click: the row has just slid apart, so another block is under the pointer now
+    if (st.view.level === 'component' && performance.now() - compOpenAt < 450) return;
     const o = hit(e), u = o?.userData;
     if (u?.imgPlane || u?.heat) {
       const far = imgBox && camera.position.distanceTo(imgBox.getCenter(new THREE.Vector3())) > 45;       // the picture clicked from afar: fly to its close-up (close by, a click on the heatmap copies the token)
@@ -2486,7 +2488,7 @@ export function initScene(el) {
     if (u?.oid) { holdTrace(layerOfOid(u.oid)); pickedInScene = true; st.headHint = u.head != null ? {layer: +u.oid.split(':')[1], head: u.head} : null; st.expertHint = u.expert ?? null; store.select(u.oid); pickedInScene = false;
       const pp = parseId(u.oid);                                      // click a plate in model view: open that layer; click a component in layer view: open its flow
       if (pp?.kind === 'resid' && st.view.level === 'model') setView({level: 'layer', first: Math.max(0, pp.layer - 1)});
-      else if (pp?.kind === 'mod' && st.view.level === 'layer' && (noRun() ? !pp.path.includes('.') && (isFile() || /attn|mlp/.test(pp.path)) : /self_attn|mlp|^per_layer_input$/.test(pp.path))) setLevel('component');
+      else if (pp?.kind === 'mod' && st.view.level === 'layer' && (noRun() ? !pp.path.includes('.') && (isFile() || /attn|mlp/.test(pp.path)) : /self_attn|mlp|^per_layer_input$/.test(pp.path))) { compOpenAt = performance.now(); setLevel('component'); }
       else if (pp?.kind === 'vis') { visClick(pp); visPanelFocus(pp.vl); }                      // a vision block opens like a language-model layer: abstract parts first, then attention / MLP into theirs (again: folds back)
     }   // clicked in 3D: it is already in view, keep the camera
   });
@@ -2509,6 +2511,7 @@ export function initScene(el) {
   let tipT = 0;                                        // a tooltip never outlives its pointer: it also goes after 6 s without a move
   canvas.addEventListener('pointerleave', () => { tip.hidden = true; clearTimeout(tipT); heatHover(null); });
   canvas.addEventListener('dblclick', e => {
+    if (st.view.level === 'component' && performance.now() - compOpenAt < 900) return frameView(DIRC.clone());      // the second press stopped the flight the first one started
     const p = parseId(hit(e)?.userData.oid);
     if (p?.kind === 'mod' && !e.altKey) { store.select(`mod:${p.layer}:${p.path}`); setLevel('component'); }
     else if (visOpenK != null && visOpenBox && performance.now() - visOpenAt < 900) frameBox(visOpenBox, DIRC.clone());

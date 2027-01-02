@@ -53,7 +53,7 @@
 .dt-card .dt-wh { flex-direction: row; justify-content: space-between; align-items: center; text-align: left; }
 .dt-card .dt-wl { flex-direction: row; flex-wrap: wrap; justify-content: center; align-items: center; gap: 4px; max-height: 136px; overflow-y: auto; }      /* five whole rows */
 .dt-card .dt-words.dit .dt-wl button { height: 24px; }
-.sl.dt-cap { white-space: pre-line; text-align: right; }
+.sl.dt-cap { white-space: pre-line; text-align: right; background: rgba(14, 14, 13, .72); padding: 1px 5px; border-radius: 4px; }
 .sl.dt-title { white-space: pre-line; text-align: center; }
 .sl.dt-name { font: 600 12px var(--font); color: var(--text-2); cursor: default; }
 
