@@ -1,4 +1,4 @@
-# Joining every model type to the existing tools (2.0.1 – 2.0.4)
+# Joining every model type to the existing tools (2.1.0, built in the four steps 2.0.1 – 2.0.4)
 
 No new model types and no new kinds of tool. The tools that exist learn to work on the models that exist.
 Of 113 tools, 70 run on language models only. 47 can work on pictures and are listed here; 23 cannot and stay hidden there.

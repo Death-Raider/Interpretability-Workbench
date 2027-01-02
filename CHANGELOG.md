@@ -4,35 +4,30 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
-## [2.0.2] - 2027-01-02
+## [2.1.0] - 2027-01-02
 
-Trained blocks and LoRAs on image models. Language models behave as before. See `docs/IMAGE_TOOLS.md`.
-
-### Added
-
-- On UNets and image transformers: `train_transcoder`, `train_crosscoder`, `train_clt`, `train_vae`, `vae_size_sweep` and their browsers (`transcoder_features`, `crosscoder_features`, `clt_features`, `clt_feature_report`, `sae_feature_report`), `vae_trajectory`, `vae_steer`, `compare_coders`.
-- `latent_map` on image models: a pad where every cell is a picture.
-- LoRAs on image transformers in `lora_import` and `lora_apply`, and `lora_compare` on image models.
-- `distil_stack` on text-guided UNets: a LoRA that copies what the Stack does.
-- Stack kind `tc_replace`: a transcoder in place of the MLP. Also on language models.
-- `make_direction` on image models also gives the strength for a Stack edit.
-
-### Changed
-
-- Where a unit or block has many tools, the buttons are grouped in folds.
-
-## [2.0.1] - 2027-01-02
-
-SAEs and steering on image models. Language models behave as before. See `docs/IMAGE_TOOLS.md`.
+The tools for language models work on UNets and image transformers. Language models behave as before. See `docs/IMAGE_TOOLS.md`.
 
 ### Added
 
-- On UNets and image transformers: `collect_activations`, `train_sae`, `sae_overview`, `feature_browser`, `feature_search`, `load_sae`, `make_direction`, `steer_sweep`, `steer_curve`, `edit_effect`, and the Stack kind `sae_clamp`.
-- These tools have buttons where a unit or block is opened, with the layer filled in.
+On UNets and image transformers:
+
+- SAEs and steering: `collect_activations`, `train_sae`, `sae_overview`, `feature_browser`, `feature_search`, `load_sae`, `make_direction`, `steer_sweep`, `steer_curve`, `edit_effect`, and the Stack kind `sae_clamp`.
+- Trained blocks: `train_transcoder`, `train_crosscoder`, `train_clt`, `train_vae`, `vae_size_sweep` and their browsers, `vae_trajectory`, `vae_steer`, `compare_coders`, and `latent_map` with a picture in every cell.
+- LoRAs: `lora_import` and `lora_apply` on image transformers, `lora_compare`, and `distil_stack` on text-guided UNets.
+- Circuits: `activation_patching`, `attribution_patching`, `head_ablation_scan`, `neuron_attribution`, `circuit_diff`, `circuit_graph`, `feature_graph`, `clt_graph`.
+- Views: `attention`, `layer_stats`, `activation_pca_3d`, `layer_trajectory_3d`.
+- Weights and comparison: `perturb_landscape` (UNets), `weight_direction`, `weight_compare`, `weight_diff`, `snapshot`, `compare_snapshots`, `direction_transfer`, `fit_rotation`, `rotation_spheres`.
+- Buttons for these tools where a unit or block is opened, in folds, with the layer filled in.
+
+Also on language models:
+
+- Stack kind `tc_replace`: a transcoder in place of the MLP.
 
 ### Changed
 
 - Forms show only the fields that fit the loaded model, and layer defaults that exist in it.
+- `train_vae` and `vae_size_sweep` on a text-guided UNet learn from pictures of the dataset's prompts. Before, they used pictures made without a prompt. New fields: `denoise_steps`, `size`, `guidance`, `record`.
 
 ## [2.0.0] - 2027-01-02
 
@@ -302,9 +297,8 @@ First release, on PyPI as `interpretability-workbench`.
 - Verification against TransformerLens on Qwen3-0.6B: 48 of 48 comparisons within tolerance ([docs/VERIFICATION.md](docs/VERIFICATION.md)).
 - The in-app Learning tab with lessons, and guides for every tool.
 
-[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.0.2...HEAD
-[2.0.2]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.0.1...v2.0.2
-[2.0.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.0.0...v2.0.1
+[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.5.1...v2.0.0
 [1.5.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.4.1...v1.5.0

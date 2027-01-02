@@ -671,6 +671,7 @@ const ART_ACTIONS = a => {
                         {tool: 'sae_overview', inputs: {sae: id, acts: m.acts_artifact}}, {tool: 'sae_feature_report', inputs: {sae: id}}, graphAction(a)];
     case 'transcoder': return [{tool: 'transcoder_features', inputs: {transcoder: id}}, graphAction(a)];
     case 'vae': return [{tool: 'vae_trajectory', inputs: {vae: id}}, {tool: 'stack_vae', inputs: {vae: id}},
+      ...(modelSide() === 'picture' && m.out_layer === m.layer && m.out_site === m.in_site ? [{tool: 'vae_steer', inputs: {vae: id}}, {tool: 'latent_map', inputs: {vae: id}}] : []),
                         {tool: 'vae_size_sweep', inputs: {layer: m.layer, in_site: m.in_site, out_layer: m.out_layer != null && m.out_layer != m.layer ? m.out_layer : -1,
                           out_site: m.out_site === m.in_site && !(m.out_layer >= 0 && m.out_layer != m.layer) ? 'same' : m.out_site, dataset: m.dataset}}];
     case 'clt': { const ls = a.meta?.layers || [];
