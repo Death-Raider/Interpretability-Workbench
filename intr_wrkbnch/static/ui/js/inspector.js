@@ -93,9 +93,10 @@ function closeWin(w) {
 }
 
 /** Place near the object (never covering it when avoidable), else dock at the right of the scene. */
+const underBar = () => document.querySelector('#scene .sc-ctl')?.getBoundingClientRect().bottom ?? 0;      // a window never opens over the toolbar (its layer slider, Back)
 function place(w) {
   const sc = document.getElementById('scene')?.getBoundingClientRect() ?? {left: 0, top: 0, right: innerWidth, bottom: innerHeight};
-  const area = {l: sc.left + 4, t: Math.max(sc.top, 0) + 4, r: sc.right - 4, b: Math.min(sc.bottom, innerHeight) - 4};
+  const area = {l: sc.left + 4, t: Math.max(sc.top, underBar()) + 4, r: sc.right - 4, b: Math.min(sc.bottom, innerHeight) - 4};
   const est = Math.min(380, area.b - area.t), rect = store.partAnchor?.(w.key) ?? store.anchorOf?.(w.key) ?? null;
   const clampT = t => Math.max(area.t, Math.min(t, area.b - est));
   let pos = null;
@@ -127,7 +128,7 @@ function makeRoom(w) {
   if (w.el.classList.contains('big') || innerWidth <= 760 || !w.body.querySelector('.insp-tensor, .ov')) return;
   const sc = document.getElementById('scene')?.getBoundingClientRect() ?? {top: 0, bottom: innerHeight}, l = w.el.offsetLeft, t = w.el.offsetTop, bottom = Math.min(sc.bottom, innerHeight) - 12;
   const rect = store.partAnchor?.(w.key) ?? store.anchorOf?.(w.key) ?? null, beside = !rect || l + WIDTH < rect.left || l > rect.right;
-  let top = Math.max(sc.top + 12, bottom - 720);
+  let top = Math.max(sc.top + 12, underBar() + 4, bottom - 720);
   if (!beside && rect.bottom + 12 <= t) top = Math.max(top, rect.bottom + 12);
   if (top >= t) return;
   w.el.style.top = `${top}px`; w.el.style.maxHeight = `${bottom - top}px`;
@@ -139,6 +140,7 @@ function open(key, spec) {
   if (w) { if (spec) { w.spec = spec; build(w); } focusWin(w); return w; }
   w = wins.find(x => !x.pinned);
   if (!w) { if (wins.length >= MAX_WINDOWS) closeWin(wins[0]); w = makeWin(); }
+  const stay = w.key?.startsWith('mod:') && key.startsWith('mod:') && w.key.split(':')[2] === key.split(':')[2];      // the same part of another layer: the window stays where it is (the scene has made room for it there)
   w.key = key; w.spec = spec || {}; w.el.dataset.key = key;
   const keepBig = clickedIn === w && w.el.classList.contains('big');     // opened from inside this window (not from the scene or the library)
   w.el.classList.remove('min');
@@ -146,7 +148,7 @@ function open(key, spec) {
   w.el.querySelector('[data-a=min]').setAttribute('aria-pressed', 'false');
   w.el.querySelector('[data-a=big]').setAttribute('aria-pressed', keepBig);
   w.el.querySelector('[data-a=big]').setAttribute('aria-label', keepBig ? 'Restore inspector size' : 'Expand inspector');
-  place(w); build(w); makeRoom(w); focusWin(w);
+  if (!stay) place(w); build(w); makeRoom(w); focusWin(w);
   return w;
 }
 
@@ -406,6 +408,16 @@ function weightsOrOutput(w, m, full, L, outSite) {
   const vis = outSite?.[0].startsWith('vis_') || outSite?.[0] === 'proj_out';
   const tog = outSite ? section(w, 'View', 'ov-toggle') : null;
   const tensorSecs = Object.entries(m.params || {}).map(([k, shape]) => { const sec = section(w, `Tensor · ${k}`); sec.append(weightView(`${full}.${k}`, shape, w)); return sec; });
+  if (!tensorSecs.length && outSite && m.kind !== 'group') {                 // an attention / MLP block holds no numbers itself: its weight matrices, the first one open
+    const parts = (m.children || []).filter(c => c.params?.weight?.length === 2);
+    if (parts.length) {
+      const sec = section(w, 'Weight matrices');
+      sec.innerHTML += `<div class="ov-seg wm-pick" role="group" aria-label="Which weight matrix">${parts.map((c, i) => `<button type="button" data-i="${i}">${esc(c.name.split('.').pop())}</button>`).join('')}</div><p class="faint">pick the matrix to look at</p><div></div>`;
+      const btns = [...sec.querySelectorAll('.wm-pick button')], box = sec.lastElementChild;
+      const pick = i => { btns.forEach((b, k) => { b.classList.toggle('on', k === i); b.setAttribute('aria-pressed', String(k === i)); }); box.replaceChildren(weightView(`${parts[i].name.startsWith(`${m.name}.`) && full.endsWith(m.name) ? full.slice(0, -m.name.length) + parts[i].name : `${full}.${parts[i].name}`}.weight`, parts[i].params.weight, w)); };
+      btns.forEach((b, i) => { b.onclick = () => pick(i); }); pick(0); tensorSecs.push(sec);
+    }
+  }
   if (!outSite) return;
   const osec = section(w, `Output · ${outSite[2]}`); let ov = null;
   tog.innerHTML = '<div class="ov-seg" role="group" aria-label="What to show"><button type="button" data-v="w">Weights</button><button type="button" data-v="o">Output</button></div>'
@@ -554,7 +566,7 @@ function buildModelInfo(w) {
   f.insertAdjacentHTML('beforeend', m?.loaded
     ? kv([['source', esc(m.source)], ['class', esc(m.class)], ['device', esc(m.device)], ['dtype', esc(m.dtype)], ['layers', m.n_layers], ['d_model', m.d_model],
           ['heads', ['unet', 'image_vae'].includes(m.kind) ? null : m.kind === 'dit' ? m.n_heads : `${m.n_heads} (${m.n_kv_heads} KV)`], ['vocab', m.vocab], ['text encoder', m.text_encoder ? esc(m.text_encoder) : null], ['VAE', m.vae ? esc(m.vae) : null], ['parameters', m.params_M == null && m.kind === 'dit' ? null : `${m.params_M} M`]])
-    : '<p class="muted">No model loaded. Use load_model below.</p>');
+    : '<p class="muted">No model loaded. Use "Load model" below.</p>');
   actions(w, [{tool: 'model_info'}, {tool: 'load_model'}, {tool: 'generate'}, {tool: 'safety_eval'}, {tool: 'text_to_image'}, {tool: 'text_to_video'}]);
 }
 

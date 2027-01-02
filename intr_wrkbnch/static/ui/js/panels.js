@@ -140,7 +140,7 @@ function stackRow(iv) {
   const cls = editClass(iv), id = `iv:${iv.id}`, paused = store.state.paused.includes(iv.id);
   const state = iv.enabled ? 'on' : paused ? 'paused' : 'off';
   return `<div class="row has-act2${iv.enabled ? '' : ' off'}" data-sel="${id}">
-    <button class="main" data-act="go" data-id="${id}" title="${esc(iv.label || iv.kind)}">
+    <button class="main" data-act="go" data-id="${id}" title="${esc(iv.label || iv.kind)}${iv.kind === 'bypass' ? ' — bypass: this part is skipped, its input passes straight on' : ''}">
       <span class="l1"><span class="tag ${cls}">${esc(iv.kind)}</span><span class="rname">${esc(iv.label || '')}</span></span>
       <span class="l2 num">#${iv.id} · ${stackWhere(iv)} ${esc(stackSite(iv))} ${iv.steps ? ` · steps ${stepsText(iv.steps)}` : ` · pos ${esc(iv.positions ?? 'all')}`}${iv.enabled ? '' : ` · ${state}`}</span></button>
     <button class="icon sw" data-act="ivtoggle" data-iid="${iv.id}" aria-pressed="${iv.enabled}" aria-label="Edit ${iv.id}: ${iv.enabled ? 'on, click to switch off' : 'off, click to switch on'}"
@@ -199,7 +199,7 @@ function runRow(r) {
 
 function rsec(key, title, count, body) {
   const isOpen = openLive.has(key);
-  return `<section class="sec" data-key="${key}"><h3><button data-act="rsec" data-key="${key}" aria-expanded="${isOpen}">
+  return `<section class="sec" data-key="${key}"><h3><button data-act="rsec" data-key="${key}"${key === 'stack' ? ' title="Stack: your list of temporary edits to the model; every tool can run with it"' : ''} aria-expanded="${isOpen}">
     <span class="chev" aria-hidden="true">${isOpen ? '▾' : '▸'}</span><span class="st">${title}</span>${count != null ? `<span class="cnt num">${count}</span>` : ''}</button></h3>
     ${isOpen ? `<div class="sbody">${body}</div>` : ''}</section>`;
 }

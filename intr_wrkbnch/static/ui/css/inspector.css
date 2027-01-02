@@ -246,3 +246,5 @@ table.mm tr.sel th { color: var(--text); font-weight: 700; }
 .insp-fold { flex: 1 1 100%; }
 .insp-fold summary { cursor: pointer; color: var(--text-2); font-size: var(--fs-xs); padding: 4px 0; }
 .insp-fold button { margin: 0 var(--sp-1) var(--sp-1) 0; }
+.rx-answer { font-size: var(--fs-m, 14px); margin: var(--sp-2) 0; }
+.wm-pick { flex-wrap: wrap; }

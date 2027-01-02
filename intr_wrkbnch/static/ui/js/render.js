@@ -89,6 +89,8 @@ function plotTools(div, idx, r) {
         .filter(t => !['heatmap', 'surface', 'image'].includes(t.type));
       if (!tr.length) return toast('that plot type cannot be overlaid', 'err');
       await Plotly.addTraces(div, tr); added += tr.length; bar.querySelector('.pc').hidden = false;
+      const line = lensLine(d.result?.data, `Run #${esc(id)}: `), first = div.closest('.rx-plot')?.parentElement?.querySelector('.rx-answer');
+      if (line && first) first.insertAdjacentHTML('afterend', line);
     } catch (e) { toast(e.message, 'err'); }
   };
   bar.querySelector('.pc').onclick = async () => { if (added) await Plotly.deleteTraces(div, [...Array(added).keys()].map(i => base + i)); added = 0; bar.querySelector('.pc').hidden = true; };
@@ -126,6 +128,20 @@ function fitStrip(lay, trace, n, width) {
   lay.height = Math.min(lay.height, Math.ceil(lay.margin.t + lay.margin.b + inner * size(20) / size(16)));
 }
 
+/** A title longer than the window goes on more lines (it used to be cut off). */
+function wrapTitle(lay, width) {
+  const full = lay.title?.text ?? lay.title;
+  if (typeof full === 'string') {
+    const [head, ...rest] = full.split('<br>'), lines = [''], room = Math.max(24, Math.floor(width / 8.5));
+    for (const word of head.split(' ')) { const i = lines.length - 1; if (lines[i] && lines[i].length + word.length >= room) lines.push(word); else lines[i] += (lines[i] ? ' ' : '') + word; }
+    if (lines.length > 1) {
+      lay.title = {...(lay.title?.text ? lay.title : {}), text: [...lines, ...rest].join('<br>'), font: {size: 13}};
+      lay.margin = {...lay.margin, t: (lay.margin?.t ?? 40) + 17 * (lines.length - 1)};
+      if (lay.height) lay.height += 17 * (lines.length - 1);
+    }
+  }
+}
+
 /** A picture model's figures in a narrow window: strips of pictures fit it, grids of pictures get a least width (the window
  *  scrolls) and are as tall as their pictures, long titles wrap. -> {layout, width} */
 function fitFigure(plot, width) {
@@ -141,15 +157,7 @@ function fitFigure(plot, width) {
   }
   if (plot.data?.[0]?.type === 'surface') lay.scene = {...lay.scene, camera: {eye: {x: 1.7, y: 1.7, z: 1.25}}};     // room for the axis names
   if (lay.scene && lay.showlegend !== false && plot.data?.length > 1) { lay.legend = {...lay.legend, orientation: 'h', y: 0, yanchor: 'top'}; lay.margin = {...lay.margin, r: 0, b: Math.max(36, lay.margin?.b ?? 0)}; }     // beside a 3D plot the names are cut off
-  if (typeof full === 'string') {
-    const [head, ...rest] = full.split('<br>'), lines = [''], room = Math.max(24, Math.floor(width / 8.5));
-    for (const word of head.split(' ')) { const i = lines.length - 1; if (lines[i] && lines[i].length + word.length >= room) lines.push(word); else lines[i] += (lines[i] ? ' ' : '') + word; }
-    if (lines.length > 1) {
-      lay.title = {...(lay.title?.text ? lay.title : {}), text: [...lines, ...rest].join('<br>'), font: {size: 13}};
-      lay.margin = {...lay.margin, t: (lay.margin?.t ?? 40) + 17 * (lines.length - 1)};
-      if (lay.height) lay.height += 17 * (lines.length - 1);
-    }
-  }
+  wrapTitle(lay, width);
   if (lay.title) {                                                          // the title sits under Plotly's toolbar, not behind it
     const t = typeof lay.title === 'string' ? {text: lay.title} : lay.title;
     lay.title = {...t, yref: 'container', y: 1, yanchor: 'top', pad: {t: BAR}};
@@ -159,12 +167,21 @@ function fitFigure(plot, width) {
   return {layout: lay, width: need};
 }
 
+/** Logit lens in one plain line: the answer, since which layer it stays on top, and when it was first there. `who` names the run when runs are compared. */
+function lensLine(d, who = '') {
+  const ans = d?.last_layer_top1; if (typeof ans !== 'string' || !d.last_top?.length) return '';
+  const top = d.last_top.map(l => l[0][0]); top[top.length - 1] = ans;        // the last layer is the model's own answer (ties included)
+  let from = top.length - 1; while (from && top[from - 1] === ans) from--;
+  return `<p class="rx-answer">${who}Next word: <b>${esc(`"${ans.replace(/\n/g, '\\n')}"`)}</b>. It is the top guess from layer ${from} on (first time at layer ${top.indexOf(ans)}).</p>`;
+}
+
 /** Render a tool result ({text, table, table2, tables[], plots[], data, artifacts[], run_id, error, trace}) into el. */
 export function renderResult(r, el, labelAt) {
   if (['latent_map', 'latent_map_picture'].includes(r.data?.kind) && !r.error) return padResult(r, el);
   let h = '';
   if (r.run_id) h += `<p class="faint rx-meta">run #${esc(r.run_id)}${r.status ? ` · ${esc(r.status)}` : ''}</p>`;
   if (r.error) h += `<p class="err">${esc(r.error)}</p>` + (r.trace ? `<details><summary>trace</summary><pre>${esc(r.trace)}</pre></details>` : '');
+  if (!r.error) h += lensLine(r.data);
   if (r.text) h += `<pre class="rx-text">${esc(r.text)}</pre>`;
   const tabs = [r.table, r.table2, ...(r.tables || [])].filter(t => t?.columns), specs = tabs.map(t => patchSpec(t, r));
   tabs.forEach((t, ti) => { h += tableHtml(t, specs[ti], ti); });
@@ -181,7 +198,14 @@ export function renderResult(r, el, labelAt) {
   el.querySelectorAll('[data-showimg]').forEach(b => { b.onclick = () => { try { window.dispatchEvent(new CustomEvent('wb:toolresult', {detail: {tool: r.tool || 'result', res: r}})); } catch { /* never block a result */ } }; });
   if (typeof Plotly !== 'undefined') {
     el.querySelectorAll('.rx-plot').forEach((div, i) => {
-      const fit = modelSide() === 'picture' ? fitFigure(plots[i], div.clientWidth || 320) : {layout: plots[i].layout};
+      const fit = modelSide() === 'picture' ? fitFigure(plots[i], div.clientWidth || 320) : {layout: {...plots[i].layout}};
+      if (modelSide() !== 'picture') {
+        const one = fit.layout.title; wrapTitle(fit.layout, div.clientWidth || 320);
+        if (fit.layout.title !== one) {                                 // wrapped: keep it below Plotly's toolbar
+          fit.layout.title = {...fit.layout.title, yref: 'container', y: 1, yanchor: 'top', pad: {t: BAR}};
+          fit.layout.margin = {...fit.layout.margin, t: fit.layout.margin.t + BAR}; if (fit.layout.height) fit.layout.height += BAR;
+        }
+      }
       // a plot that asks for a fixed height gets a box that tall, otherwise it spills over the plot below it
       const h = fit.layout?.height; if (h) { div.style.height = `${h}px`; if (h < 340) div.style.minHeight = '0'; }
       const lay = darkLayout(fit.layout); if (!lay.colorway) lay.colorway = COLORWAY;
@@ -198,7 +222,8 @@ let formSeq = 0;
 
 function field(name, p, dlId) {
   if (p.hidden || (p.only_kind && p.only_kind !== modelKind())) return '';                                     // filled by code, not by a person
-  const help = p.description ? `<span class="tf-help">${esc(p.description)}</span>` : '';
+  const desc = p.description || (name === 'use_stack' ? 'run with the edits on the Stack (off = the plain model)' : '');
+  const help = desc ? `<span class="tf-help">${esc(desc)}</span>` : '';
   const row = `tf-row${otherSide(p) ? ' tf-noside' : ''}`;                  // "on": a field of text or of picture models only
   const def = p.default ?? '';
   const enumVals = p.enum || p.anyOf?.find(a => a.enum)?.enum;

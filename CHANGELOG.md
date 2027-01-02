@@ -30,6 +30,7 @@ Also on language models:
 
 ### Changed
 
+- Easier first use: layer labels sit on a bracket under their own layer, the layer slider works in the component view, the logit lens states the next word in one line, attention and MLP windows open on a weight matrix, the first screen has a "Load a model" button, and short explanations for the words on screen.
 - The text encoder and the VAE decoder unfold into joined 3D plates instead of separate flat tiles: the decoder drawn like the image VAE (with the latent, and a unit opens into its parts), the encoder like a language model's layers, with the residual stream at the picked word (`/api/parts/text/resid`). The bars per word moved to the layer's window.
 - An opened UNet unit shows where its inputs come from and what they do: the denoising step and the shared time embedding (a block beside the U with its sizes and weights) and, on text-guided UNets, the prompt words (a plate that opens the text encoder) and q, k and v.
 - Image transformers: the prompt cache on disk also keeps what every text encoder layer did, so a repeated prompt shows it too. Older cache files are encoded once more.

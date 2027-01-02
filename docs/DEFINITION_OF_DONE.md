@@ -71,6 +71,8 @@ Check on **three models**: a dense text model (Qwen3-0.6B), an MoE model (a save
       while looking at each kind of block; a block that stays plain in a mode is a fail (only exception: norms in neuron
       mode, they have no neurons). The blocks nearest the camera are painted first. With no image set, neuron mode
       says that the vision blocks need one.
+- [ ] A0 **First-time user** (before a release): a person or agent who has never seen the UI gets 4-5 tasks, with a limit of
+      8 clicks or looks each; getting stuck on a task is a finding.
 - [ ] A9 **Inspector**: clicking any part opens a panel with facts, children, and the weight view; panels can be
       pinned, minimised, maximised, closed, and several can be open without overlapping the scene controls. Esc closes
       only the topmost thing (popup → full-view plot → window).
