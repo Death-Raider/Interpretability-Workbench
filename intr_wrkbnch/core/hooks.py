@@ -86,10 +86,10 @@ _ids = itertools.count(1)
 TC_KINDS = ("tc_replace", "tc_clamp", "tc_tap", "tc_edge", "vae_replace", "vae_steer")
 CLT_KINDS = ("clt_replace", "clt_clamp")
 UNET_KINDS = ("add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "patch", "set_vec", "ablate_heads",
-              "weight_edit", "weight_mask", "bypass", "vae_replace")
+              "weight_edit", "weight_mask", "bypass", "vae_replace", "sae_clamp")
 # text-to-image transformers (docs/PLAN_1.4.md)
 DIT_KINDS = ("add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "set_vec", "ablate_heads", "weight_edit",
-             "weight_mask", "bypass")
+             "weight_mask", "bypass", "sae_clamp")
 # where each site sits inside a layer (mlp_in = between attn_out and mlp_out)
 SITE_ORDER = {"resid_pre": 0, "attn_out": 2, "cross_out": 2.5, "mlp_in": 3, "mlp_out": 4, "resid_post": 5}
 

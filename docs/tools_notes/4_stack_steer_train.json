@@ -1,6 +1,6 @@
 {
   "stack_add": {
-    "does": "Pushes one edit onto the Stack. Every later run of a tool that uses the Stack applies it in a forward hook. The hook is attached before each forward pass and removed after it, so no weights change. One item is made per layer in layers. sae_edge makes two items (a tap and an edge) and expert_scale makes one. On an image UNet or VAE only the UNet kinds are accepted, and every unit is checked before the first item is added.",
+    "does": "Pushes one edit onto the Stack. Every later run of a tool that uses the Stack applies it in a forward hook. The hook is attached before each forward pass and removed after it, so no weights change. One item is made per layer in layers. sae_edge makes two items (a tap and an edge) and expert_scale makes one. On an image UNet or VAE only the UNet kinds are accepted, and every unit is checked before the first item is added. sae_clamp also works on image UNets and image transformers, at the SAE's own layer and site; on a transformer positions 'all' means the picture tokens.",
     "returns": {
       "text": "'added N intervention(s)'. For sae_edge: 'added edge edit (tap + edge)'. For expert_scale: which expert and layer.",
       "data": "One description per added item, as the Stack reports it (id, kind, layer, site, positions, label, enabled)."
@@ -149,7 +149,7 @@
     }
   },
   "make_direction": {
-    "does": "Builds a steering direction as a difference of means. Each text of group A and group B is run through the model with the Stack off, and the residual at one layer and site is read. For each text the tool takes the mean over positions 1 and up (position 0 is skipped), or the last token when position is last. The direction is mean(A) minus mean(B), scaled to a unit vector when normalise is on. It also computes d' and best-threshold accuracy from the projections onto the direction. The condition field chooses which model version is read (base by default). The result is saved as a vector artifact. Extra layers in more_layers come from the same passes and are saved as <name>_L<layer>.",
+    "does": "Builds a steering direction as a difference of means. Each text of group A and group B is run through the model with the Stack off, and the residual at one layer and site is read. For each text the tool takes the mean over positions 1 and up (position 0 is skipped), or the last token when position is last. The direction is mean(A) minus mean(B), scaled to a unit vector when normalise is on. It also computes d' and best-threshold accuracy from the projections onto the direction. The condition field chooses which model version is read (base by default). The result is saved as a vector artifact. Extra layers in more_layers come from the same passes and are saved as <name>_L<layer>. On a text-guided UNet or text-to-image model the texts are prompts: both groups are drawn from the same seeds, and each picture gives one row, the mean over places and recorded steps. The direction has the width of its layer. There is no token table.",
     "returns": {
       "text": "Vector id, layer, raw norm, separation (d' and accuracy, or the plain gap when there is one example per side), the cosine if compare_to is set, and one summary line when several layers were made.",
       "table": "One row per rank (top_tokens rows): rank, top token (+direction), its logit, bottom token (-direction), its logit. These come from the loaded model's unembedding. Only with several layers: one row per layer with layer, vector id, d', accuracy and raw norm.",
@@ -167,7 +167,7 @@
     }
   },
   "steer_curve": {
-    "does": "Adds (or sets) one direction at each layer in a list, with a coefficient per layer. In add mode, a calibration pass chooses each coefficient so that the projection onto the direction moves by the requested amount at that layer. With compensate on, each coefficient leaves out what earlier layers' adds already carried forward. It then generates a base reply and a steered reply, both with the Stack off. The steering items are pushed onto the Stack when push_to_stack is on, which is the default.",
+    "does": "Adds (or sets) one direction at each layer in a list, with a coefficient per layer. In add mode, a calibration pass chooses each coefficient so that the projection onto the direction moves by the requested amount at that layer. With compensate on, each coefficient leaves out what earlier layers' adds already carried forward. It then generates a base reply and a steered reply, both with the Stack off. The steering items are pushed onto the Stack when push_to_stack is on, which is the default. On pictures the coefficients are the curve values (times the mean residual norm with units norm) with no calibration; the result is the picture before and after, and how much it changed.",
     "returns": {
       "text": "Max |achieved - requested| over the edited layers, the mode and compensate flag, whether items were pushed, and the base and steered replies.",
       "plots": "One plot: requested against achieved change in projection (or absolute projection in set mode) per layer, with the naive uncompensated line when compensate is on.",
@@ -184,7 +184,7 @@
     "needs": "For a real steer, use a vector:<id> made by make_direction in place of random:0."
   },
   "steer_sweep": {
-    "does": "Generates one reply per coefficient. Each run adds the direction at every listed layer with that coefficient, as a temporary item that is not pushed to the Stack. With units norm, each coefficient is multiplied by the mean residual norm at that layer. With a target word, it also reads the first-token probability of that word for each coefficient. The Stack stays off unless include_stack is on.",
+    "does": "Generates one reply per coefficient. Each run adds the direction at every listed layer with that coefficient, as a temporary item that is not pushed to the Stack. With units norm, each coefficient is multiplied by the mean residual norm at that layer. With a target word, it also reads the first-token probability of that word for each coefficient. The Stack stays off unless include_stack is on. On pictures it makes one picture per coefficient, side by side, with how much each differs from the picture without the add.",
     "returns": {
       "text": "One line per coefficient: the coefficient and its reply.",
       "table": "One row per coefficient: coef, generation, and P(target first token) when a target is given.",
@@ -201,7 +201,7 @@
     "needs": "For a real sweep, use a vector:<id> made by make_direction in place of random:0."
   },
   "edit_effect": {
-    "does": "Runs one prompt twice: once with the Stack off and once with it on. It compares the two next-token distributions at the last position and reports KL(base || edited) and the top-k tokens of each. It also measures the residual change at every layer on the resid_post site, as the L2 norm of the difference, at the last position and as the mean over positions.",
+    "does": "Runs one prompt twice: once with the Stack off and once with it on. It compares the two next-token distributions at the last position and reports KL(base || edited) and the top-k tokens of each. It also measures the residual change at every layer on the resid_post site, as the L2 norm of the difference, at the last position and as the mean over positions. On pictures it draws the prompt with and without the Stack, and measures the change of the picture and of the residual at every layer and step.",
     "returns": {
       "text": "Number of active items, KL(base || edited), and the top-1 token for base and for edited.",
       "table": "One row per rank (top_k rows): rank, base token, base probability, edited token, edited probability.",

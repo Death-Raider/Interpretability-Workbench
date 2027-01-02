@@ -985,7 +985,7 @@ r = iwb.run("dataset_delete", name="my_lines")
 
 **In the app:** Stack > Add intervention · **Works on:** language models (vision-language too), image UNets, image VAEs, text-to-image and text-to-video transformers · **Runs:** quick · **Needs a model:** yes
 
-**What it does.** Pushes one edit onto the Stack. Every later run of a tool that uses the Stack applies it in a forward hook. The hook is attached before each forward pass and removed after it, so no weights change. One item is made per layer in layers. sae_edge makes two items (a tap and an edge) and expert_scale makes one. On an image UNet or VAE only the UNet kinds are accepted, and every unit is checked before the first item is added.
+**What it does.** Pushes one edit onto the Stack. Every later run of a tool that uses the Stack applies it in a forward hook. The hook is attached before each forward pass and removed after it, so no weights change. One item is made per layer in layers. sae_edge makes two items (a tap and an edge) and expert_scale makes one. On an image UNet or VAE only the UNet kinds are accepted, and every unit is checked before the first item is added. sae_clamp also works on image UNets and image transformers, at the SAE's own layer and site; on a transformer positions 'all' means the picture tokens.
 
 **When to use it**
 
@@ -1568,9 +1568,9 @@ r = iwb.run("circuit_graph", conditions="base", top_k=30, verify=5)
 
 ### `collect_activations`: Collect activations
 
-**In the app:** SAE > Collect activations · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** SAE > Collect activations · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Runs the texts of a dataset through the model, one batch at a time. A hook at (layer, site) records the vector of every token. Position 0 is dropped when skip_first_token is on. Values are stored as fp16 and clamped to plus or minus 65000. The result is one 'acts' artifact: acts.safetensors (one row per token, with text_idx and token_idx), texts.json (token ids per text) and meta.json. For a vision site the image dataset runs through the vision tower only, and each picture's patches become the rows. With drop_outlier_patches on, patches with a norm over 8 times the median are dropped.
+**What it does.** Runs the texts of a dataset through the model, one batch at a time. A hook at (layer, site) records the vector of every token. Position 0 is dropped when skip_first_token is on. Values are stored as fp16 and clamped to plus or minus 65000. The result is one 'acts' artifact: acts.safetensors (one row per token, with text_idx and token_idx), texts.json (token ids per text) and meta.json. For a vision site the image dataset runs through the vision tower only, and each picture's patches become the rows. With drop_outlier_patches on, patches with a norm over 8 times the median are dropped. On an image UNet or image transformer each text is a prompt and makes one picture (seed + number). Every place of the picture at the recorded denoising steps is one row, read during that run from the call with the prompt. The artifact also gets modality 'picture', a step tensor and the pictures as PNGs. A UNet without a prompt makes max_texts pictures (64 unless set). Video models and image VAEs are refused.
 
 **When to use it**
 
@@ -1584,16 +1584,23 @@ A line with the number of tokens, the width, the mean norm and the size on disk.
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
-| `dataset` | text | required | corpus dataset (text sites) or image dataset (vision sites vis_* / proj_out) Dropdown, filled from datasets of kind corpus or images (Data tab); the app fills the first one in when the field is empty. |
-| `layer` | whole number | `14` | decoder layer, or the vision-encoder block for vis_* sites (ignored for proj_out) |
+| `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
+| `record` | text | blank | denoising steps to look at, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
+| `dataset` | text | blank | corpus dataset (text sites) or image dataset (vision sites vis_* / proj_out); on an image model each text is a prompt Dropdown, filled from datasets of kind corpus or images (Data tab); the app fills the first one in when the field is empty. |
+| `prompt` | text | blank | one prompt instead of a dataset |
+| `layer` | whole number | `14` | decoder layer, or the vision-encoder block for vis_* sites (ignored for proj_out); on an image model the unit or transformer block |
 | `site` | one of: resid_post, resid_pre, attn_out, mlp_out, vis_resid_post, vis_resid_pre, vis_attn_out, vis_mlp_in, vis_mlp_out, vis_mlp_neurons, vis_attn_heads, proj_out | `resid_post` | vis_* sites collect the vision encoder's per-patch vectors, proj_out the projector's: needs an image dataset; only the vision tower runs, so it is fast |
-| `max_texts` | whole number | `2000` | texts (or images, for vision sites) |
+| `max_texts` | whole number | `2000` | texts (or images, for vision sites; on an image model, pictures to make) |
 | `max_length` | whole number | `64` |  |
 | `batch_size` | whole number | `16` |  |
 | `skip_first_token` | yes/no | yes | drop position 0 (attention-sink / BOS outliers) |
 | `use_stack` | yes/no | no | collect with the current intervention stack applied |
 | `patches_per_image` | whole number | `0` | vision sites: random patches kept per image (0 = all, e.g. 729 for LLaVA-interleave) |
 | `drop_outlier_patches` | yes/no | yes | vision sites: drop massive-norm patches (> 8x the median norm), as position 0 is for text |
+| `per_picture` | whole number, at least 0 | `0` | random places kept per picture and step (0 = all) |
 | `name` | text | blank |  |
 
 **Returns**
@@ -1679,9 +1686,9 @@ r = iwb.run("train_sae", acts=1, activation="topk", expansion=8, k=32, epochs=20
 
 ### `load_sae`: Load SAE
 
-**In the app:** SAE > Load SAE · **Works on:** language models (vision-language too) · **Runs:** quick · **Needs a model:** yes
+**In the app:** SAE > Load SAE · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** quick · **Needs a model:** yes
 
-**What it does.** Imports an SAE from a Hugging Face repo (with an optional subfolder) or from an uploaded .pt, .pth, .safetensors or .zip file. For a repo it downloads only json, safetensors, pt and npz files, or just the subfolder. Layer and site come from the inputs, then from the config (hook_name), then from a layers.N folder name. It checks that the SAE input width equals the loaded model width, then saves it as an 'sae' artifact. Last, it runs five fixed prompts through the model without the Stack. It reports explained variance on all tokens and on normal tokens, median L0, and warnings for outliers and low values.
+**What it does.** Imports an SAE from a Hugging Face repo (with an optional subfolder) or from an uploaded .pt, .pth, .safetensors or .zip file. For a repo it downloads only json, safetensors, pt and npz files, or just the subfolder. Layer and site come from the inputs, then from the config (hook_name), then from a layers.N folder name. It checks that the SAE input width equals the loaded model width, then saves it as an 'sae' artifact. Last, it runs five fixed prompts through the model without the Stack. It reports explained variance on all tokens and on normal tokens, median L0, and warnings for outliers and low values. On an image model the width is checked against the layer and site, and the check uses two generated pictures instead of the five texts.
 
 **When to use it**
 
@@ -1778,9 +1785,9 @@ r = iwb.run("sae_overview", sae=1, acts=1, cos_sample=4000, dup_threshold=0.9)
 
 ### `feature_browser`: Feature browser
 
-**In the app:** SAE > Feature browser · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** SAE > Feature browser · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** For each chosen feature it shows the strongest examples from the stored acts. These are the highest activations, one per text when dedupe is on. Each example shows the tokens before and after the firing token (ctx tokens each side), with the firing token in [[ ]]. It also projects the feature's decoder direction onto the unembedding matrix and lists the top and bottom n_logit_tokens (promotes and suppresses). No forward pass runs. The model is needed only for the tokenizer and the unembedding. Feature choice: ids separated by commas. A blank feature list picks 3 random features from the band 1e-5 to 1e-2, and the seed is the time, so the picks change between runs. For a vision SAE it draws the top pictures with the strongest patch outlined, and there is no logit lens.
+**What it does.** For each chosen feature it shows the strongest examples from the stored acts. These are the highest activations, one per text when dedupe is on. Each example shows the tokens before and after the firing token (ctx tokens each side), with the firing token in [[ ]]. It also projects the feature's decoder direction onto the unembedding matrix and lists the top and bottom n_logit_tokens (promotes and suppresses). No forward pass runs. The model is needed only for the tokenizer and the unembedding. Feature choice: ids separated by commas. A blank feature list picks 3 random features from the band 1e-5 to 1e-2, and the seed is the time, so the picks change between runs. For a vision SAE it draws the top pictures with the strongest patch outlined, and there is no logit lens. For an SAE of an image model it shows the strongest pictures with the feature's map over each, the steps it fires at and a table (picture, step, row, col). There is no logit lens and no model is needed.
 
 **When to use it**
 
@@ -1802,7 +1809,7 @@ r = iwb.run("sae_overview", sae=1, acts=1, cos_sample=4000, dup_threshold=0.9)
 | `feature` | list | blank | feature index, or several comma-separated; blank = 3 random interpretable-band features |
 | `k` | whole number | `10` | examples per feature |
 | `ctx` | whole number | `8` | context tokens on each side |
-| `dedupe` | yes/no | yes | one example per text |
+| `dedupe` | yes/no | yes | one example per text (or picture) |
 | `n_logit_tokens` | whole number | `12` |  |
 
 **Returns**
@@ -1830,9 +1837,9 @@ r = iwb.run("feature_browser", sae=1, acts=1, feature="3, 17", k=10, ctx=8)
 
 ### `feature_search`: Feature search
 
-**In the app:** SAE > Feature search · **Works on:** language models (vision-language too) · **Runs:** quick · **Needs a model:** yes
+**In the app:** SAE > Feature search · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** quick · **Needs a model:** yes
 
-**What it does.** Runs one prompt through the model and records the residual stream at the SAE's layer and site (with the Stack only when use_stack is on). It encodes every token with the SAE. Position 0 is left out of sums and the heatmap when skip_first_token is on. Each feature's activations are summed over the tokens. The top_total features with the largest sums go into a heatmap of feature by token. Each token also lists its top_per_token features with activation above 0.
+**What it does.** Runs one prompt through the model and records the residual stream at the SAE's layer and site (with the Stack only when use_stack is on). It encodes every token with the SAE. Position 0 is left out of sums and the heatmap when skip_first_token is on. Each feature's activations are summed over the tokens. The top_total features with the largest sums go into a heatmap of feature by token. Each token also lists its top_per_token features with activation above 0. On an image model the prompt makes one picture. It shows the strongest features (of the whole picture, or of one place) with their maps over it and a features by steps heatmap.
 
 **When to use it**
 
@@ -1849,12 +1856,18 @@ r = iwb.run("feature_browser", sae=1, acts=1, feature="3, 17", k=10, ctx=8)
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
+| `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
+| `record` | text | blank | denoising steps to look at, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
 | `sae` | whole number | required | Dropdown, filled from saved sae artifacts from earlier runs; the app fills the first one in when the field is empty. |
 | `prompt` | text | `Tom had 12 apples and gave away 5.` |  |
 | `use_stack` | yes/no | no |  |
 | `top_per_token` | whole number | `5` |  |
 | `top_total` | whole number | `20` | features shown in the heatmap / summed table |
 | `skip_first_token` | yes/no | yes | exclude position 0 from sums and heatmap |
+| `place` | text | blank | one place of the picture as row,col on the SAE's grid (blank = the whole picture) |
 
 **Returns**
 
@@ -3868,9 +3881,9 @@ r = iwb.run("image_vae_scan")
 
 ### `make_direction`: Make direction
 
-**In the app:** Steer > Make direction · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Steer > Make direction · **Works on:** language models (vision-language too), image UNets, text-to-image transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Builds a steering direction as a difference of means. Each text of group A and group B is run through the model with the Stack off, and the residual at one layer and site is read. For each text the tool takes the mean over positions 1 and up (position 0 is skipped), or the last token when position is last. The direction is mean(A) minus mean(B), scaled to a unit vector when normalise is on. It also computes d' and best-threshold accuracy from the projections onto the direction. The condition field chooses which model version is read (base by default). The result is saved as a vector artifact. Extra layers in more_layers come from the same passes and are saved as <name>_L<layer>.
+**What it does.** Builds a steering direction as a difference of means. Each text of group A and group B is run through the model with the Stack off, and the residual at one layer and site is read. For each text the tool takes the mean over positions 1 and up (position 0 is skipped), or the last token when position is last. The direction is mean(A) minus mean(B), scaled to a unit vector when normalise is on. It also computes d' and best-threshold accuracy from the projections onto the direction. The condition field chooses which model version is read (base by default). The result is saved as a vector artifact. Extra layers in more_layers come from the same passes and are saved as <name>_L<layer>. On a text-guided UNet or text-to-image model the texts are prompts: both groups are drawn from the same seeds, and each picture gives one row, the mean over places and recorded steps. The direction has the width of its layer. There is no token table.
 
 **When to use it**
 
@@ -3904,6 +3917,10 @@ r = iwb.run("image_vae_scan")
 | `pasted` | text | blank | numbers when compare_to = paste Only when compare_to = paste. |
 | `top_tokens` | whole number | `12` |  |
 | `condition` | text | `base` | model version to read activations from: base \| lora:&lt;id> \| model:&lt;hf id> (e.g. model:Qwen/Qwen3-0.6B-Base) ... |
+| `seed` | whole number, at least 0, at most 9223372036854775807 | `0` | pictures: seed of the starting noise |
+| `steps` | whole number, at least 0, at most 1000 | `0` | pictures: denoising steps, 0 = the model's own |
+| `size` | whole number, at least 0 | `0` | pictures: side of the picture in pixels, 0 = the model's own |
+| `guidance` | number, at least -1, at most 20 | `-1.0` | pictures: how strongly the prompt steers, -1 = the model's own |
 
 **Returns**
 
@@ -3929,9 +3946,9 @@ r = iwb.run("make_direction", source="contrast dataset", contrast="contrast_sent
 
 ### `steer_curve`: Steer with a per-layer curve
 
-**In the app:** Steer > Steer with a per-layer curve · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Steer > Steer with a per-layer curve · **Works on:** language models (vision-language too), image UNets, text-to-image transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Adds (or sets) one direction at each layer in a list, with a coefficient per layer. In add mode, a calibration pass chooses each coefficient so that the projection onto the direction moves by the requested amount at that layer. With compensate on, each coefficient leaves out what earlier layers' adds already carried forward. It then generates a base reply and a steered reply, both with the Stack off. The steering items are pushed onto the Stack when push_to_stack is on, which is the default.
+**What it does.** Adds (or sets) one direction at each layer in a list, with a coefficient per layer. In add mode, a calibration pass chooses each coefficient so that the projection onto the direction moves by the requested amount at that layer. With compensate on, each coefficient leaves out what earlier layers' adds already carried forward. It then generates a base reply and a steered reply, both with the Stack off. The steering items are pushed onto the Stack when push_to_stack is on, which is the default. On pictures the coefficients are the curve values (times the mean residual norm with units norm) with no calibration; the result is the picture before and after, and how much it changed.
 
 **When to use it**
 
@@ -3954,12 +3971,16 @@ r = iwb.run("make_direction", source="contrast dataset", contrast="contrast_sent
 | `units` | one of: abs, norm | `abs` | norm: multiply by the mean base residual norm at that layer |
 | `mode` | one of: add, set | `add` |  |
 | `compensate` | yes/no | yes | add mode: subtract what earlier layers' adds already carried forward Only when mode = add. |
-| `positions` | text | `last` | all \| last \| prompt \| gen \| 3,4,-1 |
+| `positions` | text | `last` | all \| last \| prompt \| gen \| 3,4,-1. Pictures: last or blank = the whole picture |
 | `prompt` | text | `I think the weather today is` |  |
 | `chat` | yes/no | no |  |
 | `max_new_tokens` | whole number | `40` |  |
 | `push_to_stack` | yes/no | yes |  |
 | `label` | text | `steer` |  |
+| `seed` | whole number, at least 0, at most 9223372036854775807 | `0` | pictures: seed of the starting noise |
+| `steps` | whole number, at least 0, at most 1000 | `0` | pictures: denoising steps, 0 = the model's own |
+| `size` | whole number, at least 0 | `0` | pictures: side of the picture in pixels, 0 = the model's own |
+| `guidance` | number, at least -1, at most 20 | `-1.0` | pictures: how strongly the prompt steers, -1 = the model's own |
 
 **Returns**
 
@@ -3986,9 +4007,9 @@ r = iwb.run("steer_curve", direction="random:0", layers="10-17", curve="4")
 
 ### `steer_sweep`: Steering sweep
 
-**In the app:** Steer > Steering sweep · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Steer > Steering sweep · **Works on:** language models (vision-language too), image UNets, text-to-image transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Generates one reply per coefficient. Each run adds the direction at every listed layer with that coefficient, as a temporary item that is not pushed to the Stack. With units norm, each coefficient is multiplied by the mean residual norm at that layer. With a target word, it also reads the first-token probability of that word for each coefficient. The Stack stays off unless include_stack is on.
+**What it does.** Generates one reply per coefficient. Each run adds the direction at every listed layer with that coefficient, as a temporary item that is not pushed to the Stack. With units norm, each coefficient is multiplied by the mean residual norm at that layer. With a target word, it also reads the first-token probability of that word for each coefficient. The Stack stays off unless include_stack is on. On pictures it makes one picture per coefficient, side by side, with how much each differs from the picture without the add.
 
 **When to use it**
 
@@ -4013,6 +4034,10 @@ A table coefficient -> generation, and (with `target`) a curve of P(target). You
 | `max_new_tokens` | whole number | `30` |  |
 | `target` | text | blank | optional target string: plot its first-token probability per coefficient |
 | `include_stack` | yes/no | no | keep the current stack active underneath the sweep |
+| `seed` | whole number, at least 0, at most 9223372036854775807 | `0` | pictures: seed of the starting noise |
+| `steps` | whole number, at least 0, at most 1000 | `0` | pictures: denoising steps, 0 = the model's own |
+| `size` | whole number, at least 0 | `0` | pictures: side of the picture in pixels, 0 = the model's own |
+| `guidance` | number, at least -1, at most 20 | `-1.0` | pictures: how strongly the prompt steers, -1 = the model's own |
 
 **Returns**
 
@@ -4039,9 +4064,9 @@ r = iwb.run("steer_sweep", direction="random:0", layers="14", coefs="-0.5,0,0.5"
 
 ### `edit_effect`: What did the stack do?
 
-**In the app:** Steer > What did the stack do? · **Works on:** language models (vision-language too) · **Runs:** quick · **Needs a model:** yes
+**In the app:** Steer > What did the stack do? · **Works on:** language models (vision-language too), image UNets, text-to-image transformers · **Runs:** quick · **Needs a model:** yes
 
-**What it does.** Runs one prompt twice: once with the Stack off and once with it on. It compares the two next-token distributions at the last position and reports KL(base || edited) and the top-k tokens of each. It also measures the residual change at every layer on the resid_post site, as the L2 norm of the difference, at the last position and as the mean over positions.
+**What it does.** Runs one prompt twice: once with the Stack off and once with it on. It compares the two next-token distributions at the last position and reports KL(base || edited) and the top-k tokens of each. It also measures the residual change at every layer on the resid_post site, as the L2 norm of the difference, at the last position and as the mean over positions. On pictures it draws the prompt with and without the Stack, and measures the change of the picture and of the residual at every layer and step.
 
 **When to use it**
 
@@ -4060,6 +4085,10 @@ r = iwb.run("steer_sweep", direction="random:0", layers="14", coefs="-0.5,0,0.5"
 | `prompt` | text | `The capital of France is` |  |
 | `chat` | yes/no | no |  |
 | `top_k` | whole number | `10` |  |
+| `seed` | whole number, at least 0, at most 9223372036854775807 | `0` | pictures: seed of the starting noise |
+| `steps` | whole number, at least 0, at most 1000 | `0` | pictures: denoising steps, 0 = the model's own |
+| `size` | whole number, at least 0 | `0` | pictures: side of the picture in pixels, 0 = the model's own |
+| `guidance` | number, at least -1, at most 20 | `-1.0` | pictures: how strongly the prompt steers, -1 = the model's own |
 
 **Returns**
 

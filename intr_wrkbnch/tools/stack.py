@@ -11,6 +11,7 @@ import torch
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from ..core import parts
+from ..core import picture_acts as PA
 from ..core.clt import load_clt
 from ..core.experts import check_dims, expert_unit
 from ..core.gen import forward
@@ -25,7 +26,7 @@ Site = Literal["resid_post", "resid_pre", "attn_out", "mlp_out", "attn_heads", "
                "cross_out",
                # vision-language models: the same sites on vision-encoder blocks, and the projector's output
                "vis_resid_post", "vis_resid_pre", "vis_attn_out", "vis_mlp_in", "vis_mlp_out", "vis_mlp_neurons", "vis_attn_heads", "proj_out"]
-UNET_KINDS = ("add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "ablate_heads")
+UNET_KINDS = ("add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "ablate_heads", "sae_clamp")
 
 
 def _weight_shape(mod_path: str) -> tuple[int, int]:
@@ -220,8 +221,17 @@ def _image_kind() -> str:
     return "VAE" if SESSION.kind == "image_vae" else "UNet"
 
 
-def _unet_direction(spec: str, pasted: str, width: int) -> torch.Tensor:
-    """A direction at a unit's width. random / dim / paste are built for it; saved ones must already have it."""
+def _image_sae(aid: int, layer: int, site: str):
+    """An SAE artifact for an image model, used where it was trained."""
+    PA.require()
+    sae = load_artifact(aid)
+    PA.check_sae(sae, layer, site, f"SAE {aid}")
+    return sae
+
+
+def _unet_direction(spec: str, pasted: str, width: int, layer: int | None = None, site: str | None = None) -> torch.Tensor:
+    """A direction at a unit's width. random / dim / paste are built for it; saved ones must already have it. An SAE feature
+    (sae:<id>:<feature>) is its decoder direction, at the layer and site the SAE was trained on."""
     spec = (spec or "").strip()
     if spec.startswith("random"):
         seed = int(spec.split(":")[1]) if ":" in spec else 0
@@ -238,13 +248,21 @@ def _unet_direction(spec: str, pasted: str, width: int) -> torch.Tensor:
         v = parse_numbers(pasted)
     elif spec.startswith("vector:"):
         v = load_vector(int(spec.split(":")[1]))
+    elif spec.startswith("sae:") and layer is not None:
+        _, aid, f = spec.split(":")
+        v = _image_sae(int(aid), layer, site).decoder_dir(int(f), model_space=True).cpu()
     else:
-        raise ValueError(f"direction {spec!r} is not available on an image {_image_kind()}: use random[:seed], dim:<channel>, paste "
-                         "or a saved vector:<id> of the site's width")
+        raise ValueError(f"direction {spec!r} is not available on an image {_image_kind()}: use random[:seed], dim:<channel>, paste, "
+                         "a saved vector:<id> of the site's width or sae:<id>:<feature>")
     v = v.float().flatten()
     if v.numel() != width:
         raise ValueError(f"direction {spec!r} has {v.numel()} numbers, but this site has {width} channels")
     return v
+
+
+def _check_feature(sae, f: int):
+    if not 0 <= f < sae.cfg["d_sae"]:
+        raise ValueError(f"feature {f} out of range 0..{sae.cfg['d_sae'] - 1}")
 
 
 def _unet_add(inp: AddIn, ctx) -> dict:
@@ -259,13 +277,15 @@ def _unet_add(inp: AddIn, ctx) -> dict:
         raise ValueError(f"positions {pos!r} is for language models: on an image {_image_kind()} use all or flat positions (row * width + col)")
     dims = [int(x) for x in parse_numbers(inp.dims).tolist()] if inp.dims.strip() else None
     coefs, values = parse_curve(inp.coef, len(layers)), parse_curve(inp.value, len(layers))
+    if inp.kind == "sae_clamp" and SESSION.kind != "unet":
+        PA.require()                                      # refuses: no SAE can be made on an image VAE
     ivs = []
     for i, L in enumerate(layers):
         width = SESSION.site_dim(site, L)
         if inp.kind in ("scale", "zero", "set_dims") and dims and not all(-width <= d < width for d in dims):
             raise ValueError(f"dims must be inside the {width} channels of unit {L} {site}")
         if inp.kind in ("add", "set_proj", "ablate_dir"):
-            p = {"vector": _unet_direction(inp.direction, inp.pasted, width), "direction": inp.direction}
+            p = {"vector": _unet_direction(inp.direction, inp.pasted, width, L, site), "direction": inp.direction}
             if inp.kind == "add":
                 p["coef"] = coefs[i]
             elif inp.kind == "set_proj":
@@ -279,6 +299,9 @@ def _unet_add(inp: AddIn, ctx) -> dict:
             if not dims or len(vals) not in (1, len(dims)):
                 raise ValueError("set_dims needs dims and one value per dim")
             p = {"dims": dims, "values": vals}
+        elif inp.kind == "sae_clamp":
+            p = {"sae": _image_sae(inp.sae, L, site), "feature": inp.feature, "value": values[i]}
+            _check_feature(p["sae"], inp.feature)
         else:                                             # ablate_heads
             if site != "attn_heads":
                 raise ValueError("ablate_heads needs site attn_heads")
@@ -377,6 +400,13 @@ def stack_add(inp: AddIn, ctx):
                                         inp.label or (f"{inp.kind} clt{inp.clt}" + (f" L{layers[0]}:{inp.feature}" if p.get("feature") is not None else ""))))
         return {"text": f"added {inp.kind} (CLT {inp.clt}, layers {clt.layers[0]}-{clt.layers[-1]})", "data": [iv.describe()]}
     vec = resolve_direction(inp.direction, inp.pasted) if inp.kind in ("add", "set_proj", "ablate_dir") else None
+    if dit and vec is not None and inp.direction.strip().startswith("sae:"):
+        for L in layers:
+            _image_sae(int(inp.direction.split(":")[1]), L, inp.site)
+    if dit and inp.kind == "sae_clamp":
+        for L in layers:                                  # every layer is checked before the first item is added
+            _check_feature(_image_sae(inp.sae, L, inp.site), inp.feature)
+        pos = "image" if pos == "all" else pos            # the SAE was trained on picture tokens only
     added = []
     for i, L in enumerate(layers):
         p = {}

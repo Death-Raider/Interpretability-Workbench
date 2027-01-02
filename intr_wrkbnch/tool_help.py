@@ -507,7 +507,9 @@ HELP["make_direction"] = r"""
 
 **Pitfalls.** The direction measures every difference between A and B, not only the one you meant. Matched pairs that differ in one property are much better than two unrelated pools.
 
-**Next step.** `direction_tokens`, then `steer_sweep` to pick a coefficient, then `stack_add`.
+**On pictures** (text-guided UNet, text-to-image model). The texts are prompts. A and B are drawn from the same seeds, and the residual is averaged over the places of the picture and over a few denoising steps, with the Stack off. A direction fits only layers of its own width (a UNet's layers differ). There is no token table; `position` and `top_tokens` do nothing. `seed`, `steps`, `size` and `guidance` set how the pictures are made. A UNet without a prompt cannot do this.
+
+**Next step.** `direction_tokens` (language models), then `steer_sweep` to pick a coefficient, then `stack_add`.
 """
 
 HELP["stack_add"] = r"""
@@ -524,7 +526,7 @@ HELP["stack_add"] = r"""
 - `scale`/`zero`/`set_dims`: specific residual `dims`.
 - `scale` multiplies by `factor`, or by `factors`: one number per entry of `dims` (`dims` `630,697`, `factors` `0,0.5`), all in one item with one switch. One value in `factors` covers every dim. `factors` needs `dims`, and a dim may be listed only once. In the Output view, **Add to pattern** builds such an item from picks with different multipliers.
 - `ablate_heads`: needs site `attn_heads` and `heads`.
-- `sae_clamp`: `sae`, `feature`, `value`.
+- `sae_clamp`: `sae`, `feature`, `value`. On an image UNet or image transformer `layers` and `site` must be the SAE's own; `positions` and `steps` apply. On an image transformer `all` means the picture tokens.
 - `expert_scale` (mixture of experts): `layers` (exactly one), `expert`, `factor` (or `factors`) and `dims` = that expert's own hidden neurons (blank = all). It changes only the tokens the router sends to that expert, the same as multiplying those columns of the expert's `down_proj`, without touching the weights. `site` is not used.
 - `sae_edge`: source `sae`/`feature` -> target `sae2`/`feature2` with `weight`: target feature += weight x source activation (negative cuts). Prefer `graph_edit`, which also shows before/after.
 - `clt_replace`: `clt` (a cross-layer transcoder artifact): the MLP output of every layer in its range is replaced by the CLT's reconstruction (a "replacement model"). `clt_clamp`: `clt`, `layers` = the feature's source layer, `feature`, `value`: sets that feature to `value`; its contribution changes at every layer from the source layer onwards (clamping to its own value changes nothing).
@@ -555,7 +557,9 @@ HELP["steer_curve"] = r"""
 - Table: per layer the requested value, the coefficient actually used, achieved value, error and mean residual norm.
 - Generations: base vs steered text.
 
-**Next step.** `edit_effect` to measure the KL, `stack_save`.
+**On pictures** (image UNet, text-to-image model). The coefficient of each layer is the curve value itself: there is no calibration, so `compensate` does nothing. You get the picture before and after, how much it changed (RMS, pixels 0-1) and the coefficients. `positions` last or blank means the whole picture (on a transformer: the picture tokens). All listed layers must be of one width.
+
+**Next step.** `edit_effect` to measure the change, `stack_save`.
 """
 
 HELP["steer_sweep"] = r"""
@@ -573,6 +577,8 @@ HELP["steer_sweep"] = r"""
 **How to read the output.** A table coefficient -> generation, and (with `target`) a curve of P(target). You want a range where the text changes in the intended way and stays fluent. Past that the model degenerates into repetition of the concept. Negative coefficients steer the opposite way; 0 is the baseline row.
 
 **Pitfall.** Greedy decoding on one prompt; confirm the chosen strength with `token_probs` and `edit_effect`.
+
+**On pictures** (image UNet, text-to-image model). One picture per coefficient, side by side, each with how much it differs from the picture without the add (RMS, pixels 0-1). `target`, `chat` and `max_new_tokens` do nothing. `positions` last or blank means the whole picture. Every picture is a full denoising run, so a transformer is slow.
 
 **Next step.** `stack_add` with the chosen coefficient (convert units if you used `norm`).
 """
@@ -592,7 +598,9 @@ HELP["edit_effect"] = r"""
 
 **Pitfall.** It is one prompt, last token only. A strongly edited model can still show a small KL on a prompt where the edit is irrelevant.
 
-**Next step.** `token_probs` on a probe set, `stack_save`.
+**On pictures** (image UNet, text-to-image model). The prompt is drawn with and without the Stack from the same seed. You get both pictures, their difference, how much the picture changed (RMS, pixels 0-1), and a heatmap of the change of the residual per layer and step. Steps before an edit's first step are 0. Edits of the text encoder change every step; edits of the VAE change only the picture.
+
+**Next step.** `token_probs` on a probe set (language models), `stack_save`.
 """
 
 HELP["stack_save"] = r"""
@@ -635,6 +643,8 @@ HELP["collect_activations"] = r"""
 **What it does.** Runs a corpus through the model and stores the activation of every token at one (layer, site) as an **acts** artifact. This is the raw material for training an SAE.
 
 **Vision sites.** With a vision-language model, `site` can also be `vis_resid_pre`, `vis_resid_post`, `vis_attn_out`, `vis_mlp_in`, `vis_mlp_out`, `vis_mlp_neurons`, `vis_attn_heads` (then `layer` is the **vision block** index, validated against the vision encoder's depth) or `proj_out` (the projector's output; `layer` ignored), and `dataset` must be an **image dataset** (`dataset_images`). The "tokens" are the image **patches**: only the vision tower (plus the projector for `proj_out`) runs, once per picture, so no language model pass is needed and it is fast. `patches_per_image` keeps a random subset of patches per picture; `drop_outlier_patches` drops the massive-norm patches. A text dataset with a vision site, or an image dataset with a text site, is an error.
+
+**Image models** (UNet, image transformer). Each text is a prompt (or give one `prompt`) and makes one picture, picture i with `seed` + i. A row is one place of the picture at one of the `record` steps (blank = 4 spread over the run). They are read while the picture is made, from the call with the prompt, picture tokens only. The artifact also holds the pictures. A UNet without a prompt makes `max_texts` pictures (64 unless set). `per_picture` keeps that many random places per picture and step. Video models and image VAEs are not supported yet.
 
 **When to use it**
 - Before `train_sae`, and before `sae_overview` / `feature_browser` (those need an acts artifact matching the SAE's layer and site).
@@ -682,6 +692,8 @@ HELP["train_sae"] = r"""
 HELP["load_sae"] = r"""
 **What it does.** Imports an SAE trained elsewhere (HF repo and subfolder, or an uploaded `.pt`, `.safetensors` or `.zip`), converts it to the workbench format and checks it against the loaded model.
 
+**Image models.** The SAE's layer and site must exist and have its width. The check makes two pictures and reads 256 places of each at every recorded step, not five texts.
+
 **When to use it**
 - Using a published SAE instead of training your own: SAELens-style folders, `dictionary_learning` (BatchTopK) `ae.pt` + `config.json`, EleutherAI `sparsify` folders (`layers.N`), or this workbench's own zips.
 
@@ -718,6 +730,8 @@ HELP["feature_browser"] = r"""
 
 **Vision SAEs** (acts from a `vis_*` site or `proj_out`): instead of text it shows the **top pictures** of each feature, one panel per picture with the strongest patch outlined and the feature's activation over the whole picture drawn on top, plus a table of (image, patch row, patch col, activation). There is no logit lens for these features.
 
+**Image models.** It shows the pictures where the feature is strongest, with its map at that step over each (`dedupe`: each picture once, at its strongest step), a histogram of the steps it fires at, and a table with picture, step and place. There are no `promotes` / `suppresses`: pictures have no output words.
+
 **When to use it**
 - You have a feature id (from `feature_search`, a graph or a crosscoder) and want to know what it means.
 
@@ -737,6 +751,8 @@ HELP["feature_browser"] = r"""
 
 HELP["feature_search"] = r"""
 **What it does.** Runs one prompt through the model, encodes the activations at the SAE's layer, and shows which features fire on which tokens.
+
+**Image models.** One prompt makes one picture. It shows the strongest features with their maps, each at its strongest recorded step, and features x steps. `place` (row,col) ranks the features at that place only.
 
 **When to use it**
 - "Which features does this sentence use?" It is the way to pick features worth graphing: the features that fire strongly on the prompt you care about.

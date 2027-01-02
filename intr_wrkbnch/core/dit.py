@@ -366,7 +366,7 @@ def _call(x: torch.Tensor, t: torch.Tensor, emb: torch.Tensor, grid: tuple, unco
     return family().call(SESSION.model, x, t, emb, grid, uncond, SESSION.device, SESSION.dtype)
 
 
-def _loop(noise, emb, neg, grid, steps, guidance, use_stack, extra, todo):
+def _loop(noise, emb, neg, grid, steps, guidance, use_stack, extra, todo, tap=None):
     n = math.prod(grid)                                     # picture tokens; what follows them is the audio stream
     sched = family().scheduler(steps, n)
     x = noise.to(SESSION.device)
@@ -376,8 +376,11 @@ def _loop(noise, emb, neg, grid, steps, guidance, use_stack, extra, todo):
         for s in todo(range(len(sched.timesteps))):
             act.update(step=s, n_steps=steps)
             t = sched.timesteps[s]
-            with STACK.run(use_stack=use_stack, extra=extra, step=s):
+            read = tap is not None and s in tap[1]
+            with STACK.run(use_stack=use_stack, extra=extra, step=s, capture=tap[0] if read else None) as cap:
                 v = _call(x, t, emb, grid)
+            if read:
+                tap[2](s, cap)
             if neg is not None:
                 with STACK.run(use_stack=use_stack, extra=extra, step=s, cond_len=len(emb)):
                     u = _call(x, t, neg, grid, uncond=True)
@@ -400,11 +403,12 @@ def _loop(noise, emb, neg, grid, steps, guidance, use_stack, extra, todo):
 @torch.no_grad()
 def sample(prompt: str, negative: str = "", size: int = 256, steps: int | None = None, guidance: float | None = None, seed: int = 0,
            use_stack: bool = True, extra: list[Intervention] | None = None, progress=None, keep: bool = False,
-           plain: bool = False, frames: int | None = None) -> Run:
+           plain: bool = False, frames: int | None = None, tap: tuple | None = None) -> Run:
     """A seeded run. With an empty Stack it equals the model's official pipeline at the same seed and settings (Qwen-Image:
     diffusers' QwenImage21Pipeline). steps, guidance: None = the model's own defaults.
     progress(iterable, total=, desc=) as in core/diffusion.py. plain: also run without the Stack, into Run.plain.
-    frames: video models only, one of the family's frame_counts."""
+    frames: video models only, one of the family's frame_counts.
+    tap = (pairs, steps, fn): at those steps fn(step, captured) is given what the call with the prompt held at pairs."""
     global LAST, VERSION
     with SESSION.lock:
         _require()
@@ -447,7 +451,7 @@ def sample(prompt: str, negative: str = "", size: int = 256, steps: int | None =
                     yield s
             return go
 
-        xs, x0s, timesteps, aux = _loop(noise, emb, neg, grid, steps, guidance, use_stack, extra, todo("denoising"))
+        xs, x0s, timesteps, aux = _loop(noise, emb, neg, grid, steps, guidance, use_stack, extra, todo("denoising"), tap)
         run = Run(prompt, negative, size, steps, float(guidance), int(seed), bool(use_stack), timesteps, xs, x0s, tokens,
                   grid, emb, neg, edits, frames=frames, fps=family().fps if video else None, aux=aux,
                   text_key=text_key, text_added=text_added)

@@ -16,27 +16,60 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 
 import torch
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from safetensors.torch import load_file, save_file
 from torch import nn
 
 from ..core import datasets as D
 from ..core import db
+from ..core import picture_acts as PA
 from ..core import plots as P
 from ..core.gen import forward
 from ..core.hooks import STACK
 from ..core.registry import tool
 from ..core.sae import SAE, load_artifact
-from ..core.session import SESSION, parse_hf_ref
+from ..core.session import SESSION, TEXT_SITES, UNET_SITES, parse_hf_ref
+from .stack import parse_steps
 
 Site = Literal["resid_post", "resid_pre", "attn_out", "mlp_out",
                # vision-language models: the same sites on the vision encoder's blocks (per image patch), and the projector's output
                "vis_resid_post", "vis_resid_pre", "vis_attn_out", "vis_mlp_in", "vis_mlp_out", "vis_mlp_neurons", "vis_attn_heads", "proj_out"]
 SITES = ("resid_post", "resid_pre", "attn_out", "mlp_out")
 SAE_GROUP = "SAE"
+IMAGE_SITES = tuple(dict.fromkeys(SITES + UNET_SITES + TEXT_SITES + ("attn_heads", "mlp_neurons")))
+KINDS = ("lm", "unet", "dit")
+LM, PICTURE = {"on": "lm"}, {"on": "picture"}          # form fields of one side only
+
+
+def _picture() -> bool:
+    return SESSION.model is not None and SESSION.kind in ("unet", "dit", "image_vae")
+
+
+def _known_site(v: str, more: tuple = ()) -> str:
+    known = tuple(dict.fromkeys(more + get_args(Site) + IMAGE_SITES))
+    if v not in known:
+        raise ValueError(f"unknown site {v!r}: one of {', '.join(known)}")
+    return v
+
+
+class _PictureIn(BaseModel):
+    """How the pictures are made, on an image model."""
+    steps: int = Field(0, ge=0, description="denoising steps of each picture (0 = the model's own)", json_schema_extra=PICTURE)
+    size: int = Field(0, ge=0, description="side of the pictures in pixels (0 = the model's own; image transformers: 256)",
+                      json_schema_extra=PICTURE)
+    guidance: float = Field(-1.0, description="how strongly the prompt steers (-1 = the model's own)", json_schema_extra=PICTURE)
+    seed: int = Field(0, ge=0, description="seed of the first picture; picture i uses seed + i", json_schema_extra=PICTURE)
+    record: str = Field("", description="denoising steps to look at, e.g. 5,10 or 4-8 (blank = 4 spread over the run)",
+                        json_schema_extra=PICTURE)
+
+
+def _collect_pictures(inp: _PictureIn, prompts, layer: int, site: str, use_stack: bool, per_picture: int = 0, ctx=None, **kw):
+    kw = {"steps": inp.steps or None, "size": inp.size or None, "guidance": None if inp.guidance < 0 else inp.guidance,
+          "seed": inp.seed, "record": parse_steps(inp.record), **kw}
+    return PA.collect(prompts, [(layer, site)], per_picture=per_picture, use_stack=use_stack, ctx=ctx, **kw)
 
 
 def _dev() -> str:
@@ -54,20 +87,67 @@ def _new_artifact_dir(type_: str, name: str, meta: dict, model: str | None):
 # =====================================================================================
 # 1. collect_activations
 # =====================================================================================
-class CollectIn(BaseModel):
-    dataset: str = Field(..., description="corpus dataset (text sites) or image dataset (vision sites vis_* / proj_out)",
-                         json_schema_extra={"choices": "datasets:corpus,images"})
-    layer: int = Field(14, description="decoder layer, or the vision-encoder block for vis_* sites (ignored for proj_out)")
-    site: Site = Field("resid_post", description="vis_* sites collect the vision encoder's per-patch vectors, proj_out the projector's: "
-                                                 "needs an image dataset; only the vision tower runs, so it is fast")
-    max_texts: int = Field(2000, description="texts (or images, for vision sites)")
-    max_length: int = 64
-    batch_size: int = 16
-    skip_first_token: bool = Field(True, description="drop position 0 (attention-sink / BOS outliers)")
+class CollectIn(_PictureIn):
+    dataset: str = Field("", description="corpus dataset (text sites) or image dataset (vision sites vis_* / proj_out); on an image "
+                                         "model each text is a prompt", json_schema_extra={"choices": "datasets:corpus,images"})
+    prompt: str = Field("", description="one prompt instead of a dataset", json_schema_extra=PICTURE)
+    layer: int = Field(14, description="decoder layer, or the vision-encoder block for vis_* sites (ignored for proj_out); on an "
+                                       "image model the unit or transformer block")
+    site: str = Field("resid_post", description="vis_* sites collect the vision encoder's per-patch vectors, proj_out the projector's: "
+                                                "needs an image dataset; only the vision tower runs, so it is fast",
+                      json_schema_extra={"enum": list(get_args(Site)), "unet_enum": list(UNET_SITES + TEXT_SITES)})
+    max_texts: int = Field(2000, description="texts (or images, for vision sites; on an image model, pictures to make)")
+    max_length: int = Field(64, json_schema_extra=LM)
+    batch_size: int = Field(16, json_schema_extra=LM)
+    skip_first_token: bool = Field(True, description="drop position 0 (attention-sink / BOS outliers)", json_schema_extra=LM)
     use_stack: bool = Field(False, description="collect with the current intervention stack applied")
-    patches_per_image: int = Field(0, description="vision sites: random patches kept per image (0 = all, e.g. 729 for LLaVA-interleave)")
-    drop_outlier_patches: bool = Field(True, description="vision sites: drop massive-norm patches (> 8x the median norm), as position 0 is for text")
+    patches_per_image: int = Field(0, description="vision sites: random patches kept per image (0 = all, e.g. 729 for LLaVA-interleave)",
+                                   json_schema_extra=LM)
+    drop_outlier_patches: bool = Field(True, description="vision sites: drop massive-norm patches (> 8x the median norm), as position 0 is for text",
+                                       json_schema_extra=LM)
+    per_picture: int = Field(0, ge=0, description="random places kept per picture and step (0 = all)", json_schema_extra=PICTURE)
     name: str = ""
+
+    @field_validator("site")
+    @classmethod
+    def _site(cls, v):
+        return _known_site(v)
+
+
+def _collect_picture(inp: CollectIn, ctx):
+    """collect_activations on an image model: make a picture per prompt and keep every place at the recorded steps."""
+    from PIL import Image
+    PA.require()
+    layer, site = PA.check_point(inp.layer, inp.site)
+    if SESSION.kind == "unet" and not SESSION.is_text:       # no prompts: max_texts pictures
+        prompts, source = [""] * (inp.max_texts if "max_texts" in inp.model_fields_set else 64), ""
+    elif inp.prompt.strip():
+        prompts, source = [inp.prompt], ""
+    elif inp.dataset:
+        prompts, source = [t for t in D.texts(inp.dataset, inp.max_texts) if t and t.strip()], inp.dataset
+    else:
+        raise ValueError("give a dataset of prompts, or one prompt")
+    X, R, info = _collect_pictures(inp, prompts, layer, site, inp.use_stack, inp.per_picture, ctx)
+    acts = X[:, 0].contiguous()
+    mean_norm = float(acts.float().norm(dim=-1).mean())
+    n = len(info["pictures"])
+    meta = {"layer": layer, "site": site, "model": SESSION.source, "dataset": source, "modality": "picture",
+            "n_rows": int(acts.shape[0]), "n_texts": n, "n_pictures": n, "d": int(acts.shape[1]), "mean_norm": mean_norm,
+            "grid": info["grid"], "recorded": info["recorded"], "n_steps": len(info["timesteps"]), "seed": inp.seed,
+            "use_stack": inp.use_stack, "per_picture": inp.per_picture}
+    name = inp.name or f"acts_L{layer}_{site}_{source or 'pictures'}"
+    aid, folder = _new_artifact_dir("acts", name, meta, SESSION.source)
+    save_file({"acts": acts, "text_idx": R[:, 0].contiguous(), "step": R[:, 1].contiguous(), "token_idx": R[:, 2].contiguous(),
+               "token_id": torch.zeros(len(R), dtype=torch.int32)}, str(folder / "acts.safetensors"))
+    files = [f"{i}.png" for i in range(n)]
+    for f, picture in zip(files, info["pictures"]):
+        Image.fromarray(picture).save(folder / f)
+    (folder / "texts.json").write_text(json.dumps({"ids": [], "pictures": files, "prompts": info["prompts"],
+                                                   "seeds": info["seeds"], "grid": info["grid"]}))
+    (folder / "meta.json").write_text(json.dumps(meta, indent=2))
+    return {"text": f"acts artifact {aid}: {acts.shape[0]} places x {acts.shape[1]} from {n} pictures (layer {layer} {site}, "
+                    f"grid {info['grid'][0]}x{info['grid'][1]}, steps {', '.join(map(str, info['recorded']))}, "
+                    f"mean norm {mean_norm:.1f}, {acts.numel() * 2 / 1e6:.1f} MB)", "data": meta, "artifacts": [aid]}
 
 
 def _collect_vision(inp: CollectIn, ctx):
@@ -98,9 +178,15 @@ def _collect_vision(inp: CollectIn, ctx):
 
 @tool("collect_activations", SAE_GROUP, "Collect activations",
       "Run a corpus through the model and store per-token activations at (layer, site) as an 'acts' artifact.",
-      CollectIn, long=True)
+      CollectIn, long=True, kinds=KINDS)
 def collect_activations(inp: CollectIn, ctx):
     SESSION.require()
+    if _picture():
+        return _collect_picture(inp, ctx)
+    if inp.site not in get_args(Site):
+        raise ValueError(f"site {inp.site!r} is a site of an image UNet")
+    if not inp.dataset:
+        raise ValueError("give a dataset")
     img_site = inp.site in SESSION.VIS_SITES or inp.site in SESSION.PROJ_SITES
     if img_site or D.is_images(inp.dataset):
         if not img_site:
@@ -175,6 +261,7 @@ def load_acts(aid: int) -> dict:
         t["images"], t["grid"] = tj.get("images"), tj.get("grid")           # vision acts: [[name, path under data/datasets]], (rows, cols)
         t["grids"] = tj.get("grids")                      # Gemma 4 / Qwen-VL: (rows, cols) per picture; grid is None if they differ
         t["meta"] = a["meta"]
+        t["pictures"], t["prompts"], t["folder"] = tj.get("pictures"), tj.get("prompts"), folder      # image models: + t["step"]
         while len(_ACTS_CACHE) >= 2:
             _ACTS_CACHE.pop(next(iter(_ACTS_CACHE)))
         _ACTS_CACHE[aid] = t
@@ -408,11 +495,16 @@ class LoadSAEIn(BaseModel):
     file: str = Field("", description="uploaded .pt/.pth state dict, .safetensors, or .zip of a SAELens-style folder",
                       json_schema_extra={"choices": "uploads"})
     layer: int = Field(-1, description="-1 = read from the SAE config if present")
-    site: Literal["auto", "resid_post", "resid_pre", "attn_out", "mlp_out"] = "auto"
+    site: str = Field("auto", json_schema_extra={"enum": ["auto", *SITES], "unet_enum": ["auto", *UNET_SITES, *TEXT_SITES]})
     activation: Literal["auto", "relu", "topk", "jumprelu"] = "auto"
     k: int = Field(0, description="topk: k (0 = from config)")
     input_scale: float = Field(0.0, description="0 = from config or 1.0. Notebook state dicts: the sqrt(d)/mean_norm scale used in training")
     name: str = ""
+
+    @field_validator("site")
+    @classmethod
+    def _site(cls, v):
+        return _known_site(v, ("auto",))
 
 
 def _find_sae_dir(root: Path) -> Path:
@@ -425,9 +517,12 @@ def _find_sae_dir(root: Path) -> Path:
 
 @tool("load_sae", SAE_GROUP, "Load SAE",
       "Import an SAE from a HF repo (+subfolder) or an uploaded .pt/.safetensors/.zip; validates d_in against the model.",
-      LoadSAEIn)
+      LoadSAEIn, kinds=KINDS)
 def load_sae(inp: LoadSAEIn, ctx):
     SESSION.require()
+    picture = _picture()
+    if picture:
+        PA.require()
     tmp = None
     try:
         if inp.file:
@@ -473,8 +568,10 @@ def load_sae(inp: LoadSAEIn, ctx):
             cfg.setdefault("site", "resid_post")
     layer = inp.layer if inp.layer >= 0 else cfg.get("layer", int(m.group(1)) if m else None)
     site = inp.site if inp.site != "auto" else cfg.get("site", m.group(2) if m else None)
-    if layer is None or site not in SITES:
+    if layer is None or site not in (IMAGE_SITES if picture else SITES):
         raise ValueError("could not determine layer/site from the SAE config; set 'layer' and 'site'")
+    if picture:
+        layer, site = PA.check_point(layer, site)
     if not 0 <= int(layer) < SESSION.n_layers:
         raise ValueError(f"layer {layer} out of range for this model (0..{SESSION.n_layers - 1})")
     if inp.activation != "auto":
@@ -488,7 +585,11 @@ def load_sae(inp: LoadSAEIn, ctx):
     if inp.input_scale > 0:
         cfg["input_scale"] = inp.input_scale
     d_in = sae.W_enc.shape[0]
-    if d_in != SESSION.d_model:
+    if picture:
+        width = SESSION.site_dim(site, int(layer))
+        if d_in != width:
+            raise ValueError(f"SAE d_in={d_in} but layer {layer} {site} of the loaded model has {width}")
+    elif d_in != SESSION.d_model:
         raise ValueError(f"SAE d_in={d_in} but the loaded model has d_model={SESSION.d_model}")
     norm = cfg.get("normalize_activations")
     cfg.update(layer=int(layer), site=site, model=SESSION.source, origin=origin)
@@ -512,17 +613,23 @@ VALIDATION_TEXTS = ["The capital of France is Paris, and the capital of Japan is
                     "Tom had 12 apples and gave away 5. How many are left? He has 7 apples.",
                     "I love this movie! The acting was wonderful and the story moved me.",
                     "Photosynthesis converts sunlight, water and carbon dioxide into glucose and oxygen."]
+VALIDATION_PROMPTS = ["a photo of a cat sitting on a chair", "a red house beside a blue lake"]
 
 
 @torch.no_grad()
 def _validate_sae(sae: SAE, layer: int, site: str) -> dict:
     """Run a few texts and check the SAE on live activations: explained variance, L0, and
     'massive activation' outlier tokens (attention sinks) that SAEs are often trained without."""
-    X = []
-    for t in VALIDATION_TEXTS:
-        _, cap, _ = forward(t, use_stack=False, capture=[(layer, site)])
-        X.append(cap[(layer, site)])
-    X = torch.cat(X).to(sae.W_enc.device)
+    if _picture():
+        prompts = VALIDATION_PROMPTS if SESSION.kind == "dit" or SESSION.is_text else ["", ""]
+        X = PA.collect(prompts, [(layer, site)], steps=8 if SESSION.kind == "dit" else None, per_picture=256)[0][:, 0].float()
+    else:
+        X = []
+        for t in VALIDATION_TEXTS:
+            _, cap, _ = forward(t, use_stack=False, capture=[(layer, site)])
+            X.append(cap[(layer, site)])
+        X = torch.cat(X)
+    X = X.to(sae.W_enc.device)
     xh, z = sae(X)
     norms = X.norm(dim=-1)
     out_mask = norms > 10 * norms.median()
@@ -666,9 +773,9 @@ class BrowseIn(BaseModel):
     acts: int = Field(..., json_schema_extra={"choices": "artifacts:acts"})
     feature: str = Field("", description="feature index, or several comma-separated; blank = 3 random interpretable-band features")
     k: int = Field(10, description="examples per feature")
-    ctx: int = Field(8, description="context tokens on each side")
-    dedupe: bool = Field(True, description="one example per text")
-    n_logit_tokens: int = 12
+    ctx: int = Field(8, description="context tokens on each side", json_schema_extra=LM)
+    dedupe: bool = Field(True, description="one example per text (or picture)")
+    n_logit_tokens: int = Field(12, json_schema_extra=LM)
 
 
 def _clean(s: str) -> str:
@@ -697,9 +804,8 @@ def _examples(ix, A, tok, f, k, ctx_n, dedupe):
     return out
 
 
-def _vision_browser(inp: BrowseIn, sae, A: dict, ix: dict, notes: list[str]):
-    """feature_browser for a vision SAE: the top pictures with the strongest patch outlined, plus a (picture, patch, activation) table."""
-    from ..core import visacts as VA
+def _chosen(inp: BrowseIn, ix: dict) -> list[int]:
+    """The features of a picture viewer: those asked for, or 3 random ones (from the interpretable band where there is one)."""
     d = ix["density"]
     if inp.feature.strip():
         feats = [int(x) for x in re.split(r"[,\s]+", inp.feature.strip()) if x]
@@ -712,6 +818,66 @@ def _vision_browser(inp: BrowseIn, sae, A: dict, ix: dict, notes: list[str]):
     bad = [f for f in feats if not 0 <= f < ix["n_feat"]]
     if bad:
         raise ValueError(f"features {bad} out of range 0..{ix['n_feat'] - 1}")
+    return feats
+
+
+def _picture_subtitle(grid) -> str:
+    return f"grid {grid[0]}\u00d7{grid[1]} over the whole picture"
+
+
+def _picture_browser(inp: BrowseIn, A: dict, ix: dict, notes: list[str]):
+    """feature_browser for an image model's SAE: the pictures where a feature is strongest, with its map at that step over
+    each, the steps it fires at, and a table."""
+    from ..core import visacts as VA
+    d = ix["density"]
+    grid = tuple(A["meta"]["grid"])
+    pic, step, place = A["text_idx"].long(), A["step"].long(), A["token_idx"].long()
+    span = int(step.max()) + 1
+    group = pic * span + step                                       # one map = one picture at one step
+    files = [(f"#{i} step {s}", A["folder"] / A["pictures"][i]) for i in range(len(A["pictures"])) for s in range(span)]
+    lines, rows, plots, per = list(notes), [], [], {}
+    for f in _chosen(inp, ix):
+        lo, hi = ix["bounds"][f].item(), ix["bounds"][f + 1].item()
+        vals, r = ix["val"][lo:hi], ix["row"][lo:hi].long()
+        lines.append(f"=== feature {f} | density {d[f]:.2e} ({hi - lo} places) | max act {vals.max().item() if hi > lo else 0:.2f} "
+                     f"| use in steering: sae:{inp.sae}:{f}")
+        zf = torch.zeros(ix["N"])
+        zf[r] = vals
+        use = torch.ones(ix["N"], dtype=torch.bool)
+        if inp.dedupe:                                              # per picture, only its strongest step
+            best: dict = {}
+            for a, g in zip(vals.tolist(), group[r].tolist()):
+                if a > best.get(g // span, (0, None))[0]:
+                    best[g // span] = a, g
+            use = torch.isin(group, torch.tensor([g for _, g in best.values()], dtype=torch.long))
+        # with dedupe a picture is one item, else every (picture, step) is
+        key, names = (pic, files[::span]) if inp.dedupe else (group, files)
+        items = VA.feature_items(zf[use], torch.stack([key[use], place[use]], 1), grid, names, inp.k)
+        examples = []
+        for n_, it in enumerate(items):
+            i = it["image_idx"] if inp.dedupe else it["image_idx"] // span
+            s = int(step[use & (key == it["image_idx"])][0])
+            prompt = A["prompts"][i]
+            it["name"] = f"#{i} step {s}"
+            lines.append(f"  [{it['act']:7.2f}] picture {i} step {s} place ({it['r']}, {it['c']}) {prompt}")
+            rows.append([f, n_ + 1, round(it["act"], 3), i, s, it["r"], it["c"], prompt])
+            examples.append({"activation": it["act"], "picture": i, "step": s, "r": it["r"], "c": it["c"], "prompt": prompt})
+        if items:
+            plots.append(VA.panel_figure(items, grid, f"feature {f}: strongest {len(items)} pictures (outlined = strongest place, "
+                                         "colour = activation)", sub=_picture_subtitle(grid)))
+        if hi > lo:
+            plots.append(P.hist(step[r].tolist(), f"feature {f}: denoising steps it fires at (places)", "step", nbins=span))
+            plots.append(P.hist(vals.tolist(), f"feature {f}: activation histogram (nonzero, SAE input scale)", "activation", nbins=40))
+        per[f] = {"density": float(d[f]), "examples": examples}
+    return {"text": "\n".join(lines), "table": P.table(["feature", "rank", "activation", "picture", "step", "row", "col", "prompt"], rows),
+            "plots": plots, "data": per}
+
+
+def _vision_browser(inp: BrowseIn, sae, A: dict, ix: dict, notes: list[str]):
+    """feature_browser for a vision SAE: the top pictures with the strongest patch outlined, plus a (picture, patch, activation) table."""
+    from ..core import visacts as VA
+    d = ix["density"]
+    feats = _chosen(inp, ix)
     grid = tuple(A["grid"]) if A.get("grid") else None
     files = [(n, db.DATA / "datasets" / p) for n, p in (A.get("images") or [])]
     grids = A.get("grids")
@@ -745,7 +911,7 @@ def _vision_browser(inp: BrowseIn, sae, A: dict, ix: dict, notes: list[str]):
 
 @tool("feature_browser", SAE_GROUP, "Feature browser",
       "Top activating examples (token in [[ ]]), activation histogram and logit-lens tokens for SAE features.",
-      BrowseIn, long=True)
+      BrowseIn, long=True, kinds=KINDS)
 def feature_browser(inp: BrowseIn, ctx):
     SESSION.require()
     sae = load_artifact(inp.sae, _dev())
@@ -756,6 +922,10 @@ def feature_browser(inp: BrowseIn, ctx):
     d = ix["density"]
     if A["meta"].get("modality") == "vision":
         return _vision_browser(inp, sae, A, ix, notes)
+    if A["meta"].get("modality") == "picture":
+        return _picture_browser(inp, A, ix, notes)
+    if _picture():
+        raise ValueError(f"artifact {inp.acts} holds a language model's activations: collect them on this image model")
     if inp.feature.strip():
         feats = [int(x) for x in re.split(r"[,\s]+", inp.feature.strip()) if x]
     else:
@@ -795,19 +965,69 @@ def feature_browser(inp: BrowseIn, ctx):
 # =====================================================================================
 # 6. feature_search
 # =====================================================================================
-class SearchIn(BaseModel):
+class SearchIn(_PictureIn):
     sae: int = Field(..., json_schema_extra={"choices": "artifacts:sae"})
     prompt: str = Field("Tom had 12 apples and gave away 5.", json_schema_extra={"multiline": True})
     use_stack: bool = False
-    top_per_token: int = 5
+    top_per_token: int = Field(5, json_schema_extra=LM)
     top_total: int = Field(20, description="features shown in the heatmap / summed table")
-    skip_first_token: bool = Field(True, description="exclude position 0 from sums and heatmap")
+    skip_first_token: bool = Field(True, description="exclude position 0 from sums and heatmap", json_schema_extra=LM)
+    place: str = Field("", description="one place of the picture as row,col on the SAE's grid (blank = the whole picture)",
+                       json_schema_extra=PICTURE)
+
+
+def _picture_search(inp: SearchIn, sae, ctx):
+    """feature_search on an image model: the strongest features of one prompt's picture, with their maps over it."""
+    from PIL import Image
+
+    from ..core import visacts as VA
+    L, S = int(sae.cfg["layer"]), sae.cfg["site"]
+    PA.check_sae(sae, L, S, f"SAE {inp.sae}")
+    prompt = inp.prompt if SESSION.kind == "dit" or SESSION.is_text else ""
+    X, R, info = _collect_pictures(inp, [prompt], L, S, inp.use_stack, ctx=ctx)
+    with torch.no_grad():
+        z = sae.encode(X[:, 0].float().to(sae.W_enc.device)).cpu()          # (steps * places, n_feat)
+    h, w = info["grid"]
+    steps = info["recorded"]
+    maps = z.reshape(len(steps), h * w, -1)
+    at = None
+    if inp.place.strip():
+        m = re.fullmatch(r"\s*(\d+)\s*,\s*(\d+)\s*", inp.place)
+        if not m or not (int(m[1]) < h and int(m[2]) < w):
+            raise ValueError(f"place must be row,col inside the {h}x{w} grid, got {inp.place!r}")
+        at = int(m[1]), int(m[2])
+    part = maps if at is None else maps[:, at[0] * w + at[1]:][:, :1]
+    tot, by_step = part.sum((0, 1)), part.sum(1)                            # (n_feat,), (steps, n_feat)
+    top = tot.topk(min(inp.top_total, int((tot > 0).sum()) or 1)).indices.tolist()
+    picture = Image.fromarray(info["pictures"][0])
+    items = []
+    for f in top[:10]:
+        k = int(by_step[:, f].argmax())
+        m = maps[k, :, f]
+        r, c = at or divmod(int(m.argmax()), w)
+        items.append({"img": picture, "name": f"f{f} step {steps[k]}", "r": r, "c": c, "act": float(m[r * w + c]),
+                      "heat": m.reshape(h, w).tolist()})
+    where = "the whole picture" if at is None else f"place ({at[0]}, {at[1]})"
+    plots = [VA.panel_figure(items, (h, w), f"SAE {inp.sae}: strongest features of {where} (layer {L} {S}, each at its strongest step)",
+                             sub=_picture_subtitle((h, w))),
+             P.heatmap(by_step[:, top].T.tolist(), [f"step {s}" for s in steps], [f"f{f}" for f in top],
+                       f"SAE {inp.sae} features x steps (summed over places)", "step", "feature", colorscale="Magma",
+                       height=max(300, 22 * len(top) + 120))]
+    table = P.table(["feature", "summed act", "places active", "steer spec"],
+                    [[f, round(tot[f].item(), 2), int((part[:, :, f] > 0).sum()), f"sae:{inp.sae}:{f}"] for f in top])
+    text = (f"{h}x{w} places, steps {', '.join(map(str, steps))}, mean L0 {(z > 0).float().sum(-1).mean():.1f}. Top features of "
+            f"{where} by summed activation: " + ", ".join(f"f{f} ({tot[f]:.1f})" for f in top[:8]))
+    return {"text": text, "plots": plots, "table": table,
+            "data": {"top_features": top, "summed": {str(f): float(tot[f]) for f in top}, "grid": [h, w], "steps": steps}}
 
 
 @tool("feature_search", SAE_GROUP, "Feature search",
-      "Run a prompt, encode its activations with an SAE: tokens x features heatmap and top features.", SearchIn)
+      "Run a prompt, encode its activations with an SAE: tokens x features heatmap and top features.", SearchIn,
+      kinds=KINDS)
 def feature_search(inp: SearchIn, ctx):
     sae = load_artifact(inp.sae, _dev())
+    if _picture():
+        return _picture_search(inp, sae, ctx)
     L, S = int(sae.cfg["layer"]), sae.cfg["site"]
     _, cap, toks = forward(inp.prompt, use_stack=inp.use_stack, capture=[(L, S)])
     h = cap[(L, S)]                                   # (T, d)
