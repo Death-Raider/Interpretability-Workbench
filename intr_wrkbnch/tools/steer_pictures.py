@@ -85,6 +85,14 @@ def make_direction(inp, ctx, layers: list[int], site: str) -> dict:
     mean = lambda acts: {L: acts[L].mean(0) for L in layers}
     res, _ = save_directions(inp, layers, site, mean(actsA), actsA, mean(actsB), actsB, ds, (len(A), len(B)),
                              "mean_diff/picture")
+    # how far apart the two lists are, as a share of the layer's size: the strength that turns a picture of B into one of A
+    share = {L: float((actsA[L].mean(0) - actsB[L].mean(0)).norm() / torch.cat([actsA[L], actsB[L]]).norm(dim=-1).mean()) for L in layers}
+    for L in layers:
+        res["data"]["layers"][str(L)]["natural"] = share[L]
+    at = share[inp.layer]
+    res["data"]["natural"] = at
+    res["text"] += (f"\nA and B differ by {at:.1%} of the usual size of layer {inp.layer}. Start steering near coef {at:.2g} (units = norm) on one layer, "
+                    "or divide it over several layers. Much more breaks the picture.")
     return res
 
 

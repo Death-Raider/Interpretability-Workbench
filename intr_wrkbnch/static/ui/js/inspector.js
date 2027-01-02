@@ -1,7 +1,7 @@
 // Floating inspectors: one window per selected object (UI_SPEC "Inspector"). Talks to the rest of the UI only via store.js.
 import {addToQueue} from './queue.js';
 import {api, post, del, runTool, toggleEdit, removeEdit} from './api.js';
-import {store, parseId, editClass, stackWhere, stackSite, loadArtifacts, poll, PLE, layerItems, kindOk, stepsText, hasUnits, isDit} from './store.js';
+import {store, parseId, editClass, stackWhere, stackSite, loadArtifacts, poll, PLE, layerItems, kindOk, stepsText, hasUnits, isDit, modelSide, pointActions} from './store.js';
 import {esc, toast, confirmDialog} from './ui.js';
 import {md, renderResult, toolForm, collectForm, darkLayout} from './render.js';
 import {mountMatrix, mountSphere} from './rotview.js';
@@ -239,17 +239,25 @@ function openAction(w, pane, {tool: name, inputs, note}) {
   w.run = go;
 }
 
-/** Actions section: one button per {tool, inputs, label, note}; picking one opens its form below. */
+/** Actions section: one button per {tool, inputs, label, note}; picking one opens its form below.
+ *  list may be a function: then the buttons follow new and deleted artifacts (the open form stays). */
 function actions(w, list) {
   const sec = section(w, 'Actions'), row = el('div', 'insp-actions'), pane = el('div', 'insp-pane');
-  const avail = list.filter(a => st().tools[a.tool] && kindOk(st().tools[a.tool]));
-  if (!avail.length) { sec.append(el('p', 'muted', 'No tools available for this object.')); return; }
-  for (const a of avail) {
-    const b = el('button', '', esc(a.label || st().tools[a.tool].title)); b.type = 'button'; b.setAttribute('aria-pressed', 'false');
-    b.onclick = () => { row.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); openAction(w, pane, a); pane.querySelector('input,select,textarea,button')?.focus?.(); };
-    row.append(b);
-  }
-  sec.append(row, pane);
+  let shown = null;
+  const draw = () => {
+    const avail = (typeof list === 'function' ? list() : list).filter(a => st().tools[a.tool] && kindOk(st().tools[a.tool])), key = JSON.stringify(avail);
+    if (key === shown) return;
+    const on = row.querySelector('[aria-pressed="true"]')?.textContent;
+    shown = key; row.replaceChildren();
+    if (!avail.length) row.append(el('p', 'muted', 'No tools available for this object.'));
+    for (const a of avail) {
+      const b = el('button', '', esc(a.label || st().tools[a.tool].title)); b.type = 'button'; b.setAttribute('aria-pressed', b.textContent === on);
+      b.onclick = () => { row.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); openAction(w, pane, a); pane.querySelector('input,select,textarea,button')?.focus?.(); };
+      row.append(b);
+    }
+  };
+  draw(); sec.append(row, pane);
+  if (typeof list === 'function') { const off = store.on('artifacts', () => (sec.isConnected ? draw() : off())); }
 }
 
 function buildTool(w, name) {
@@ -337,6 +345,12 @@ function tensorView(name, shape, w) {
 // a VAE on one point (output = input; the form can point it at a later one)
 const trainVae = (inputs, label) => ({tool: 'train_vae', label, inputs: {out_site: 'same', ...inputs}});
 
+/** A transformer block of a picture model: the point actions of (L, site) replace the plain ones of the same tools. */
+function atPoint(L, site, list) {
+  const own = site ? pointActions(L, site) : [], names = new Set(own.map(a => a.tool));
+  return [...own, ...list.filter(a => !names.has(a.tool) || a.tool === 'stack_add')];
+}
+
 const KIND_ACTIONS = L => ({
   attn: [{tool: 'attention', inputs: {layer: L}}, {tool: 'head_ablation_scan', inputs: {layers: String(L)}},
          {tool: 'stack_add', label: 'Stack: ablate heads', inputs: {kind: 'ablate_heads', layers: String(L), site: 'attn_heads'}},
@@ -409,13 +423,13 @@ function buildModel(w, p) {
   if (p.kind === 'resid') {
     facts.insertAdjacentHTML('beforeend', kv([['layer', L], ['d_model', s.residual_stream.d_model], ['role', esc(s.residual_stream.note)]]) +
       '<h5>Sites</h5>' + kv(Object.entries(s.sites).map(([k, v]) => [k, esc(v)])));
-    return actions(w, [{tool: 'logit_lens'}, {tool: 'layer_stats'}, {tool: 'make_direction', inputs: {layer: L}},
+    return actions(w, () => atPoint(L, 'resid_post', [{tool: 'logit_lens'}, {tool: 'layer_stats'}, {tool: 'make_direction', inputs: {layer: L}},
       {tool: 'steer_sweep', inputs: {layers: String(L)}}, {tool: 'collect_activations', inputs: {layer: L}},
       trainVae({layer: L, in_site: 'resid_post'}),
       {tool: 'dit_step_lens'}, {tool: 'word_maps', inputs: {layers: String(L)}}, {tool: 'frame_maps', inputs: {blocks: String(L)}}, {tool: 'dit_block_scan'},
       {tool: 'stack_add', label: 'Stack: add here', inputs: {layers: String(L), site: 'resid_post'}},
       {tool: 'stack_bypass', label: 'Stack: skip this layer', inputs: {layers: String(L), part: 'block'}},
-      ...(st().model?.vlm ? [{tool: 'image_lens', label: 'Image lens (this layer)', inputs: {site: 'resid_post', layer: L}}, {tool: 'image_attention', label: 'Image attention (this layer)', inputs: {layer: L}}] : [])]);
+      ...(st().model?.vlm ? [{tool: 'image_lens', label: 'Image lens (this layer)', inputs: {site: 'resid_post', layer: L}}, {tool: 'image_attention', label: 'Image attention (this layer)', inputs: {layer: L}}] : [])]));
   }
   if (!m) { facts.insertAdjacentHTML('beforeend', `<p class="muted">Module ${esc(p.path)} not found in layer ${L} of the measured structure.</p>`); return; }
   const full = p.kind !== 'mod' ? m.name : m.kind === 'group' ? `model.layers.${L} · ${m.children.map(c => c.name).join(', ')}` : `model.layers.${L}.${p.path}`;
@@ -448,8 +462,8 @@ function buildModel(w, p) {
     if (sub) return actions(w, list);
     return actions(w, [...list, ...(KIND_ACTIONS(L)[m.kind] || [])]);
   }
-  actions(w, KIND_ACTIONS(L)[s.model?.cross && m.name === 'attn2' ? 'cross' : m.kind] || (m.kind === 'proj' || m.kind === 'norm'
-    ? [{tool: 'weight_direction', inputs: {}}, {tool: 'weight_compare', inputs: {layers: String(L)}}] : []));
+  actions(w, () => atPoint(L, {attn: 'attn_out', mlp: 'mlp_out'}[m.kind], KIND_ACTIONS(L)[s.model?.cross && m.name === 'attn2' ? 'cross' : m.kind] || (m.kind === 'proj' || m.kind === 'norm'
+    ? [{tool: 'weight_direction', inputs: {}}, {tool: 'weight_compare', inputs: {layers: String(L)}}] : [])));
 }
 
 /** Vision-language models: a vision-encoder block (or one of its modules) or the projector, by real parameter name. Facts + stored weights; a block's MLP
@@ -661,7 +675,7 @@ const ART_ACTIONS = a => {
                          {tool: 'lora_apply', label: 'Remove LoRA', inputs: {action: 'remove', lora: id}},
                          {tool: 'lora_compare', inputs: {loras: ref}},
                          {tool: 'weight_compare', inputs: {directions: `lora:${id}\nrandom:0`}}];
-    case 'vector': return [{tool: 'direction_tokens', inputs: {direction: `vector:${id}`}}, {tool: 'steer_sweep', inputs: {direction: `vector:${id}`}},
+    case 'vector': return [{tool: 'direction_tokens', inputs: {direction: `vector:${id}`}}, {tool: 'steer_sweep', inputs: {direction: `vector:${id}`, ...(modelSide() === 'picture' && m.layer !== undefined ? {layers: String(m.layer)} : {})}},
                            {tool: 'stack_add', inputs: {direction: `vector:${id}`, layers: m.layer === undefined ? undefined : String(m.layer)}}];
     case 'acts': return [{tool: 'train_sae', inputs: {acts: id}}, {tool: 'sae_overview', inputs: {acts: id}}];
     case 'stack': return [{tool: 'stack_load', inputs: {stack: id}}];

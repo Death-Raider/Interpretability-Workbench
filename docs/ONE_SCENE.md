@@ -68,4 +68,4 @@ iwb.run("text_to_image", prompt="a red apple on a wooden table", seed=0)    # wi
 ## Not yet
 
 - Unfolding the parts of video models.
-- SAEs, steering tools and patching on image models. These are next; see the [roadmap](../ROADMAP.md).
+- Patching on image models; see the [roadmap](../ROADMAP.md). SAEs and steering work since 2.0.1: [IMAGE_TOOLS.md](IMAGE_TOOLS.md).

@@ -4,6 +4,19 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [2.0.1] - 2027-01-02
+
+SAEs and steering on image models. Language models behave as before. See `docs/IMAGE_TOOLS.md`.
+
+### Added
+
+- On UNets and image transformers: `collect_activations`, `train_sae`, `sae_overview`, `feature_browser`, `feature_search`, `load_sae`, `make_direction`, `steer_sweep`, `steer_curve`, `edit_effect`, and the Stack kind `sae_clamp`.
+- These tools have buttons where a unit or block is opened, with the layer filled in.
+
+### Changed
+
+- Forms show only the fields that fit the loaded model, and layer defaults that exist in it.
+
 ## [2.0.0] - 2027-01-02
 
 The whole text-to-image path in one scene, with one Stack. Other models behave as before. See `docs/ONE_SCENE.md`.
@@ -272,7 +285,8 @@ First release, on PyPI as `interpretability-workbench`.
 - Verification against TransformerLens on Qwen3-0.6B: 48 of 48 comparisons within tolerance ([docs/VERIFICATION.md](docs/VERIFICATION.md)).
 - The in-app Learning tab with lessons, and guides for every tool.
 
-[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.0.1...HEAD
+[2.0.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.5.1...v2.0.0
 [1.5.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.4.1...v1.5.0

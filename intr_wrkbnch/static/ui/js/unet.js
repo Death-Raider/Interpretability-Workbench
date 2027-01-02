@@ -3,7 +3,7 @@
 // x = execution order, y = level (deeper = lower). Plate face = resolution (sqrt scale), thickness = channels (log, capped).
 import * as THREE from '../vendor/three.module.js';
 import {OrbitControls} from '../vendor/OrbitControls.js';
-import {store, parseId, editClass, unitOf, stepsText} from './store.js';
+import {store, parseId, editClass, unitOf, stepsText, pointActions} from './store.js';
 import {api, runTool} from './api.js';
 import {esc, toast} from './ui.js';
 import {legendPanel} from './legend.js';
@@ -1113,10 +1113,11 @@ const UNET_UNIT = {
     const maps = site => ({tool: 'feature_maps', inputs: {layer: L, site, step: uview.step}});
     const cross = u.sites.includes('cross_out') ? [add('Stack: scale what the prompt adds', {kind: 'scale', site: 'cross_out', factor: 2}), add('Stack: zero what the prompt adds', {kind: 'zero', site: 'cross_out'})] : [];
     const ff = text ? [add('Stack: scale what the feed-forward adds', {kind: 'scale', site: 'ff_out', factor: 2}), add('Stack: zero what the feed-forward adds', {kind: 'zero', site: 'ff_out'})] : [];
-    if (text && /\.attn2\b|\.norm2$/.test(path) && path.startsWith('attn')) return [maps('cross_out'), ...cross, {tool: 'word_maps', inputs: {blocks: String(L)}}, {tool: 'block_scan'}];
-    if (text && /\.(ff|norm3)\b/.test(path)) return [maps('ff_out'), ...ff, {tool: 'block_scan'}];
-    if (text && /\.(attn1|norm1)\b/.test(path)) return [maps('attn_out'), add('Stack: zero attention heads', {kind: 'ablate_heads', site: 'attn_heads'}), add('Stack: zero what this attention adds', {kind: 'zero', site: 'attn_out'}), {tool: 'block_scan'}];
+    if (text && /\.attn2\b|\.norm2$/.test(path) && path.startsWith('attn')) return [...pointActions(L, 'cross_out'), maps('cross_out'), ...cross, {tool: 'word_maps', inputs: {blocks: String(L)}}, {tool: 'block_scan'}];
+    if (text && /\.(ff|norm3)\b/.test(path)) return [...pointActions(L, 'ff_out'), maps('ff_out'), ...ff, {tool: 'block_scan'}];
+    if (text && /\.(attn1|norm1)\b/.test(path)) return [...pointActions(L, 'attn_out'), maps('attn_out'), add('Stack: zero attention heads', {kind: 'ablate_heads', site: 'attn_heads'}), add('Stack: zero what this attention adds', {kind: 'zero', site: 'attn_out'}), {tool: 'block_scan'}];
     return [
+      ...pointActions(L, /^attn/.test(path) && attn ? 'attn_out' : /^resnet/.test(path) && u.sites.includes('res_out') ? 'res_out' : 'block_out'),
       maps('block_out'),
       ...(u.sites.includes('res_out') ? [add('Stack: zero what the resnet adds', {kind: 'zero', site: 'res_out'}), {tool: 'stack_bypass', label: 'Stack: skip this unit', inputs: {layers: String(L), part: 'block'}}] : []),
       ...(text && !path ? [...cross, ...ff, {tool: 'word_maps', inputs: {blocks: String(L)}}] : []),
@@ -1169,7 +1170,7 @@ export function buildUnit(w, p, ui, kind = UNET_UNIT) {
   }
   featurePanel(w, ui, L, u, path, kind.maps);
   const add = (label, inputs) => ({tool: 'stack_add', label, inputs: {layers: String(L), steps: '', ...inputs}});
-  ui.actions(w, kind.actions(L, u, add, path || ''));
+  ui.actions(w, () => kind.actions(L, u, add, path || ''));
 }
 
 function featurePanel(w, ui, L, u, path, src) {

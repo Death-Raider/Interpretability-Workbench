@@ -1572,7 +1572,7 @@ r = iwb.run("circuit_graph", conditions="base", top_k=30, verify=5)
 
 **In the app:** SAE > Collect activations · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Runs the texts of a dataset through the model, one batch at a time. A hook at (layer, site) records the vector of every token. Position 0 is dropped when skip_first_token is on. Values are stored as fp16 and clamped to plus or minus 65000. The result is one 'acts' artifact: acts.safetensors (one row per token, with text_idx and token_idx), texts.json (token ids per text) and meta.json. For a vision site the image dataset runs through the vision tower only, and each picture's patches become the rows. With drop_outlier_patches on, patches with a norm over 8 times the median are dropped. On an image UNet or image transformer each text is a prompt and makes one picture (seed + number). Every place of the picture at the recorded denoising steps is one row, read during that run from the call with the prompt. The artifact also gets modality 'picture', a step tensor and the pictures as PNGs. A UNet without a prompt makes max_texts pictures (64 unless set). Video models and image VAEs are refused.
+**What it does.** Runs the texts of a dataset through the model, one batch at a time. A hook at (layer, site) records the vector of every token. Position 0 is dropped when skip_first_token is on. Values are stored as fp16 and clamped to plus or minus 65000. The result is one 'acts' artifact: acts.safetensors (one row per token, with text_idx and token_idx), texts.json (token ids per text) and meta.json. For a vision site the image dataset runs through the vision tower only, and each picture's patches become the rows. With drop_outlier_patches on, patches with a norm over 8 times the median are dropped. On an image UNet or image transformer each text is a prompt and makes one picture (seed + number). Every place of the picture at the recorded denoising steps is one row, read during that run from the call with the prompt. The artifact also gets modality 'picture', a step tensor and the pictures as PNGs. A UNet without a prompt makes max_texts pictures (50 unless set). Video models and image VAEs are refused.
 
 **When to use it**
 
@@ -1595,7 +1595,7 @@ A line with the number of tokens, the width, the mean norm and the size on disk.
 | `prompt` | text | blank | one prompt instead of a dataset |
 | `layer` | whole number | `14` | decoder layer, or the vision-encoder block for vis_* sites (ignored for proj_out); on an image model the unit or transformer block |
 | `site` | one of: resid_post, resid_pre, attn_out, mlp_out, vis_resid_post, vis_resid_pre, vis_attn_out, vis_mlp_in, vis_mlp_out, vis_mlp_neurons, vis_attn_heads, proj_out | `resid_post` | vis_* sites collect the vision encoder's per-patch vectors, proj_out the projector's: needs an image dataset; only the vision tower runs, so it is fast |
-| `max_texts` | whole number | `2000` | texts (or images, for vision sites; on an image model, pictures to make) |
+| `max_texts` | whole number | `2000` | texts (or images, for vision sites; on an image model, pictures to make: 50 unless set) |
 | `max_length` | whole number | `64` |  |
 | `batch_size` | whole number | `16` |  |
 | `skip_first_token` | yes/no | yes | drop position 0 (attention-sink / BOS outliers) |
@@ -3953,7 +3953,7 @@ r = iwb.run("image_vae_scan")
 
 **Returns**
 
-- **text**: Vector id, layer, raw norm, separation (d' and accuracy, or the plain gap when there is one example per side), the cosine if compare_to is set, and one summary line when several layers were made.
+- **text**: Vector id, layer, raw norm, separation (d' and accuracy, or the plain gap when there is one example per side), the cosine if compare_to is set, and one summary line when several layers were made. On pictures, also the strength to start steering with.
 - **table**: One row per rank (top_tokens rows): rank, top token (+direction), its logit, bottom token (-direction), its logit. These come from the loaded model's unembedding. Only with several layers: one row per layer with layer, vector id, d', accuracy and raw norm.
 - **plots**: 1) Overlaid histogram of the projections of group A and group B at the main layer. 2) Only with several layers: lines of d' and best-threshold accuracy per layer.
 - **data**: artifact (int), direction ('vector:<id>'), dprime (float or None), accuracy (float), mean_a and mean_b (floats), cosine (float or None), raw_norm (float), layers (dict per layer string: artifact, direction, dprime, accuracy).

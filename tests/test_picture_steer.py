@@ -168,6 +168,7 @@ def test_make_direction(model):
     res = make()
     assert kept_run(model) is run and version() == v
     spec = res["data"]["direction"]
+    assert 0 < res["data"]["natural"] == res["data"]["layers"][str(layer(model))]["natural"] and f"layer {layer(model)}" in res["text"]
     from intr_wrkbnch.core.vectors import resolve_direction
     assert resolve_direction(spec, width=width(model)).numel() == width(model)
     assert tool("steer_sweep", direction=spec, layers=str(layer(model)), coefs="1", prompt=prompt(model),

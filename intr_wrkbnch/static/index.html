@@ -157,6 +157,7 @@ async function runQuiet(name, inputs) {
 
 const isVlm = () => !!STATUS?.model?.vlm;
 const modelKind = () => ['unet', 'file'].includes(STATUS?.model?.kind) ? STATUS.model.kind : 'lm';      // which tools and fields fit the loaded model
+const onPicture = () => ['unet', 'dit'].includes(STATUS?.model?.kind);
 const visSite = v => typeof v === 'string' && (v.startsWith('vis_') || v === 'proj_out');
 
 // ---------------- guide / lessons ----------------
@@ -220,9 +221,10 @@ function drawTools() {
 // ---------------- forms (schema hints: choices, multiline, optional, show_if, option_help, upload, multi_upload) ----------------
 function field(name, p) {
   if (p.hidden || (p.only_kind && p.only_kind !== modelKind())) return '';                                     // filled by code, not by a person
+  if (p.on && p.on !== (onPicture() ? 'picture' : 'lm')) return '';                                            // a field of text or of picture models only
   const id = 'f_' + name, n = esc(name);
   const help = p.description ? `<span class="help"> — ${esc(p.description)}</span>` : '';
-  const def = p.default ?? '';
+  const def = (onPicture() ? p.picture_default : undefined) ?? p.default ?? '';
   let enumVals = (modelKind() === 'unet' && p.unet_enum) || p.enum || (p.anyOf && p.anyOf.find(a => a.enum)?.enum);
   if (p.type === 'boolean') return `<div class="row" data-name="${n}"><label><input type="checkbox" id="${esc(id)}" name="${n}" ${def ? 'checked' : ''}> ${n}${help}</label></div>`;
   let input;

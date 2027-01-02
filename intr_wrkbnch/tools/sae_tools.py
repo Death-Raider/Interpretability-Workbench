@@ -96,7 +96,8 @@ class CollectIn(_PictureIn):
     site: str = Field("resid_post", description="vis_* sites collect the vision encoder's per-patch vectors, proj_out the projector's: "
                                                 "needs an image dataset; only the vision tower runs, so it is fast",
                       json_schema_extra={"enum": list(get_args(Site)), "unet_enum": list(UNET_SITES + TEXT_SITES)})
-    max_texts: int = Field(2000, description="texts (or images, for vision sites; on an image model, pictures to make)")
+    max_texts: int = Field(2000, description="texts (or images, for vision sites; on an image model, pictures to make: 50 unless set)",
+                           json_schema_extra={"picture_default": 50})
     max_length: int = Field(64, json_schema_extra=LM)
     batch_size: int = Field(16, json_schema_extra=LM)
     skip_first_token: bool = Field(True, description="drop position 0 (attention-sink / BOS outliers)", json_schema_extra=LM)
@@ -119,12 +120,13 @@ def _collect_picture(inp: CollectIn, ctx):
     from PIL import Image
     PA.require()
     layer, site = PA.check_point(inp.layer, inp.site)
+    most = inp.max_texts if "max_texts" in inp.model_fields_set else 50        # a picture takes seconds, a text milliseconds
     if SESSION.kind == "unet" and not SESSION.is_text:       # no prompts: max_texts pictures
-        prompts, source = [""] * (inp.max_texts if "max_texts" in inp.model_fields_set else 64), ""
+        prompts, source = [""] * most, ""
     elif inp.prompt.strip():
         prompts, source = [inp.prompt], ""
     elif inp.dataset:
-        prompts, source = [t for t in D.texts(inp.dataset, inp.max_texts) if t and t.strip()], inp.dataset
+        prompts, source = [t for t in D.texts(inp.dataset, most) if t and t.strip()], inp.dataset
     else:
         raise ValueError("give a dataset of prompts, or one prompt")
     X, R, info = _collect_pictures(inp, prompts, layer, site, inp.use_stack, inp.per_picture, ctx)
