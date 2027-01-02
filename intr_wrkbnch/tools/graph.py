@@ -237,7 +237,7 @@ class GraphIn(_PictureGraph):
                          json_schema_extra={"choices": "datasets"})
     max_texts: int = Field(16, json_schema_extra={"picture_default": 3})
     prompts: str = Field("", description="one text per line; overrides the dataset when non-empty (not used for vision SAEs)",
-                         json_schema_extra={"multiline": True})
+                         json_schema_extra={"multiline": True, "picture_default": "a photo of a cat\na photo of a dog"})
     n_src: int = Field(12, description="source features kept (largest mean activation)")
     n_dst: int = Field(12, description="target features kept (largest mean activation)")
     method: Literal["ablation", "virtual"] = Field(

@@ -293,7 +293,7 @@ class HeadScanIn(CP.PicIn):
     target: str = Field(" Paris", description="target token (mind the leading space)", json_schema_extra=LM)
     foil: str = Field(" Rome", description="foil token; blank = use log P(target)", json_schema_extra=LM)
     layers: str = Field("all", description="'all', '0-27' or 0,6,12")
-    mode: str = Field("zero", description="zero | mean (mean = head's o_proj input averaged over a corpus)")
+    mode: str = Field("zero", description="zero | mean (mean = head's o_proj input averaged over a corpus)", json_schema_extra=LM)
     mean_dataset: str = Field("corpus_mix", description="corpus used for mean ablation",
                               json_schema_extra={"choices": "datasets:corpus", **LM})
     mean_texts: int = Field(64, description="number of corpus texts for the mean", json_schema_extra=LM)

@@ -338,7 +338,8 @@ class CLTGIn(G._PictureGraph):
     dst_layer: int = Field(7, description="target layer b > a: the change of its features (read at the MLP input) is measured")
     dataset: str = Field("probe_words", json_schema_extra={"choices": "datasets"})
     max_texts: int = Field(16, json_schema_extra={"picture_default": 3})
-    prompts: str = Field("", description="one text per line; overrides the dataset when non-empty", json_schema_extra={"multiline": True})
+    prompts: str = Field("", description="one text per line; overrides the dataset when non-empty",
+                         json_schema_extra={"multiline": True, "picture_default": "a photo of a cat\na photo of a dog"})
     n_src: int = Field(12, description="source features kept (largest mean activation)")
     n_dst: int = Field(12, description="target features kept (largest mean activation)")
     name: str = ""

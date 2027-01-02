@@ -137,11 +137,34 @@ export function pointActions(L, site) {
     ...(dirSite ? [{tool: 'make_direction', inputs: {layer: L, site: dirSite}}, {tool: 'steer_sweep', inputs: {layers: String(L)}}, {tool: 'steer_curve', inputs: {layers: String(L)}}] : []),
     ...(sae ? [{tool: 'feature_browser', inputs: {sae: sae.id, acts: sae.meta.acts_artifact}}, {tool: 'feature_search', inputs: {sae: sae.id}},
       {tool: 'stack_add', label: `Stack: clamp a feature of SAE #${sae.id}`, inputs: {kind: 'sae_clamp', sae: sae.id, layers: String(L), site: sae.meta.site, steps: ''}}] : []),
-    ...coderActions(L, site)];
+    ...coderActions(L, site), ...circuitActions(L, site)];
+}
+/** The circuit tools and views at (L, site) of a picture model, with the layer filled in; only those that can work there. */
+function circuitActions(L, site) {
+  const unet = modelKind() === 'unet', text = !unet || !!store.state.model.text, sites = unitOf(L)?.sites || [], src = store.state.model.source;
+  const attn = unet ? sites.includes('attn_out') && !['res_out', 'cross_out', 'ff_out'].includes(site) : !['mlp_out', 'cross_out'].includes(site);
+  const neurons = unet && sites.includes('res_out') && !['attn_out', 'cross_out', 'ff_out'].includes(site);     // gradients: UNets only
+  const layers = String(L), act = (tool, inputs) => ({tool, group: 'Circuits and views', inputs});
+  const analysis = text ? 'activation_patching' : attn ? 'head_ablation_scan' : neurons ? 'neuron_attribution' : null;
+  const mine = type => (store.state.artifacts?.[type] || []).filter(a => a.model === src).sort((a, b) => b.id - a.id);
+  const at = a => artLayers(a)[0], dicts = [...mine('sae'), ...mine('transcoder')], here = dicts.filter(a => at(a) === L);
+  const later = here.length && dicts.find(a => at(a) > L), earlier = here.length && dicts.find(a => at(a) < L);
+  const pair = later ? [here[0], later] : earlier ? [earlier, here[0]] : null;
+  const clt = mine('clt').find(a => artLayers(a).length > 1 && artLayers(a).includes(L)), cl = clt && artLayers(clt);
+  const graph = mine('graph').find(a => a.meta?.picture && [a.meta.src_layer, a.meta.dst_layer].includes(L));
+  return [...(text ? [act('activation_patching', {layers, site})] : []), ...(text && unet ? [act('attribution_patching', {layers, site})] : []),
+    ...(attn ? [act('attention', {layer: L}), act('head_ablation_scan', {layers}), act('stack_head_curve', {layer: L})] : []),
+    ...(neurons ? [act('neuron_attribution', {layers})] : []),
+    act('circuit_graph', {min_layer: L}), ...(analysis ? [act('circuit_diff', {layers, analysis, ...(text ? {site} : {})})] : []),
+    ...(pair ? [act('feature_graph', {src_sae: pair[0].id, dst_sae: pair[1].id})] : []),
+    ...(clt ? [act('clt_graph', {clt: clt.id, src_layer: L < cl.at(-1) ? L : cl[0], dst_layer: cl.at(-1)})] : []),
+    ...(graph ? [act('graph_edit', {graph: graph.id})] : []),
+    act('layer_stats', {}), act('activation_pca_3d', {layers}), act('layer_trajectory_3d', {along: 'steps', layer: L})];
 }
 /** Does this tool work on the loaded kind of model? ('lm' covers text and vision-language models) */
 export const kindOk = t => (!t?.kinds || t.kinds.includes(['unet', 'file', 'image_vae', 'dit'].includes(modelKind()) ? modelKind() : 'lm'))
   && !(t?.text && modelKind() === 'unet' && !store.state.model?.text)      // the prompt tools: text-guided UNets only
+  && !(store.state.model?.video && t?.schema?.properties?.seed?.on === 'picture')       // made through pictures: not for video models
   && (t?.video == null || modelKind() !== 'dit' || t.video === !!store.state.model?.video);     // dit: some tools are for videos or for pictures only
 /** The "layers" are named units (image UNet, image VAE). */
 export const hasUnits = s => ['unet', 'image_vae'].includes(s?.kind);
