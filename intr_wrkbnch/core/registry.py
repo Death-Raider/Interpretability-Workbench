@@ -35,6 +35,9 @@ TOOLS: dict[str, "ToolSpec"] = {}
 JOBS: dict[str, "Job"] = {}
 
 
+RUN_FIELDS = ("steps", "size", "guidance", "seed", "record")       # of a tool that also makes pictures
+
+
 @dataclass
 class ToolSpec:
     name: str
@@ -50,12 +53,15 @@ class ToolSpec:
     text: bool = False              # kind "unet": True = only text-guided UNets
 
     def schema(self) -> dict:
+        schema = self.Inputs.model_json_schema()
+        props = schema.get("properties", {})             # how a picture is made comes after what the tool is about
+        schema["properties"] = dict(sorted(props.items(), key=lambda kv: kv[0] in RUN_FIELDS and kv[1].get("on") == "picture"))
         return {"name": self.name, "group": self.group, "title": self.title, "desc": self.desc,
                 "long": self.long, "needs_model": self.needs_model,
                 "kinds": None if self.kinds is None else list(self.kinds),
                 **({} if self.video is None else {"video": self.video}),
                 **({"text": True} if self.text else {}),
-                "schema": self.Inputs.model_json_schema()}
+                "schema": schema}
 
     def check_kind(self):
         """Refuse a model of the wrong kind. Nothing loaded passes: the tool's own require() says so."""
