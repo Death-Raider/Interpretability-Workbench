@@ -175,6 +175,7 @@ export function createParts({key, video, host}) {
     build, click, paintFaces,
     get open() { return open; },
     get ready() { return !!info; },
+    openable: name => !!info?.[name]?.layers?.length,
     fold: restore => setOpen(null, restore),
     escape() { if (!open) return false; setOpen(null); return true; },
     /** A new run or Stack change: what is on the plates is out of date. */

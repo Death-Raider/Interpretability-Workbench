@@ -7,7 +7,7 @@ import {md, renderResult, toolForm, collectForm, darkLayout} from './render.js';
 import {mountMatrix, mountSphere} from './rotview.js';
 import {weightView} from './wview.js';
 import {outputView} from './outview.js';
-import {buildUnit} from './unet.js';
+import {buildUnit, buildTime} from './unet.js';
 import {buildPart} from './parts.js';
 import {buildImgUnit, buildLatent} from './imgvae.js';
 import {buildFileBlock, buildFileInfo} from './modelfile.js';
@@ -168,6 +168,7 @@ async function build(w) {
   const live = () => w.token === t;
   try {
     if (p.kind === 'mod' && st().structure?.kind === 'unet') buildUnit(w, p, {section, setTitle, kv, actions, openAction, weightView});
+    else if (p.kind === 'timeemb' && st().structure?.kind === 'unet') buildTime(w, {section, setTitle, weightView});
     else if (p.kind === 'mod' && st().structure?.kind === 'image_vae') buildImgUnit(w, p, {section, setTitle, kv, actions, openAction, weightView});
     else if (p.kind === 'latent' && st().structure?.kind === 'image_vae') buildLatent(w, +key.split(':')[1], {section, setTitle, kv, actions});
     else if (['mod', 'resid'].includes(p.kind) && st().structure?.kind === 'file') buildFileBlock(w, p, {section, setTitle, kv, weightView});

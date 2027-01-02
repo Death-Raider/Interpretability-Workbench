@@ -248,8 +248,14 @@ export const partLabel = p => /transformer_blocks\./.test(p) ? /\.to_([qkv])$/.e
 /** A text UNet's sites -> the group of an opened unit's parts they sit in. */
 const SITE_GROUP = {res_out: 'res', res_neurons: 'res', attn_out: 'attn1', attn_heads: 'attn1', cross_out: 'attn2', ff_out: 'ff'};
 
+/** What q, k and v of an opened text unit do: hover text. */
+const QKV_TIP = {
+  attn1: {q: 'q: each place of the picture asks what it needs', k: 'k: each place of the picture says what it offers; q · k decides which places a place looks at', v: 'v: what each place of the picture hands over to the places that look at it'},
+  attn2: {q: 'q: each place of the picture asks what it needs', k: 'k: each prompt word says what it offers; q · k decides which word a place looks at', v: 'v: what each prompt word hands over to the places that look at it'},
+};
+
 /** The parts of unit i as plates in a new group of `scene`; the plates are added to `pick`. -> {i, w, group, parts, marks, k} */
-export function buildParts({i, u, layer, plate, scene, pick}) {
+export function buildParts({i, u, layer, plate, scene, pick, shift: scaleShift}) {
   const parts = leafs(layer.modules || []).filter(m => Object.keys(m.params || {}).length);
   const group = new THREE.Group(), list = [], lines = [], marks = [];
   const byName = re => parts.filter(m => re.test(m.name));
@@ -267,6 +273,7 @@ export function buildParts({i, u, layer, plate, scene, pick}) {
   const text = parts.some(m => m.name.includes('.transformer_blocks.'));      // a text UNet's unit with attention
   const groupOf = name => /\.(attn1|norm1)\b/.test(name) ? 'attn1' : /\.(attn2|norm2)\b/.test(name) && name.startsWith('attn') ? 'attn2' : /\.(ff|norm3)\b/.test(name) ? 'ff' : name.startsWith('resnet') ? 'res' : 'attn';
   let tile = null;
+  const words = [];
   const head = (hx, label, path, hy = 7.8) => marks.push({x: hx, y: hy, text: label, oid: `mod:${i}:${path}`});
   /** Norm, then q / k / v (or the feed-forward's two layers), each sub-block adding onto the stream. */
   const transformer = () => {
@@ -287,8 +294,12 @@ export function buildParts({i, u, layer, plate, scene, pick}) {
           if (fromPrompt) line([[fork, -9.4, 0], [x - .6, y, 0], [x + .6, y, 0], [x + 2.8, 0, 0]], EDGE.emb, .85);
           else line([[fork, 0, 0], [x, y, 0], [x + .6, y, 0], [x + 2.8, 0, 0]], EDGE.attn, .7);
           put(m, x + .3, y, cross && fromPrompt ? 'emb' : 'attn', 2.2, .6);
+          const say = QKV_TIP[a][m.name.at(-1)]; list.at(-1).mesh.userData.tip = () => say;
         });
-        if (cross) { marks.push({x: fork, y: -9.6, text: 'prompt words'}); tile = {x: x + 1.5, y: -14}; }
+        if (cross) {                                                 // where the blue lines come from: the words, as the text encoder gives them
+          const src = plate(.7, 2.4, 2.4, FILL.emb, EDGE.emb); src.position.set(fork - .35, -9.4, 0); group.add(src); pick.push(src); words.push(src);
+          marks.push({x: fork - .35, y: -10.8, text: 'prompt words', words: true}); tile = {x: x + 1.5, y: -15};
+        }
         x += 2.8;
         mine.filter(m => /to_out/.test(m.name)).forEach(m => gap(m, 'attn'));
         head((from + x) / 2, label, `${b}.${a}`, cross ? 11.4 : 7.8);
@@ -315,7 +326,12 @@ export function buildParts({i, u, layer, plate, scene, pick}) {
     chain(m, m.name.startsWith('sampler') ? 'samp' : 'res');
     if (/conv1$/.test(m.name) && emb.length) {
       line([[x, 0, 0], [x + 2, 0, 0]]); x += 2; ring(x, '+ time');
-      emb.forEach(e => { put(e, x, -5.4, 'emb', 2.4, .7); line([[x, -4.2, 0], [x, -.6, 0]], EDGE.emb, .9); });
+      emb.forEach(e => {
+        put(e, x, -5.4, 'emb', 2.4, .7); line([[x, -4.2, 0], [x, -.6, 0]], EDGE.emb, .9);
+        list.at(-1).mesh.userData.tip = () => `time emb: turns the step's number into ${scaleShift ? 'two values per channel, which scale and shift' : 'one value per channel, added at'} every place of the picture: it tells the unit how noisy the picture still is`;
+        const src = plate(.7, 2.4, 2.4, FILL.emb, EDGE.emb); src.position.set(x - 4.6, -9.4, 0); src.userData.oid = 'timeemb'; group.add(src); pick.push(src); words.push(src);   // its input, beside the plate's own name
+        line([[x - 4.6, -8.2, 0], [x - 4.6, -5.4, 0], [x - .35, -5.4, 0]], EDGE.emb, .9); marks.push({x: x - 4.6, y: -10.8, text: 'denoising step', step: true});
+      });
       x += .55;
     }
   }
@@ -348,12 +364,12 @@ export function buildParts({i, u, layer, plate, scene, pick}) {
   line([[x, 0, 0], [x + 1, 0, 0]]); x += 1;
   const w = x, shift = -w / 2;
   list.forEach(p => { p.mesh.position.x += shift; p.x += shift; });
-  group.children.filter(c => c.geometry?.type === 'TorusGeometry').forEach(c => { c.position.x += shift; });
+  words.concat(group.children.filter(c => c.geometry?.type === 'TorusGeometry')).forEach(c => { c.position.x += shift; });
   marks.forEach(m => { m.x += shift; });
   if (tile) tile.x += shift;
   lines.forEach(l => { group.add(lineOf(l.pts.map(p => p.setX(p.x + shift)), l.color, l.opacity)); });
   scene.add(group);
-  return {i, w, group, parts: list, marks, tile, text, k: 0};
+  return {i, w, group, parts: list, marks, words, tile, text, k: 0};
 }
 
 // ---------------------------------------------------------------- the view
@@ -428,6 +444,11 @@ function createView(el) {
     for (const o of nodes) o.bx -= x / 2; }
   const halfW = nodes.at(-1).bx;
 
+  // where every unit's time input is made: a small block above conv_in (the text encoder is below)
+  const timeBox = plate(.7, 3, 3, FILL.emb, EDGE.emb); scene.add(timeBox); pick.push(timeBox);
+  timeBox.userData.oid = 'timeemb'; timeBox.userData.tip = () => `Time embedding\n${timeText(S0)}`;
+  const timeLabelY = () => timeBox.position.y + 1.5 + Math.max(3.2, 34 * (2 * halfW + 2.4 * PIC) / (stage.clientWidth || 900));
+
   // pictures: billboards with a frame, always facing the camera, true pixels
   function picture(caption) {
     const c = document.createElement('canvas'); c.width = c.height = 256;
@@ -476,6 +497,7 @@ function createView(el) {
       line.userData = {skip: k}; links.add(line); arcLines.push(line);
     }
     for (const v of vaes) wireVae(v, seg);
+    if (!open) links.add(lineOf([new THREE.Vector3(timeBox.position.x, timeBox.position.y - 1.5, 0), new THREE.Vector3(convIn.x, convIn.y + convIn.s / 2, 0)], EDGE.emb, .7));
     lightArcs();
   }
   function lightArcs() {
@@ -543,6 +565,7 @@ function createView(el) {
     const gap = PIC / 2 + 6;
     picIn.spr.position.set(nodes[0].x - gap, 0, 0); picOut.spr.position.set(nodes.at(-1).x + gap + 6, 0, 0);
     if (open) { const o = nodes[open.i + 1]; open.group.position.set(o.x, o.y, 0); open.group.scale.set(Math.max(.01, k), 1, 1); }
+    timeBox.position.set(convIn.x - 2, convIn.s / 2 + 7, 0); timeBox.visible = !open;
     placeVaes(); relink(); drawParts(); requestRender();
   }
 
@@ -588,10 +611,15 @@ function createView(el) {
 
   // ---------- opening a unit: its real parts, left to right, with what is added where
   let open = null, openedAt = 0, dead = false, openRaf = 0;
-  const buildOpen = i => buildParts({i, u: units[i], layer: S0.layers[i], plate, scene, pick});
+  const encoder = () => !!parts?.openable('text');
+  function buildOpen(i) {
+    const o = buildParts({i, u: units[i], layer: S0.layers[i], plate, scene, pick, shift: meta.time_scale_shift === 'scale_shift'});
+    for (const m of o.words) if (m.userData.oid) m.userData.tip = () => timeText(S0); else Object.assign(m.userData, {oid: 'part:text', tip: () => `prompt words${encoder() ? ' · from the text encoder\nclick to open it' : ''}`});
+    return o;
+  }
   function dropOpen() {
     if (!open) return;
-    for (const p of open.parts) { const j = pick.indexOf(p.mesh); if (j >= 0) pick.splice(j, 1); }
+    for (const m of [...open.parts.map(p => p.mesh), ...open.words]) { const j = pick.indexOf(m); if (j >= 0) pick.splice(j, 1); }
     scene.remove(open.group); kit.disposeTree(open.group); open = null;
   }
   function setOpen(i, frameIt = true) {
@@ -624,12 +652,13 @@ function createView(el) {
     const out = [], add = (x, y, z = 0) => out.push(new THREE.Vector3(x, y, z));
     for (const o of nodes) { add(o.x, o.y + o.s / 2 + 2, o.s / 2); add(o.x, o.y + o.s / 2 + 2, -o.s / 2); add(o.x, o.y - o.s / 2 - 2, o.s / 2); add(o.x, o.y - o.s / 2 - 2, -o.s / 2); }
     for (const v of vaes) { const p = v.g.position; add(p.x - 3, p.y - 5); add(p.x + 3, p.y - 5); }
+    add(timeBox.position.x, timeLabelY() + 1);
     for (const p of [picIn, picOut]) { const v = p.spr.position; for (const sx of [-1, 1]) { add(v.x + sx * (PIC / 2 + 3), v.y + PIC / 2); add(v.x + sx * (PIC / 2 + 3), v.y - PIC / 2 - 2); } }
     if (tx && tx.beside()) add(picOut.spr.position.x + PIC * 1.5, 0);          // room for the words
     return out;
   };
   const frameHome = () => { kit.userMoved = false; framePoints(homePoints(), HOME); };
-  const frameOpen = () => { const o = nodes[open.i + 1], h = open.w / 2 + 2.5; const t = open.text; frameBox(new THREE.Box3(new THREE.Vector3(o.x - h, o.y - (t ? (tx?.word() != null ? 17 : 11) : 8), -2.5), new THREE.Vector3(o.x + h, o.y + (t ? 16 : 7.5), 2.5)), t ? new THREE.Vector3(-.2, .2, 1).normalize() : OPEN_DIR); };
+  const frameOpen = () => { const o = nodes[open.i + 1], h = open.w / 2 + 2.5; const t = open.text; frameBox(new THREE.Box3(new THREE.Vector3(o.x - h, o.y - (t ? (tx?.word() != null ? 19 : 13) : 13), -2.5), new THREE.Vector3(o.x + h, o.y + (t ? 16 : 7.5), 2.5)), t ? new THREE.Vector3(-.2, .2, 1).normalize() : OPEN_DIR); };
   const frameNode = o => frameBox(new THREE.Box3(new THREE.Vector3(o.x - 24, o.y - 14, -4), new THREE.Vector3(o.x + 24, o.y + 14, 4)), HOME, true);
   function reset() { parts?.fold(false); if (open) setOpen(null); else frameHome(); }
 
@@ -651,6 +680,7 @@ function createView(el) {
           title: es.map(x => `#${x.iv.id} ${x.iv.kind} ${x.iv.site || ''}${x.iv.steps ? ' steps ' + stepsText(x.iv.steps) : ''}`).join('\n')});
       }
     }
+    label('Time embedding', () => open ? null : new THREE.Vector3(timeBox.position.x, timeLabelY(), 0), {cls: `ext${st.selection === 'timeemb' ? ' sel' : ''}`, prio: 8, oid: 'timeemb'});
     for (let l = 0; l <= levels; l++) {
       const u = units.find(x => lvl(x.res) === l && x.type !== 'down' && x.type !== 'up'); if (!u) continue;
       const deepest = l === levels;
@@ -666,8 +696,10 @@ function createView(el) {
     if (open) {
       const o = nodes[open.i + 1], at = (x, y) => () => new THREE.Vector3(o.x + x * open.k, o.y + y, 0);
       label(units[open.i].label, at(0, open.text ? 16 : 9.2), {cls: 'lay', prio: 10, oid: o.id});
-      for (const p of open.parts) label(partLabel(p.m.name), at(p.x, p.y - .5), {cls: `child${st.selection === p.mesh.userData.oid ? ' sel' : ''}`, prio: 7, oid: p.mesh.userData.oid, title: p.m.name});
-      for (const m of open.marks) label(m.text, at(m.x, m.y), m.oid ? {cls: `wire grp${st.selection === m.oid ? ' sel' : ''}`, prio: 8, oid: m.oid} : {cls: 'wire', prio: 2});
+      for (const p of open.parts) label(partLabel(p.m.name), at(p.x, p.y - .5), {cls: `child${st.selection === p.mesh.userData.oid ? ' sel' : ''}`, prio: 7, oid: p.mesh.userData.oid, title: p.mesh.userData.tip?.() ?? p.m.name});
+      for (const m of open.marks) if (m.words) label(`prompt words${encoder() ? ' · from the text encoder' : ''}`, at(m.x, m.y), encoder() ? {cls: 'wire grp', prio: 8, oid: 'part:text'} : {cls: 'wire', prio: 8});
+      else if (m.step) label(uview.timesteps.length ? `${m.text} ${uview.step + 1} · t ${uview.timesteps[uview.step] ?? '?'}` : m.text, at(m.x, m.y), {cls: `wire grp${st.selection === 'timeemb' ? ' sel' : ''}`, prio: 6, oid: 'timeemb'});
+      else label(m.text, at(m.x, m.y), m.oid ? {cls: `wire grp${st.selection === m.oid ? ' sel' : ''}`, prio: 8, oid: m.oid} : {cls: 'wire', prio: 2});
       if (open.tileMesh?.visible) label(`where it looks for “${picOut.map?.word ?? wordName()}”`, at(open.tile.x, open.tile.y - 2.3), {cls: 'wire', prio: 6});
     }
   }
@@ -692,6 +724,7 @@ function createView(el) {
   function paintEdges(ends = lit) {
     lit = ends;
     const eds = edits(), sel = parseId(st.selection);
+    timeBox.userData.edge.material.color.set(st.selection === 'timeemb' ? css('--accent') : EDGE.emb);
     for (const o of nodes) {
       const es = eds[o.i], cls = es && (es.every(x => x.cls === es[0].cls) ? es[0].cls : 'mixed');
       const chosen = (sel?.kind === 'mod' && sel.layer === o.i) || st.selection === o.id, hov = hover?.userData.node === o;
@@ -955,7 +988,13 @@ function createView(el) {
   let down = null, hover = null, tipT = 0, pickedHere = false;
   function choose(oid, point) {                                       // a click on a plate or its label
     const p = parseId(oid);
-    if (p?.kind === 'part') return parts?.click(oid, point);
+    if (p?.kind === 'part') {
+      if (open) {                                                    // 'prompt words' in an opened unit: back to the U at once, then unfold the encoder
+        if (!encoder()) return;
+        setOpen(null, false); cancelAnimationFrame(openRaf); dropOpen(); apply(); paintSee(); tx?.place(); frameHome();
+      }
+      return parts?.click(oid, point);
+    }
     if (p?.kind === 'iv') return store.select(oid);
     pickedHere = true; store.select(oid); pickedHere = false;
     if (p?.kind === 'mod' && !p.path) setOpen(p.layer);
@@ -1030,6 +1069,7 @@ function createView(el) {
     const rows = [
       [EDGE.res, 'green plate', '= a resnet block; face size = resolution, thickness = channels'],
       [EDGE.attn, 'pink slab', textual ? '= attention: to the picture (attn1), to the prompt (attn2), then a feed-forward; open the unit to see them' : '= the attention that follows it'],
+      [EDGE.emb, 'blue plates and lines', textual ? '= the time input (Time embedding block; denoising step in an opened unit), and the prompt\'s words with the k and v of attn2 through which they answer the picture\'s q' : '= the time input (Time embedding block; denoising step in an opened unit)'],
       [EDGE.samp, 'sand wedge', '= down / upsampler: the resolution changes'],
       [EDGE.io, 'grey plate', '= conv_in / conv_out: pixels to channels and back'],
       ['#cfc9bd', 'pale line', '= the data flow, left to right (D = down path, M = middle, U = up path)'],
@@ -1041,7 +1081,6 @@ function createView(el) {
     if (seeMode === 2) rows.push(['linear-gradient(90deg,#ff9646,#101114,#5abeff)', 'face picture', '= weights of the first convolution, out channel × (in × kh × kw); orange negative, blue positive']);
     if (scan) rows.push([`linear-gradient(90deg,${HOT_RAMP.join(',')})`, 'tinted plate', '= block scan: brighter = the picture depends more on it']);
     const prompt = textual ? [{title: 'The prompt', rows: [
-      [EDGE.emb, 'blue plates and lines', '= in an opened unit: the k and v of attn2 read the prompt\'s words'],
       ['#43303a', 'words', '= beside the right picture: hover a word to see where the picture looks at it, click to keep it'],
       [`linear-gradient(90deg,#6a4a24,#f3c46d,#ffecc4)`, 'golden map', '= on the picture, on the units with attn2 and under an opened attn2: where it looks at that word at this step (brighter = more; each has its own scale)'],
       ['#8b867c', 'with edits / plain / difference', '= after a run made with Stack edits: the same run without them, and where the two differ'],
@@ -1053,7 +1092,7 @@ function createView(el) {
   const prevAnchor = store.anchorOf;
   store.anchorOf = id => {
     const p = parseId(id), part = open?.parts.find(x => x.mesh.userData.oid === id)?.mesh;
-    const objs = part ? [part] : p?.kind === 'art' ? vaes.find(v => v.a.id === p.id)?.meshes ?? [] : p?.kind === 'mod' && units[p.layer] ? (open?.i === p.layer ? [open.group] : nodes[p.layer + 1].meshes) : id === 'embed' ? convIn.meshes : id === 'unembed' ? convOut.meshes : [];
+    const objs = part ? [part] : id === 'timeemb' ? (open ? open.words.filter(m => m.userData.oid === id) : [timeBox]) : p?.kind === 'art' ? vaes.find(v => v.a.id === p.id)?.meshes ?? [] : p?.kind === 'mod' && units[p.layer] ? (open?.i === p.layer ? [open.group] : nodes[p.layer + 1].meshes) : id === 'embed' ? convIn.meshes : id === 'unembed' ? convOut.meshes : [];
     if (!objs.length) return null;
     return boxOnScreen(objs);
   };
@@ -1129,12 +1168,34 @@ const UNET_UNIT = {
   },
 };
 
+const timeLayers = s => s.unet?.time?.find(n => n.name === 'time_embedding')?.children.filter(c => c.params?.weight) ?? [];
+/** What the shared time vector is, with the model's own sizes. */
+function timeText(s) {
+  const [a, b] = timeLayers(s);
+  return `the step's noise level t, turned into waves of ${a?.params.weight[1] ?? '?'} values, then by two small layers into one vector of ${b?.params.weight[0] ?? '?'} that every unit shares`;
+}
+const resnetTime = s => `Each resnet has its own small layer that turns it into ${s.unet?.time_scale_shift === 'scale_shift' ? 'two numbers per channel and scales and shifts with them' : 'one number per channel and adds it'} after the first convolution, the same at every place. Attention gets no time input of its own; it sees it through the stream.`;
+
+/** The window of the 'Time embedding' block. */
+export function buildTime(w, ui) {
+  const s = store.state.structure, t = timeText(s);
+  ui.setTitle(w, 'Time embedding');
+  w.body.insertAdjacentHTML('beforeend', `<p>${esc(t[0].toUpperCase() + t.slice(1))}. ${resnetTime(s)}</p>`);
+  for (const c of timeLayers(s)) for (const [k, dims] of Object.entries(c.params)) ui.section(w, `Tensor · ${c.name}.${k}`).append(ui.weightView(`${c.name}.${k}`, dims, w));
+}
+
 /** ui = the inspector's helpers: {section, setTitle, kv, actions, openAction, weightView} */
 export function buildUnit(w, p, ui, kind = UNET_UNIT) {
   const s = store.state.structure, L = p.layer, layer = s.layers[L], u = layer?.unit, path = p.path;
   if (!u) { ui.setTitle(w, 'Unit'); w.body.innerHTML = '<p class="muted">This model has no such unit.</p>'; return; }
   const m = path ? findIn(layer.modules, path) : null;
   ui.setTitle(w, `${u.label}${path ? ` · ${path}` : ''}${m?.type ? ` · ${m.type}` : ''}`);
+  const att = /\.transformer_blocks\.\d+\.attn([12])(\.to_[qkv])?$/.exec(path || '')?.[1];
+  if (att) w.body.insertAdjacentHTML('beforeend', `<p>${att === '2' ? 'The picture asks (q), the prompt words answer (k, v), and the result is added onto the stream, so attn2 is the only place in the unit where the prompt enters. “Word maps” shows which place looks at which word.'
+    : 'The picture\u2019s places look at each other: each asks (q), the others answer (k, v), and the result is added onto the stream.'}</p>`);
+  if (/time_emb_proj$/.test(path || '')) {
+    w.body.insertAdjacentHTML('beforeend', `<p>The step number becomes one vector shared by all units (“Time embedding”). ${resnetTime(s)}</p>`);
+  }
   const facts = ui.section(w, 'Facts');
   if (path && !m) { facts.insertAdjacentHTML('beforeend', `<p class="muted">Module ${esc(path)} is not part of ${esc(u.label)}.</p>`); return; }
   const skip = (s.unet?.skips || []).find(k => k.to === L), feeds = (s.unet?.skips || []).find(k => k.from === L);

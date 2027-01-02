@@ -26,6 +26,7 @@ Also on language models:
 
 ### Changed
 
+- An opened UNet unit shows where its inputs come from and what they do: the denoising step and the shared time embedding (a block beside the U with its sizes and weights) and, on text-guided UNets, the prompt words (a plate that opens the text encoder) and q, k and v.
 - Forms show only the fields that fit the loaded model, and layer defaults that exist in it.
 - `train_vae` and `vae_size_sweep` on a text-guided UNet learn from pictures of the dataset's prompts. Before, they used pictures made without a prompt. New fields: `denoise_steps`, `size`, `guidance`, `record`.
 - On image models, `iwb.run` uses the same defaults as the forms, and dataset fields default to the new built-in `picture_prompts`.
