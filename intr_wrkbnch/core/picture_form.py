@@ -8,6 +8,12 @@ KINDS = ("lm", "unet", "dit")
 LM, PICTURE = {"on": "lm"}, {"on": "picture"}          # form fields of one side only
 
 
+def unset(inp, name: str, value):
+    """On an image model: the field as given, else `value` (its default there; the model's own default is the language
+    models')."""
+    return getattr(inp, name) if name in inp.model_fields_set else value
+
+
 class _PictureIn(BaseModel):
     """How the pictures are made, on an image model."""
     steps: int = Field(0, ge=0, description="denoising steps of each picture (0 = the model's own)", json_schema_extra=PICTURE)

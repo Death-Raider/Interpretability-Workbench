@@ -399,9 +399,9 @@ r = iwb.run("judge_pick_vector", file="validation.csv", vectors="vector:3, vecto
 
 ### `snapshot`: Snapshot model on a dataset
 
-**In the app:** Compare > Snapshot model on a dataset · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Compare > Snapshot model on a dataset · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Runs a dataset through the loaded model and stores, for each text, the mean and the last-token residual at every layer (resid_post), in half precision. For a probe dataset it also stores the first-token probability of each target word and the top-50 log-probs at the last position. It stores a fingerprint of the vocabulary, so later tools can tell whether two models share a tokenizer. Values outside the fp16 range are clamped and counted.
+**What it does.** Runs a dataset through the loaded model and stores, for each text, the mean and the last-token residual at every layer (resid_post), in half precision. For a probe dataset it also stores the first-token probability of each target word and the top-50 log-probs at the last position. It stores a fingerprint of the vocabulary, so later tools can tell whether two models share a tokenizer. Values outside the fp16 range are clamped and counted. On image models: one picture per line of prompts (seed + line number). It stores, for every layer, the mean over places at each recorded step (layers keep their own width), and the model's prediction there.
 
 **When to use it**
 
@@ -415,9 +415,15 @@ A line with the snapshot id, texts, layers, model and size. Values are stored in
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
+| `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
+| `record` | text | blank | denoising steps to look at, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
 | `dataset` | text | `probe_words` | Dropdown, filled from datasets loaded in the workbench; the app fills the first one in when the field is empty. |
 | `max_texts` | whole number | `200` |  |
 | `max_length` | whole number | `64` |  |
+| `prompts` | text | `a photo of a cat a photo of a dog a red car on a road a house in the snow a bowl of fruit a portrait of an old man a mountain lake a city street at night` | one prompt per line, one picture each (an UNet without a prompt: one picture per line) |
 | `use_stack` | yes/no | no | apply the intervention stack while taking the snapshot |
 | `name` | text | `snapshot` |  |
 
@@ -443,9 +449,9 @@ r = iwb.run("snapshot", dataset="probe_words", max_texts=50, name="base_probe")
 
 ### `compare_snapshots`: Compare two snapshots
 
-**In the app:** Compare > Compare two snapshots · **Works on:** language models (vision-language too) · **Runs:** quick · **Needs a model:** yes
+**In the app:** Compare > Compare two snapshots · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** quick · **Needs a model:** yes
 
-**What it does.** Compares two snapshots of the same texts, layer by layer, with linear CKA. With standardize on, each dimension is z-scored first. The CKA of a layer pair is the normalised overlap of their centred Gram matrices: 1 means the same geometry over these texts, ignoring rotations. If both snapshots are probes with the same tokenizer, it also compares behaviour per category: the mean target probability in each, the mean absolute change, and an approximate KL over the shared top-50 tokens. If the tokenizers differ, the behaviour part is skipped.
+**What it does.** Compares two snapshots of the same texts, layer by layer, with linear CKA. With standardize on, each dimension is z-scored first. The CKA of a layer pair is the normalised overlap of their centred Gram matrices: 1 means the same geometry over these texts, ignoring rotations. If both snapshots are probes with the same tokenizer, it also compares behaviour per category: the mean target probability in each, the mean absolute change, and an approximate KL over the shared top-50 tokens. If the tokenizers differ, the behaviour part is skipped. Image snapshots: CKA over the prompts (at least 3) between all layers, widths may differ; the recorded steps are side by side, or one each with step_a and step_b (the same snapshot twice compares two steps of one run). It also gives the change of the prediction of B against A.
 
 **When to use it**
 
@@ -466,6 +472,8 @@ r = iwb.run("snapshot", dataset="probe_words", max_texts=50, name="base_probe")
 | `snapshot_b` | whole number | required | Dropdown, filled from saved snapshot artifacts from earlier runs; the app fills the first one in when the field is empty. |
 | `pooling` | one of: mean, last | `mean` |  |
 | `standardize` | yes/no | yes | z-score each dimension before CKA; without it a few massive outlier dims make every layer pair look ~0.98 similar |
+| `step_a` | text | blank | image snapshots: one recorded denoising step of A (blank = all of them) |
+| `step_b` | text | blank | image snapshots: one recorded denoising step of B (blank = all of them) |
 
 **Returns**
 
@@ -492,9 +500,9 @@ r = iwb.run("compare_snapshots", snapshot_a=1, snapshot_b=2, pooling="mean")
 
 ### `direction_transfer`: Transfer a direction between models
 
-**In the app:** Compare > Transfer a direction between models · **Works on:** language models (vision-language too) · **Runs:** quick · **Needs a model:** yes
+**In the app:** Compare > Transfer a direction between models · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** quick · **Needs a model:** yes
 
-**What it does.** Fits a ridge linear map from model A's residual space at layer_a to model B's space at layer_b, using the texts of two snapshots. It holds out 20 percent of the texts with a fixed seed to score the fit. The ridge strength is lam times the mean diagonal of the Gram matrix. It then applies the map to a vector from model A and saves the result as a new vector in B's space. It needs at least 8 texts.
+**What it does.** Fits a ridge linear map from model A's residual space at layer_a to model B's space at layer_b, using the texts of two snapshots. It holds out 20 percent of the texts with a fixed seed to score the fit. The ridge strength is lam times the mean diagonal of the Gram matrix. It then applies the map to a vector from model A and saves the result as a new vector in B's space. It needs at least 8 texts. Image snapshots: rows are prompt x recorded step, whole prompts are held out, layer_a -1 = the layer the vector was made at, and the saved vector carries its layer and site.
 
 **When to use it**
 
@@ -513,8 +521,8 @@ r = iwb.run("compare_snapshots", snapshot_a=1, snapshot_b=2, pooling="mean")
 | `snapshot_a` | whole number | required | Dropdown, filled from saved snapshot artifacts from earlier runs; the app fills the first one in when the field is empty. |
 | `snapshot_b` | whole number | required | Dropdown, filled from saved snapshot artifacts from earlier runs; the app fills the first one in when the field is empty. |
 | `vector` | whole number | required | vector artifact in A's space Dropdown, filled from saved vector artifacts from earlier runs; the app fills the first one in when the field is empty. |
-| `layer_a` | whole number | `14` |  |
-| `layer_b` | whole number | `14` |  |
+| `layer_a` | whole number | `14` | image snapshots: -1 = the layer the vector was made at |
+| `layer_b` | whole number | `14` | image snapshots: -1 = the same as layer_a |
 | `pooling` | one of: mean, last | `mean` |  |
 | `lam` | number | `0.01` | ridge lambda, relative to the mean diagonal of the Gram matrix of A |
 | `name` | text | blank |  |
@@ -543,9 +551,9 @@ r = iwb.run("direction_transfer", snapshot_a=1, snapshot_b=2, vector=3, layer_a=
 
 ### `rotation_spheres`: Rotation planes and spheres
 
-**In the app:** Compare > Rotation planes and spheres · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Compare > Rotation planes and spheres · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Adds the planes and spheres data to an existing rotation artifact. Use it for rotations fitted before this feature existed. It rebuilds the prompts and the held-out split from the artifact's saved config, captures about 24 held-out samples again at the fitted layers with the Stack on, and takes R as the nearest orthogonal matrix. It writes planes.npz and spheres.json into the artifact's folder. If spheres.json already exists, it stops unless recompute is on.
+**What it does.** Adds the planes and spheres data to an existing rotation artifact. Use it for rotations fitted before this feature existed. It rebuilds the prompts and the held-out split from the artifact's saved config, captures about 24 held-out samples again at the fitted layers with the Stack on, and takes R as the nearest orthogonal matrix. It writes planes.npz and spheres.json into the artifact's folder. If spheres.json already exists, it stops unless recompute is on. For a rotation of an image model, load that model: the pictures are made again from the saved settings.
 
 **How to read the output**
 
@@ -584,9 +592,9 @@ r = iwb.run("rotation_spheres", rotation=1, layers="all")
 
 ### `fit_rotation`: Fit rotation map
 
-**In the app:** Compare > Fit rotation map · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Compare > Fit rotation map · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Fits one orthogonal matrix R per layer, with one global scale s, so that a source state maps onto a target state: y is about s R x, solved by orthogonal Procrustes. In across_models mode the source is model_a's state at layer l and the target is model_b's state at layer l. Each model version is applied with its condition. In adjacent_layers mode the target is layer l+1 of the same model. Rows are token samples, split by prompt, and the held-out score is nearest neighbour by cosine. Baselines are the identity map and a random rotation of the same scale. It also decodes the most rotated directions through the unembedding. With patch_test on, it writes the mapped state into the other model at the subject token and counts how often the answer flips. The planes and spheres are computed when spheres is on.
+**What it does.** Fits one orthogonal matrix R per layer, with one global scale s, so that a source state maps onto a target state: y is about s R x, solved by orthogonal Procrustes. In across_models mode the source is model_a's state at layer l and the target is model_b's state at layer l. Each model version is applied with its condition. In adjacent_layers mode the target is layer l+1 of the same model. Rows are token samples, split by prompt, and the held-out score is nearest neighbour by cosine. Baselines are the identity map and a random rotation of the same scale. It also decodes the most rotated directions through the unembedding. With patch_test on, it writes the mapped state into the other model at the subject token and counts how often the answer flips. The planes and spheres are computed when spheres is on. On image models rows are places of pictures. Version A makes one picture per line of prompts; both sides are read on the same latents. model_b defaults to current (the Stack and LoRAs as set), model:<checkpoint> swaps the weights and puts them back. adjacent_layers needs the same width and grid. The patch test is the change of B's prediction when A's rotated activations (or A's as they are) replace B's at one layer. Axes are not decoded into words.
 
 **When to use it**
 
@@ -606,15 +614,15 @@ r = iwb.run("rotation_spheres", rotation=1, layers="all")
 |---|---|---|---|
 | `mode` | one of: across_models, adjacent_layers | `across_models` | across_models: A layer l -> B layer l.  adjacent_layers: layer l -> layer l+1 inside model A (model B unused) |
 | `model_a` | text | `base` | condition for the source states: base \| current \| stack:&lt;id> \| lora:&lt;id> \| model:&lt;hf id> (joined with +) |
-| `model_b` | text | `model:Qwen/Qwen3-0.6B-Base` | condition for the target states (same architecture as the loaded model). Default = the pretrained checkpoint Only when mode = across_models. |
-| `layers` | text | `4,12,20` | all \| 4-20 \| 4,8,12  (adjacent_layers: l maps to l+1) |
+| `model_b` | text | `model:Qwen/Qwen3-0.6B-Base` | condition for the target states (same architecture as the loaded model). Default = the pretrained checkpoint. Image models: default current (the Stack and LoRAs as set) Only when mode = across_models. |
+| `layers` | text | `4,12,20` | all \| 4-20 \| 4,8,12  (adjacent_layers: l maps to l+1). Image models: blank = 3 spread over the model |
 | `site` | text | `resid_post` | a site that is d_model wide (resid_post, resid_pre, attn_out, mlp_out, mlp_in) Dropdown, filled from sites of the loaded model; the app fills the first one in when the field is empty. |
 | `positions` | one of: last, subject, all_tokens | `all_tokens` | which token positions are samples: the last token; the subject token span (needs a probe dataset whose category is the subject, or pasted 'prompt \|\| answer \|\| subject' lines); every token except position 0 |
 | `dataset` | text | `country_capitals` | prompts: any dataset (probe input / corpus text / contrast a+b). Shipped: country_capitals Dropdown, filled from datasets loaded in the workbench; the app fills the first one in when the field is empty. |
-| `prompts` | text | blank | optional pasted prompts, one per line, 'prompt \|\| answer \|\| subject' (answer and subject optional); overrides the dataset |
+| `prompts` | text | blank | optional pasted prompts, one per line, 'prompt \|\| answer \|\| subject' (answer and subject optional); overrides the dataset. Image models: one picture per line |
 | `max_texts` | whole number | `70` | use at most this many prompts of the dataset |
 | `max_length` | whole number | `64` | truncate prompts to this many tokens |
-| `max_rows` | whole number | `6000` | cap on the number of token samples |
+| `max_rows` | whole number | `6000` | cap on the number of samples (token or place states) |
 | `heldout_frac` | number | `0.25` | fraction of PROMPTS held out for the scores (never tokens of a training prompt) |
 | `seed` | whole number | `0` |  |
 | `centre` | yes/no | no | subtract each side's training mean first (default off: a pure rotation + one global scale) |
@@ -622,6 +630,10 @@ r = iwb.run("rotation_spheres", rotation=1, layers="all")
 | `patch_pairs` | whole number | `24` | number of held-out (slot prompt, source prompt) pairs in the patch test Only when mode = across_models. |
 | `spheres` | yes/no | yes | also compute the canonical (Schur) decomposition of every R: its top rotation planes with angles, and the held-out states projected onto each plane's 3D invariant subspace (planes.npz + spheres.json in the artifact; drawn as spheres in the scene) |
 | `name` | text | blank |  |
+| `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `record` | text | blank | denoising steps to look at (blank = 4 spread over the run) |
 
 **Returns**
 
@@ -5807,14 +5819,14 @@ r = iwb.run("patch_trajectory", prompt="<image>\nWhat is in this picture?", chat
 
 ### `perturb_landscape`: Weight-perturbation landscape
 
-**In the app:** Weights > Weight-perturbation landscape · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Weights > Weight-perturbation landscape · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** For one decoder layer at a time it sets the weights to W0 + a*d1 + b*d2 over a grid of a and b values. Each direction is normalised by the norm setting, and d2 is made orthogonal to d1 when orthogonalise is on. At each grid point it scores every probe row with the chosen metric (first-token probability, sequence log-probability, or KL from the unperturbed model at the answer position), then averages per category. The weights are restored after each layer, and a final check compares the log-probabilities with the start (the drift should be 0).
+**What it does.** For one decoder layer at a time it sets the weights to W0 + a*d1 + b*d2 over a grid of a and b values. Each direction is normalised by the norm setting, and d2 is made orthogonal to d1 when orthogonalise is on. At each grid point it scores every probe row with the chosen metric (first-token probability, sequence log-probability, or KL from the unperturbed model at the answer position), then averages per category. The weights are restored after each layer, and a final check compares the log-probabilities with the start (the drift should be 0). On image UNets: the units in layers (blank = the middle one) move together along d1 and d2 in one grid (default 5x5, -0.2 to 0.2). The height is the change of the prediction at the recorded steps of one picture, on the latents the unchanged model had there. Pictures are drawn at the corners and the centre. The weights are restored exactly, also after an error or a cancel. Not available on compressed transformers.
 
 **When to use it**
 
 - Is the model sitting in a flat or sharp region in the direction a fine-tune moved it? How does a LoRA direction compare with a random one?
-- A **weight direction** (wdir) is a direction in weight space: one tensor per module per layer. Specs: `random[:seed]`, `model:<checkpoint>` (that checkpoint minus the loaded model), `grad:<probe dataset>` (gradient of the probe loss), `wdir:<artifact id>` (a saved one), `lora:<id>` (a saved LoRA's weight change, computed on the fly).
+-
 
 **How to read the output**
 
@@ -5824,7 +5836,7 @@ r = iwb.run("patch_trajectory", prompt="<image>\nWhat is in this picture?", chat
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
-| `layers` | text | `14` | one grid per layer: '14' \| '10,14,20' |
+| `layers` | text | `14` | one grid per layer: '14' \| '10,14,20'. Image UNets: units moved together in one grid (blank = the middle one) |
 | `d1` | text | `random:0` | random[:seed] \| model:&lt;hf id or folder> \| wdir:&lt;artifact id> \| grad:&lt;probe dataset> \| lora:&lt;id> Dropdown, filled from saved weight directions; the app fills the first one in when the field is empty. |
 | `d2` | text | `random:1` | blank = 1-D sweep along d1 only Dropdown, filled from saved weight directions; the app fills the first one in when the field is empty. |
 | `norm` | one of: filter, none, unit | `filter` | filter = per-tensor unit x weight norm (notebook); none = raw (model: alpha 1 = that checkpoint) |
@@ -5835,6 +5847,12 @@ r = iwb.run("patch_trajectory", prompt="<image>\nWhat is in this picture?", chat
 | `dataset` | text | `probe_words` | Dropdown, filled from datasets of kind probe (Data tab); the app fills the first one in when the field is empty. |
 | `max_rows` | whole number | `64` |  |
 | `metric` | one of: first_prob, seq_logprob, kl | `first_prob` | kl = KL(base \|\| perturbed) at the answer position |
+| `prompt` | text | `a photo of a cat` | the picture's prompt |
+| `denoise_steps` | whole number, at least 0 | `0` | denoising steps of the picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the picture in pixels (0 = the model's own) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of the picture |
+| `record` | text | blank | denoising steps to measure at (blank = 4 spread over the run) |
 | `use_stack` | yes/no | no |  |
 
 **Returns**
@@ -5861,9 +5879,9 @@ r = iwb.run("perturb_landscape", layers="14", d1="random:0", d2="random:1", alph
 
 ### `weight_direction`: Make weight direction
 
-**In the app:** Weights > Make weight direction · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Weights > Make weight direction · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** For each chosen layer it builds a direction for every weight tensor of that decoder layer from the spec: random Gaussian values, the difference to another checkpoint (model:), the gradient of the probe loss (grad:, which runs the model), a saved direction (wdir:), or a LoRA's merged change (lora:). The norm setting is applied: none keeps the real size, and filter rescales each tensor to its own weight norm. All layers are saved together in one wdir artifact, and layers that were not saved are rebuilt from the saved recipe later. It also reports each tensor's size relative to the layer's weights.
+**What it does.** For each chosen layer it builds a direction for every weight tensor of that decoder layer from the spec: random Gaussian values, the difference to another checkpoint (model:), the gradient of the probe loss (grad:, which runs the model), a saved direction (wdir:), or a LoRA's merged change (lora:). The norm setting is applied: none keeps the real size, and filter rescales each tensor to its own weight norm. All layers are saved together in one wdir artifact, and layers that were not saved are rebuilt from the saved recipe later. It also reports each tensor's size relative to the layer's weights. On image models a layer is a UNet unit or a transformer block (blank = the middle one). Sources: random, model:<diffusers model or model file>, wdir:, and on UNets grad or grad:<dataset>: the gradient of the prediction's strength <new, old> / |old|^2 over up to 4 prompts. The default is random:0. Compressed weights are unpacked one tensor at a time.
 
 **When to use it**
 
@@ -5877,8 +5895,14 @@ Heatmap of |delta|/|W| per tensor type and layer, and the mean per layer. Values
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
+| `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
+| `record` | text | blank | denoising steps to look at, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
 | `source` | text | `model:Qwen/Qwen3-0.6B-Base` | random[:seed] \| model:&lt;hf id or folder> \| wdir:&lt;artifact id> \| grad:&lt;probe dataset> \| lora:&lt;id> Dropdown, filled from saved weight directions; the app fills the first one in when the field is empty. |
-| `layers` | text | `all` | layers stored now ('all' \| '10-20' \| '3'); any other layer is rebuilt from the same recipe when used |
+| `layers` | text | `all` | layers stored now ('all' \| '10-20' \| '3'); any other layer is rebuilt from the same recipe when used (image models: blank = the middle one) |
+| `prompts` | text | `a photo of a cat a photo of a dog` | prompts of a grad direction on an image UNet, one per line (the first 4) |
 | `norm` | one of: filter, none, unit | `none` |  |
 | `name` | text | blank |  |
 
@@ -5907,9 +5931,9 @@ r = iwb.run("weight_direction", source="random:0", layers="14", norm="none")
 
 ### `weight_compare`: Compare weight directions
 
-**In the app:** Weights > Compare weight directions · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Weights > Compare weight directions · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** For each layer in the list it builds each direction with the same specs as weight_direction. For every pair of directions it computes the cosine similarity over all tensors of that layer, flattened together. Random pairs give values near 0. The output is a heatmap of pairs by layer and a line plot. With detail_layer set it also gives the cosine of each tensor at that layer.
+**What it does.** For each layer in the list it builds each direction with the same specs as weight_direction. For every pair of directions it computes the cosine similarity over all tensors of that layer, flattened together. Random pairs give values near 0. The output is a heatmap of pairs by layer and a line plot. With detail_layer set it also gives the cosine of each tensor at that layer. On image models it compares units or blocks (blank = 4 spread over the model), by default two random directions; lora: directions are not read there.
 
 **When to use it**
 
@@ -5923,8 +5947,14 @@ Heatmap and lines of cosine per pair and layer. 1 = same direction, 0 = unrelate
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
+| `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
+| `record` | text | blank | denoising steps to look at, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
 | `directions` | text | `model:Qwen/Qwen3-0.6B-Base grad:probe_words random:0` | one weight direction per line (random[:seed] \| model:&lt;hf id or folder> \| wdir:&lt;artifact id> \| grad:&lt;probe dataset> \| lora:&lt;id>) |
-| `layers` | text | `0,4,8,12,16,20,24,27` |  |
+| `layers` | text | `0,4,8,12,16,20,24,27` | image models: blank = 4 spread over the model |
+| `prompts` | text | `a photo of a cat a photo of a dog` | prompts of a grad direction on an image UNet, one per line (the first 4) |
 | `detail_layer` | whole number | `-1` | also show per-tensor cosines at this layer (-1 = off) |
 
 **Returns**
@@ -5953,9 +5983,9 @@ r = iwb.run("weight_compare", directions="random:0\nrandom:1", layers="14")
 
 ### `weight_diff`: Weight diff vs another checkpoint
 
-**In the app:** Weights > Weight diff vs another checkpoint · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Weights > Weight diff vs another checkpoint · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** For every decoder layer it reads that layer's tensors from the other checkpoint (streamed from its safetensors files) and compares them with the loaded model's own weights. For each tensor it computes the norm of the difference divided by the norm of the loaded weight. It reports the relative change over layers and tensor types, the mean per layer, the mean per tensor type, and the ten largest changes. The other checkpoint is downloaded when it is not in the cache. It needs the same architecture.
+**What it does.** For every decoder layer it reads that layer's tensors from the other checkpoint (streamed from its safetensors files) and compares them with the loaded model's own weights. For each tensor it computes the norm of the difference divided by the norm of the loaded weight. It reports the relative change over layers and tensor types, the mean per layer, the mean per tensor type, and the ten largest changes. The other checkpoint is downloaded when it is not in the cache. It needs the same architecture. On image models name another checkpoint of the same model in other: a diffusers model for a UNet, a model file for a transformer. Compressed weights are unpacked tensor by tensor and compared without LoRAs; nothing is written back.
 
 **When to use it**
 
@@ -5969,7 +5999,7 @@ Heatmap of relative change (layers x tensor types), per-layer mean and per-tenso
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
-| `other` | text | `Qwen/Qwen3-0.6B-Base` | HF id / link / folder of a checkpoint with the same architecture |
+| `other` | text | `Qwen/Qwen3-0.6B-Base` | HF id / link / folder of a checkpoint with the same architecture (image UNet: a diffusers model; transformer: a model file) |
 
 **Returns**
 

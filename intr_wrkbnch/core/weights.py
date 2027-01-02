@@ -168,10 +168,11 @@ def lora_delta(aid: int, layer: int) -> dict[str, torch.Tensor]:
     return d[layer]
 
 
-def normalise(d: dict[str, torch.Tensor], layer: int, how: str) -> dict[str, torch.Tensor]:
+def normalise(d: dict[str, torch.Tensor], layer: int, how: str, params: dict | None = None) -> dict[str, torch.Tensor]:
+    """params: the layer's weights when they are not its parameters (a compressed transformer)."""
     if how == "none":
         return d
-    params = layer_params(layer)
+    params = params or layer_params(layer)
     out = {}
     for k, v in d.items():
         v = v / v.norm().clamp(min=1e-12)

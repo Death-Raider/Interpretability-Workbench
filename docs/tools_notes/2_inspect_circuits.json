@@ -339,7 +339,7 @@
     "needs": "Finished runs of layer_trajectory_3d, patch_trajectory or logit_lens. Take the run ids from the run log."
   },
   "perturb_landscape": {
-    "does": "For one decoder layer at a time it sets the weights to W0 + a*d1 + b*d2 over a grid of a and b values. Each direction is normalised by the norm setting, and d2 is made orthogonal to d1 when orthogonalise is on. At each grid point it scores every probe row with the chosen metric (first-token probability, sequence log-probability, or KL from the unperturbed model at the answer position), then averages per category. The weights are restored after each layer, and a final check compares the log-probabilities with the start (the drift should be 0).",
+    "does": "For one decoder layer at a time it sets the weights to W0 + a*d1 + b*d2 over a grid of a and b values. Each direction is normalised by the norm setting, and d2 is made orthogonal to d1 when orthogonalise is on. At each grid point it scores every probe row with the chosen metric (first-token probability, sequence log-probability, or KL from the unperturbed model at the answer position), then averages per category. The weights are restored after each layer, and a final check compares the log-probabilities with the start (the drift should be 0). On image UNets: the units in layers (blank = the middle one) move together along d1 and d2 in one grid (default 5x5, -0.2 to 0.2). The height is the change of the prediction at the recorded steps of one picture, on the latents the unchanged model had there. Pictures are drawn at the corners and the centre. The weights are restored exactly, also after an error or a cancel. Not available on compressed transformers.",
     "returns": {
       "text": "Number of probes, grid size, time taken, the unperturbed value per category, and notes: cosine of d1 and d2 before orthogonalising, |d1| relative to the layer, and the restore check.",
       "plots": "With d2: per layer, one 3D surface of the mean over all probes and one heatmap per category. Without d2 (1-D sweep): per layer, one line plot along d1 with one line per category and one for all.",
@@ -360,7 +360,7 @@
     "needs": "A loaded model. probe_words is built in."
   },
   "weight_direction": {
-    "does": "For each chosen layer it builds a direction for every weight tensor of that decoder layer from the spec: random Gaussian values, the difference to another checkpoint (model:), the gradient of the probe loss (grad:, which runs the model), a saved direction (wdir:), or a LoRA's merged change (lora:). The norm setting is applied: none keeps the real size, and filter rescales each tensor to its own weight norm. All layers are saved together in one wdir artifact, and layers that were not saved are rebuilt from the saved recipe later. It also reports each tensor's size relative to the layer's weights.",
+    "does": "For each chosen layer it builds a direction for every weight tensor of that decoder layer from the spec: random Gaussian values, the difference to another checkpoint (model:), the gradient of the probe loss (grad:, which runs the model), a saved direction (wdir:), or a LoRA's merged change (lora:). The norm setting is applied: none keeps the real size, and filter rescales each tensor to its own weight norm. All layers are saved together in one wdir artifact, and layers that were not saved are rebuilt from the saved recipe later. It also reports each tensor's size relative to the layer's weights. On image models a layer is a UNet unit or a transformer block (blank = the middle one). Sources: random, model:<diffusers model or model file>, wdir:, and on UNets grad or grad:<dataset>: the gradient of the prediction's strength <new, old> / |old|^2 over up to 4 prompts. The default is random:0. Compressed weights are unpacked one tensor at a time.",
     "returns": {
       "text": "The saved artifact id and name, and the number of layers.",
       "plots": "1. Heatmap of the relative size (|delta| / |W|) per tensor and layer. 2. Line of the mean relative size per layer.",
@@ -377,7 +377,7 @@
     "needs": "Only for model:, grad:, wdir: and lora: sources: the checkpoint, probe dataset, saved artifact or LoRA they name. random needs nothing."
   },
   "weight_compare": {
-    "does": "For each layer in the list it builds each direction with the same specs as weight_direction. For every pair of directions it computes the cosine similarity over all tensors of that layer, flattened together. Random pairs give values near 0. The output is a heatmap of pairs by layer and a line plot. With detail_layer set it also gives the cosine of each tensor at that layer.",
+    "does": "For each layer in the list it builds each direction with the same specs as weight_direction. For every pair of directions it computes the cosine similarity over all tensors of that layer, flattened together. Random pairs give values near 0. The output is a heatmap of pairs by layer and a line plot. With detail_layer set it also gives the cosine of each tensor at that layer. On image models it compares units or blocks (blank = 4 spread over the model), by default two random directions; lora: directions are not read there.",
     "returns": {
       "text": "A one-line explanation that random pairs sit near 0.",
       "table": "Only with detail_layer: one row per pair, with the cosine of each tensor at that layer.",
@@ -393,7 +393,7 @@
     "needs": "At least two direction specs. random needs nothing; other specs need the checkpoint, saved wdir, LoRA or probe set they name."
   },
   "weight_diff": {
-    "does": "For every decoder layer it reads that layer's tensors from the other checkpoint (streamed from its safetensors files) and compares them with the loaded model's own weights. For each tensor it computes the norm of the difference divided by the norm of the loaded weight. It reports the relative change over layers and tensor types, the mean per layer, the mean per tensor type, and the ten largest changes. The other checkpoint is downloaded when it is not in the cache. It needs the same architecture.",
+    "does": "For every decoder layer it reads that layer's tensors from the other checkpoint (streamed from its safetensors files) and compares them with the loaded model's own weights. For each tensor it computes the norm of the difference divided by the norm of the loaded weight. It reports the relative change over layers and tensor types, the mean per layer, the mean per tensor type, and the ten largest changes. The other checkpoint is downloaded when it is not in the cache. It needs the same architecture. On image models name another checkpoint of the same model in other: a diffusers model for a UNet, a model file for a transformer. Compressed weights are unpacked tensor by tensor and compared without LoRAs; nothing is written back.",
     "returns": {
       "text": "The ten largest changes (layer, tensor, relative change).",
       "plots": "1. Heatmap of relative change (rows layer, columns tensor type). 2. Line of the mean change per layer. 3. Bar chart of the mean change per tensor type.",

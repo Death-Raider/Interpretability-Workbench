@@ -1059,7 +1059,10 @@ HELP["perturb_landscape"] = r"""
 
 **When to use it**
 - Is the model sitting in a flat or sharp region in the direction a fine-tune moved it? How does a LoRA direction compare with a random one?
-- """ + _WDIR + r"""
+-
+
+**On image models.** On image UNets: the units in layers (blank = the middle one) move together along d1 and d2 in one grid (default 5x5, -0.2 to 0.2). The height is the change of the prediction at the recorded steps of one picture, on the latents the unchanged model had there. Pictures are drawn at the corners and the centre. The weights are restored exactly, also after an error or a cancel. Not available on compressed transformers.
+""" + _WDIR + r"""
 
 **Inputs that matter**
 - `layers`: one grid per layer. `14` to start.
@@ -1078,6 +1081,8 @@ HELP["perturb_landscape"] = r"""
 
 HELP["weight_direction"] = r"""
 **What it does.** Builds a weight direction from a source and saves it as a **wdir** artifact, with a plot of how large it is relative to each layer's weights.
+
+**On image models.** On image models a layer is a UNet unit or a transformer block (blank = the middle one). Sources: random, model:<diffusers model or model file>, wdir:, and on UNets grad or grad:<dataset>: the gradient of the prediction's strength `<new, old> / |old|^2` over up to 4 prompts. The default is random:0. Compressed weights are unpacked one tensor at a time.
 """ + "\n**Background.** " + _WDIR + r"""
 
 **When to use it**
@@ -1094,6 +1099,8 @@ HELP["weight_direction"] = r"""
 
 HELP["weight_compare"] = r"""
 **What it does.** Computes the cosine similarity between weight directions, per layer: do two trained changes point the same way in weight space?
+
+**On image models.** On image models it compares units or blocks (blank = 4 spread over the model), by default two random directions; lora: directions are not read there.
 """ + "\n**Background.** " + _WDIR + r"""
 
 **When to use it**
@@ -1118,6 +1125,8 @@ HELP["weight_diff"] = r"""
 
 **How to read the output.** Heatmap of relative change (layers x tensor types), per-layer mean and per-tensor-type mean, and the ten largest changes in the text. Qwen3-0.6B Base vs Instruct: the biggest changes are `self_attn.k_proj` and `mlp.gate_proj` in layers 15-19, about 18-19 percent (L17 k_proj 18.8 percent). A uniform small change would suggest light fine-tuning; concentrated changes suggest where behaviour was moved.
 
+**On image models.** On image models name another checkpoint of the same model in other: a diffusers model for a UNet, a model file for a transformer. Compressed weights are unpacked tensor by tensor and compared without LoRAs; nothing is written back.
+
 **Next step.** `weight_direction` with `model:<same checkpoint>`, `perturb_landscape`.
 """
 
@@ -1139,6 +1148,8 @@ HELP["snapshot"] = r"""
 
 **Pitfall.** Mean-pooled snapshots cannot see a steering edit that adds the same vector at every position (centering removes it).
 
+**On image models.** On image models: one picture per line of prompts (seed + line number). It stores, for every layer, the mean over places at each recorded step (layers keep their own width), and the model's prediction there.
+
 **Next step.** `compare_snapshots`, `direction_transfer`, `activation_pca_3d` (with `snapshot`).
 """
 
@@ -1159,6 +1170,8 @@ HELP["compare_snapshots"] = r"""
 - With probe snapshots: per category, mean target probability in A and B, mean |dP| and an approximate KL (both distributions renormalised on the overlap of their top-50 tokens, so only indicative). Instruct raised knowledge probes from 0.41 to 0.61 and reasoning from 0.38 to 0.53.
 - Comparing a snapshot with itself gives 1.000 everywhere (sanity check).
 
+**On image models.** Image snapshots: CKA over the prompts (at least 3) between all layers, widths may differ; the recorded steps are side by side, or one each with step_a and step_b (the same snapshot twice compares two steps of one run). It also gives the change of the prediction of B against A.
+
 **Next step.** `direction_transfer` to carry a vector across, `weight_diff`, `train_crosscoder` for feature-level differences.
 """
 
@@ -1178,6 +1191,8 @@ HELP["direction_transfer"] = r"""
 - With contrast snapshots: cosine between the mapped vector and B's own mean(a) - mean(b), compared with the same cosine in A. If the two are similar the transfer worked.
 
 **Pitfall.** A high R2 between two very similar models (Base/Instruct) says little about transfer to a different architecture.
+
+**On image models.** Image snapshots: rows are prompt x recorded step, whole prompts are held out, layer_a -1 = the layer the vector was made at, and the saved vector carries its layer and site.
 
 **Next step.** `stack_add` with the new vector and check with `generate`.
 """
@@ -2140,6 +2155,8 @@ HELP["rotation_spheres"] = r"""
 
 **How to read it.** theta near 180 degrees = that plane is reflected through, near 0 = untouched. The sphere dots are normalised, so only direction inside the subspace is shown; the share of the state's norm that lies in the subspace is reported in the expanded view (it is small for d = 1024: one plane is a tiny slice of the state).
 
+**On image models.** For a rotation of an image model, load that model: the pictures are made again from the saved settings.
+
 **Next step.** Open the rotation in the 3D scene and click a sphere.
 """
 
@@ -2170,6 +2187,8 @@ HELP["fit_rotation"] = r"""
 **Expanded form.** Click a sphere (or the inspector's expand button) for the big inspector: the FULL d x d matrix on a canvas (R or R - I, grey = 0, blue negative, orange positive, colour bar, wheel zoom, drag pan, hover reads row / column / value), the sphere view of any plane (slider from most to least rotated, decoded tokens of u, v, w, optional 4D view of two planes as a double rotation under stereographic projection), and below them the pooled views: heatmap with a block size, angle histogram, metrics with baselines, match over layers, decoded directions, patch result and "compare two layers" (R_l^T R_k = identity where the layers rotate alike).
 
 **Pitfall.** With fewer samples than d_model the SVD only fixes R on the span of the data; the rest is completed as close to the identity as possible, so the map is honest outside the data (it leaves those directions alone). Memory: fitting runs on CPU in float32 (about 4 MB per layer for d = 1024).
+
+**On image models.** On image models rows are places of pictures. Version A makes one picture per line of prompts; both sides are read on the same latents. model_b defaults to current (the Stack and LoRAs as set), model:<checkpoint> swaps the weights and puts them back. adjacent_layers needs the same width and grid. The patch test is the change of B's prediction when A's rotated activations (or A's as they are) replace B's at one layer. Axes are not decoded into words.
 
 **Next step.** `crosscoder_features` for what differs between the models; `activation_patching` at the layer where the identity baseline stops working.
 """

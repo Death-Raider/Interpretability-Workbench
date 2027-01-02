@@ -26,6 +26,7 @@ from ..core.picture_form import KINDS, LM, PICTURE, _PictureIn
 from ..core.registry import tool
 from ..core.session import SESSION
 from ..core.vectors import load_vector, save_vector
+from . import compare_pictures as CP
 from . import view_pictures as VP
 from .stack import parse_layers
 
@@ -148,25 +149,34 @@ def _need_same_texts(A: dict, B: dict):
 
 
 def _pool(snap: dict, pooling: str) -> torch.Tensor:
+    if snap.get("picture"):
+        raise ValueError(f"snapshot #{snap['id']} is of an image model: load that model for activation_pca_3d without a snapshot")
     return snap[pooling]          # (N, L, d) fp16
 
 
 # =====================================================================================
 # 1. snapshot
 # =====================================================================================
-class SnapIn(BaseModel):
-    dataset: str = Field("probe_words", json_schema_extra={"choices": "datasets"})
-    max_texts: int = 200
-    max_length: int = 64
+class SnapIn(_PictureIn):
+    dataset: str = Field("probe_words", json_schema_extra={"choices": "datasets", **LM})
+    max_texts: int = Field(200, json_schema_extra=LM)
+    max_length: int = Field(64, json_schema_extra=LM)
+    prompts: str = Field("a photo of a cat\na photo of a dog\na red car on a road\na house in the snow\n"
+                         "a bowl of fruit\na portrait of an old man\na mountain lake\na city street at night",
+                         description="one prompt per line, one picture each (an UNet without a prompt: one picture per line)",
+                         json_schema_extra={"multiline": True, **PICTURE})
     use_stack: bool = Field(False, description="apply the intervention stack while taking the snapshot")
     name: str = "snapshot"
 
 
 @tool("snapshot", "Compare", "Snapshot model on a dataset",
       "Store per-text mean/last residuals at every layer (+ next-token behaviour for probe sets) so another "
-      "model can be compared later.", SnapIn, long=True)
+      "model can be compared later. Image models: per prompt the mean over places of every layer at the recorded steps, "
+      "plus the prediction.", SnapIn, long=True, kinds=KINDS)
 def snapshot(inp: SnapIn, ctx):
     SESSION.require()
+    if PA.is_picture_model():
+        return CP.snapshot(inp, ctx)
     kind, items = _items(inp.dataset, inp.max_texts)
     texts = [i["text"] for i in items]
     L = SESSION.n_layers
@@ -236,16 +246,22 @@ def linear_cka(XA: torch.Tensor, XB: torch.Tensor, standardize: bool = False) ->
 class CmpIn(BaseModel):
     snapshot_a: int = Field(..., json_schema_extra={"choices": "artifacts:snapshot"})
     snapshot_b: int = Field(..., json_schema_extra={"choices": "artifacts:snapshot"})
-    pooling: Literal["mean", "last"] = "mean"
+    pooling: Literal["mean", "last"] = Field("mean", json_schema_extra=LM)
     standardize: bool = Field(True, description="z-score each dimension before CKA; without it a few massive "
                                                 "outlier dims make every layer pair look ~0.98 similar")
+    step_a: str = Field("", description="image snapshots: one recorded denoising step of A (blank = all of them)",
+                        json_schema_extra=PICTURE)
+    step_b: str = Field("", description="image snapshots: one recorded denoising step of B (blank = all of them)",
+                        json_schema_extra=PICTURE)
 
 
 @tool("compare_snapshots", "Compare", "Compare two snapshots",
       "Linear CKA between all layer pairs of two snapshots (+ probe behaviour deltas when both are probe snapshots).",
-      CmpIn)
+      CmpIn, kinds=KINDS)
 def compare_snapshots(inp: CmpIn, ctx):
     A, B = load_snap(inp.snapshot_a), load_snap(inp.snapshot_b)
+    if A.get("picture") or B.get("picture"):
+        return CP.compare_snapshots(inp, A, B)
     _need_same_texts(A, B)
     cka = linear_cka(_pool(A, inp.pooling), _pool(B, inp.pooling), inp.standardize)
     LA, LB = cka.shape
@@ -342,18 +358,21 @@ class XferIn(BaseModel):
     snapshot_a: int = Field(..., json_schema_extra={"choices": "artifacts:snapshot"})
     snapshot_b: int = Field(..., json_schema_extra={"choices": "artifacts:snapshot"})
     vector: int = Field(..., description="vector artifact in A's space", json_schema_extra={"choices": "artifacts:vector"})
-    layer_a: int = 14
-    layer_b: int = 14
-    pooling: Literal["mean", "last"] = "mean"
+    layer_a: int = Field(14, description="image snapshots: -1 = the layer the vector was made at",
+                         json_schema_extra={"picture_default": -1})
+    layer_b: int = Field(14, description="image snapshots: -1 = the same as layer_a", json_schema_extra={"picture_default": -1})
+    pooling: Literal["mean", "last"] = Field("mean", json_schema_extra=LM)
     lam: float = Field(1e-2, description="ridge lambda, relative to the mean diagonal of the Gram matrix of A")
     name: str = ""
 
 
 @tool("direction_transfer", "Compare", "Transfer a direction between models",
       "Fit a ridge linear map from model A's residuals to model B's (on two snapshots), map a vector into B's "
-      "space and save it as a new vector.", XferIn)
+      "space and save it as a new vector.", XferIn, kinds=KINDS)
 def direction_transfer(inp: XferIn, ctx):
     A, B = load_snap(inp.snapshot_a), load_snap(inp.snapshot_b)
+    if A.get("picture") or B.get("picture"):
+        return CP.direction_transfer(inp, A, B)
     _need_same_texts(A, B)
     for s, l, tag in ((A, inp.layer_a, "A"), (B, inp.layer_b, "B")):
         if not 0 <= l < s["n_layers"]:
