@@ -3243,6 +3243,10 @@ export function initScene(el) {
     const wasComp = lastLevel === 'component', fromHome = lastLevel === 'model' && st.view.level === 'layer' && camera.position.clone().sub(controls.target).normalize().angleTo(homeDir()) < .05; lastLevel = st.view.level;
     if (needsBuild) build(); else { updateCtl(); applyLevel(); }
     frameView(st.view.level === 'component' && !wasComp && childFrame ? DIRC.clone() : fromHome ? DIR0.clone() : null);
+    if (st.view.level === 'component') {                  // its window opens a moment later: fit the block beside it, unless the user has taken the camera
+      const windows = () => document.querySelectorAll('.insp').length; let n = windows();
+      for (const ms of [200, 600, 1200]) setTimeout(() => { if (st.view.level === 'component' && camTouch <= framedAt && windows() !== n) { n = windows(); frameView(DIRC.clone()); } }, ms);
+    }
   }
   new ResizeObserver(() => {
     const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return;

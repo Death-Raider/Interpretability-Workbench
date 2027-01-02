@@ -4,10 +4,6 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
-### Fixed
-
-- Image transformers: "Residuals" works. After every block it shows the stream at one square of the picture or one picked word (`/api/dit/resid`). A block's view no longer draws a bare bar under the blocks, the card of the closer views has both pictures and a heading and leaves out the chat template's tokens, and fewer labels lie on each other. Video models keep the button dimmed.
-
 ## [2.1.0] - 2027-01-02
 
 The tools for language models work on UNets and image transformers. Language models behave as before. See `docs/IMAGE_TOOLS.md`.
@@ -38,6 +34,11 @@ Also on language models:
 - Forms show only the fields that fit the loaded model, and layer defaults that exist in it.
 - `train_vae` and `vae_size_sweep` on a text-guided UNet learn from pictures of the dataset's prompts. Before, they used pictures made without a prompt. New fields: `denoise_steps`, `size`, `guidance`, `record`.
 - On image models, `iwb.run` uses the same defaults as the forms, and dataset fields default to the new built-in `picture_prompts`.
+
+### Fixed
+
+- Image transformers: "Residuals" works. After every block it shows the stream at one square of the picture or one picked word (`/api/dit/resid`). A block's view no longer draws a bare bar under the blocks, the card of the closer views has both pictures and a heading and leaves out the chat template's tokens, and fewer labels lie on each other. Video models keep the button dimmed.
+- A block opens with one click or two and fills the view; its window has "Switch this MLP / attention off" at the top, which acts at once; clicking a block in the Model view goes to that block.
 
 ## [2.0.0] - 2027-01-02
 
