@@ -4,6 +4,8 @@ denoise       final pictures, with and without the Stack
 step_lens     the noisy picture and the predicted clean picture at a few steps
 feature_maps  the strongest channels of one site of one unit at one step
 block_scan    switch every unit off in each group of steps and measure how much the final picture changes
+
+On a text-guided UNet they run under the prompt of the last run (without one: a default prompt).
 """
 from __future__ import annotations
 
@@ -46,6 +48,10 @@ def _sample(ctx, desc: str | None, **kw):
         n = kw.get("n", 1)
         raise RuntimeError(f"out of GPU memory with {n} picture(s) at once: " +
                            ("lower n_images" if n > 1 else "free GPU memory or load the model on the CPU")) from e
+
+
+def _prompted(run: D.Run) -> str:
+    return "" if run.prompt is None else f' Prompt "{run.prompt}", guidance {run.guidance:g}.'
 
 
 def _rms(a: torch.Tensor) -> float:
@@ -91,18 +97,19 @@ def denoise(inp: DenoiseIn, ctx):
     kw = dict(seed=inp.seed, steps=inp.steps, n=inp.n_images, scheduler=inp.scheduler)
     plain = _sample(ctx, "denoise (plain)", use_stack=False, **kw) if edits and inp.compare_stack else None
     run = _sample(ctx, "denoise", use_stack=True, keep=True, **kw)      # last: the kept run is the one with the Stack
-    final = run.xs[-1]
+    final = D.pictures(run.xs[-1])
+    base = None if plain is None else D.pictures(plain.xs[-1])
     plots = [_picture(_strip(final), f"with the Stack ({edits} edit{'s' * (edits != 1)})" if edits else "result")]
     text = f"{inp.n_images} picture(s), seed {inp.seed}, {inp.steps} {inp.scheduler} steps, {time.time() - t0:.1f} s."
     data = {"seed": inp.seed, "steps": inp.steps, "scheduler": inp.scheduler, "n_images": inp.n_images,
             "stack_edits": edits, "timesteps": run.timesteps}
     rows = None
     if plain is not None:
-        diff = (final - plain.xs[-1]).abs()
+        diff = (final - base).abs()
         top = float(diff.max())
-        plots += [_picture(_strip(plain.xs[-1]), "plain (no Stack)"),
+        plots += [_picture(_strip(base), "plain (no Stack)"),
                   _picture(_strip(diff / max(top, 1e-8) * 2 - 1), f"|difference| (brightest = {top:.3g})")]
-        each = [_rms(final[i] - plain.xs[-1][i]) for i in range(inp.n_images)]
+        each = [_rms(final[i] - base[i]) for i in range(inp.n_images)]
         data["rms_difference"], data["rms_per_image"] = _rms(diff), each
         text += f" RMS difference from the plain pictures: {data['rms_difference']:.4g} (pixels run from -1 to 1)."
         rows = [[i, round(v, 5)] for i, v in enumerate(each)]
@@ -110,7 +117,7 @@ def denoise(inp: DenoiseIn, ctx):
         text += f" The Stack's {edits} edit(s) are on; compare_stack is off, so there is no plain picture."
     else:
         text += " No active Stack item: this is the plain model."
-    res = {"text": text, "plots": plots, "data": data}
+    res = {"text": text + _prompted(run), "plots": plots, "data": data}
     if rows:
         res["table"] = P.table(["image", "rms difference"], rows)
     return res
@@ -140,14 +147,16 @@ def step_lens(inp: StepLensIn, ctx):
     plots, curves = [], {}
     for name, r in runs.items():
         tag = f", {name}" if edits else ""
-        plots.append(_picture(_strip(r.xs[picks, 0], len(picks)), f"x: noisy picture going into each step{tag}"))
-        plots.append(_picture(_strip(r.x0s[picks, 0], len(picks)), f"x0: predicted clean picture{tag}"))
+        plots.append(_picture(_strip(D.pictures(r.xs[picks, 0]), len(picks)), f"x: noisy picture going into each step{tag}"))
+        plots.append(_picture(_strip(D.pictures(r.x0s[picks, 0]), len(picks)), f"x0: predicted clean picture{tag}"))
         curves[name] = [_rms(r.x0s[s] - r.xs[-1]) for s in range(S)]
     line = P.lines(curves, x=list(range(S)), title="How far each prediction is from the final picture",
                    xlabel="step", ylabel="rms difference")
     rows = [[s, first.timesteps[s]] + [round(c[s], 5) for c in curves.values()] for s in picks]
     text = (f"Steps {', '.join(map(str, picks))} of {S} (left to right), seed {inp.seed}, {inp.scheduler}. "
             "Step 0 is the noisiest.")
+    if first.prompt is not None:
+        text += _prompted(first) + " Distances are between latents."
     return {"text": text, "plots": plots + [line],
             "table": P.table(["step", "t"] + [f"rms to final ({n})" for n in curves], rows),
             "data": {"steps_shown": picks, "timesteps": first.timesteps, "rms_to_final": curves}}
@@ -157,8 +166,10 @@ def step_lens(inp: StepLensIn, ctx):
 class MapsIn(BaseModel):
     layer: int = Field(0, description="unit number, as in the model view (0 = first; -1 = last)",
                        json_schema_extra={"choices": "layers"})
-    site: Literal["block_out", "block_in", "res_out", "res_neurons", "attn_out", "attn_heads", "skip_in"] = Field(
-        "block_out", description="where in the unit to read. attn_* only on units with attention, skip_in only on up "
+    site: Literal["block_out", "block_in", "res_out", "res_neurons", "attn_out", "attn_heads", "skip_in", "cross_out",
+                  "ff_out"] = Field(
+        "block_out", description="where in the unit to read. attn_* only on units with attention (cross_out and ff_out: "
+                                 "text-guided UNets), skip_in only on up "
                                  "units; samplers have block_in and block_out only")
     step: int = Field(0, description="denoising step of the last run (0 = noisiest; -1 = the last). "
                                      "Without a run yet, one with the default settings is made first")
@@ -263,7 +274,8 @@ def block_scan(inp: ScanIn, ctx):
     groups = [g.tolist() for g in np.array_split(np.arange(inp.steps), inp.step_groups)]
     names = [str(g[0]) if len(g) == 1 else f"{g[0]}-{g[-1]}" for g in groups]
     kw = dict(seed=inp.seed, steps=inp.steps, n=1, scheduler=inp.scheduler, use_stack=True)
-    base = _sample(ctx, "block scan: base run", **kw).xs[-1]
+    run = _sample(ctx, "block scan: base run", **kw)
+    base = run.xs[-1]
     values = [[0.0] * len(groups) for _ in used]
     cells = [(a, b) for a in range(len(used)) for b in range(len(groups))]
     t0 = time.time()
@@ -282,7 +294,8 @@ def block_scan(inp: ScanIn, ctx):
     skipped = len(units) - len(used)
     edits = _active()
     text = (f"{len(used)} units x {len(groups)} step groups, seed {inp.seed}, {inp.steps} {inp.scheduler} steps. "
-            f"Largest change: {labels[a]} in steps {names[b]} (rms {values[a][b]:.4g}, pixels run from -1 to 1).")
+            f"Largest change: {labels[a]} in steps {names[b]} (rms {values[a][b]:.4g}, " +
+            ("pixels run from -1 to 1)." if run.prompt is None else f"between latents).{_prompted(run)}"))
     if skipped:
         text += f" {skipped} unit(s) have no {inp.part} part and were skipped."
     if edits:

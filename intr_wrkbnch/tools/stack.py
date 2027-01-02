@@ -16,7 +16,7 @@ from ..core.gen import forward
 from ..core.hooks import DIT_KINDS, Intervention, NO_TEXT_POSITIONS
 from ..core.registry import tool
 from ..core.sae import load_artifact
-from ..core.session import SESSION, UNET_SITES
+from ..core.session import SESSION, TEXT_SITES, UNET_SITES
 from ..core.vectors import load_vector, parse_numbers, resolve_direction
 
 Site = Literal["resid_post", "resid_pre", "attn_out", "mlp_out", "attn_heads", "mlp_neurons",
@@ -149,8 +149,9 @@ class AddIn(BaseModel):
     @field_validator("site")
     @classmethod
     def _known_site(cls, v: str) -> str:
-        if v not in get_args(Site) + UNET_SITES:
-            raise ValueError(f"unknown site {v!r}: one of {', '.join(get_args(Site) + UNET_SITES)}")
+        known = tuple(dict.fromkeys(get_args(Site) + UNET_SITES + TEXT_SITES))
+        if v not in known:
+            raise ValueError(f"unknown site {v!r}: one of {', '.join(known)}")
         return v
 
 

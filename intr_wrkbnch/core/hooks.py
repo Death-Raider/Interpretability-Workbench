@@ -710,7 +710,7 @@ class HookManager:
         """block = resnet and attention add nothing (the shortcut still runs); mlp = the resnet part; attn."""
         u = self.s.layers[layer]
         res = u.resnet.conv2 if hasattr(u, "resnet") else None
-        att = u.attn_proj if hasattr(u, "attn") else None
+        att = (u.attn_proj if part == "attn" else u.all_attn_proj) if hasattr(u, "attn") else None      # attn: attn1 only
         mods = {"block": [res, att], "attn": [att], "mlp": [res]}[part]
         mods = [m for m in mods if m is not None]
         if not mods:

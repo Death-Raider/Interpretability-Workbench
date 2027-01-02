@@ -29,7 +29,7 @@ from .core import lora as _lora
 from .tools import modelfile_tools as _mft
 from .core.hooks import STACK
 from .core.registry import JOBS, TOOLS, get_run, run_tool
-from .core.session import SESSION, UNET_SITES
+from .core.session import SESSION, TEXT_SITES, UNET_SITES
 
 import json as _json
 import math as _math
@@ -1252,7 +1252,8 @@ def diffusion_frame(step: int = 0, which: str = "x", i: int = 0):
     frames = run.xs if which == "x" else run.x0s
     if not (0 <= step < len(frames) and 0 <= i < run.n):
         raise HTTPException(400, f"step must be 0..{len(frames) - 1} and i 0..{run.n - 1}")
-    return Response(diffusion.png_bytes(diffusion.to_uint8(frames[step, i])), media_type="image/png",
+    picture = diffusion.pictures(frames[step, i:i + 1])[0]
+    return Response(diffusion.png_bytes(diffusion.to_uint8(picture)), media_type="image/png",
                     headers={"Cache-Control": "no-store"})
 
 
@@ -1608,7 +1609,7 @@ def choices(kind: str):
     if kind == "sites":
         if SESSION.kind == "image_vae":                  # no skip connections
             return [{"value": s, "label": s} for s in UNET_SITES if s != "skip_in"]
-        sites = UNET_SITES if SESSION.kind == "unet" else ("resid_post", "resid_pre", "attn_out", "mlp_out", "attn_heads", "mlp_neurons")
+        sites = UNET_SITES + (TEXT_SITES if SESSION.is_text else ()) if SESSION.kind == "unet" else ("resid_post", "resid_pre", "attn_out", "mlp_out", "attn_heads", "mlp_neurons")
         return [{"value": s, "label": s} for s in sites]
     if kind == "sites:transcoder":
         sites = ["resid_pre", "attn_out", "mlp_in", "mlp_out", "resid_post"]

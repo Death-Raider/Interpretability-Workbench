@@ -25,7 +25,8 @@ def picture(plot):
 def test_registered():
     for name in ("text_to_image", "dit_step_lens", "word_maps", "dit_block_scan"):
         spec = registry.TOOLS[name]
-        assert spec.group == "Text to image" and spec.kinds == ("dit",) and spec.long
+        kinds = ("dit",) if name == "dit_block_scan" else ("dit", "unet")        # the others also take text UNets
+        assert spec.group == "Text to image" and spec.kinds == kinds and spec.long
 
 
 def test_text_to_image(loaded):
