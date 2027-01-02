@@ -521,7 +521,8 @@ export function initScene(el) {
   /** One full architecture (main, or a ghost column for another model/condition). */
   function buildArch(zc, ghost, name) {
     const n = nL(), x0 = -7, x1 = xEnd() + 8;
-    const tb = box((x0 + x1) / 2, 0, zc, x1 - x0, .7, STREAM.z * 2, C.stream, {ghost}); if (!ghost) trough = tb;
+    // the stream's floor under a text model's blocks (a measured tube replaces it); on an image transformer it was a bare slab with nothing to say
+    const tb = dit() ? null : box((x0 + x1) / 2, 0, zc, x1 - x0, .7, STREAM.z * 2, C.stream, {ghost}); if (!ghost) trough = tb;
     const s = st.structure;
     const file = isFile();                                            // a view-only file has no embedding, final norm or output head
     const embedName = dit() ? s.embed?.name ?? 'img_in' : 'embed_tokens', headName = dit() ? s.unembed?.name ?? 'proj_out' : 'lm_head';
@@ -558,8 +559,8 @@ export function initScene(el) {
     const every = Math.ceil(n / 10), wide = file ? Math.max(3, ...layers().map(l => blockTag(l.index).length)) / 3 : 1;
     for (const l of layers()) {
       const L = l.index, lay = layout[L];
-      label(new THREE.Vector3((lay.x0 + lay.x1) / 2, 0, STREAM.z + 1.4), Ln(L), {oid: `resid:${L}`, aria: `${Ln(L)}${file ? '' : ' residual stream'} (${l.modules.map(m => m.name).join(', ')})${edits[L] ? (edits[L].cls === 'mixed' ? ', mixed edits' : ', edited') : ''}`, cls: `lay${edits[L] ? ` cl-${edits[L].cls}${edits[L].off ? ' off' : ''}` : ''}`,
-        when: lvl => lvl !== 'model' || L % labStep(every, pxLM / wide) === 0 || edits[L]});
+      label(new THREE.Vector3((lay.x0 + lay.x1) / 2, 0, STREAM.z + 1.4), Ln(L), {prio: dit() ? 2 : undefined, ks: dit() ? [0] : undefined, oid: `resid:${L}`, aria: `${Ln(L)}${file ? '' : ' residual stream'} (${l.modules.map(m => m.name).join(', ')})${edits[L] ? (edits[L].cls === 'mixed' ? ', mixed edits' : ', edited') : ''}`, cls: `lay${edits[L] ? ` cl-${edits[L].cls}${edits[L].off ? ' off' : ''}` : ''}`,
+        when: lvl => !(dit() && lvl === 'component' && bay?.L === L) && (lvl !== 'model' || L % labStep(every, pxLM / wide) === 0 || edits[L])});      // an opened block's title names it
       const moe = l.modules.some(m => m.moe), ed = edits[L];
       const base = ed && !ed.off ? C[ed.cls] : moe ? '#f2a6c8' : '#9fd27a';
       const slab = box((lay.x0 + lay.x1) / 2, 0, 0, SLAB.w, SLAB.h, SLAB.d, new THREE.Color(base).multiplyScalar(.22), {glass: true, tint: new THREE.Color(base).lerp(new THREE.Color('#ffffff'), .15),
@@ -1180,7 +1181,8 @@ export function initScene(el) {
     detail.forEach(o => { o.visible = !model; }); slabs.forEach(o => { o.visible = model; }); if (trough) trough.visible = !model && !troughOff; modelOnly.forEach(o => { o.visible = model; }); sizeOver(model);
     if (fibres) fibres.visible = model; if (expertDots) expertDots.visible = model; if (streamFlow) streamFlow.visible = !model;
     if (playFrame) playFrame.visible = model && !dit();
-    store.sceneExtra?.level(model);
+    store.sceneExtra?.level(model, st.view.level === 'component' ? bay?.L : null);
+    placeResidNote();
     showLegend(); syncPlay();
     startAnim(); requestRender();
   }
@@ -2259,7 +2261,7 @@ export function initScene(el) {
   }
 
   // ---------- build the world (on data changes) and frame the camera (on view changes)
-  let extra = null;                  // what dit.js added around the blocks: {top, boxes}
+  let extra = null, residNote = null;  // what dit.js added around the blocks: {top, boxes}; where its residual line is written
   let legendShow = [], notes = [], childFrame = null, ghostZ = 0, frontZ = 0, laneSlots = {};
   function dispose(o) { o.traverse(c => { c.geos?.forEach(g => g.dispose()); c.geometry?.dispose(); [].concat(c.material || []).forEach(m => { if (m.map && m.map !== _cell) m.map.dispose(); const ut = m.uniforms?.uTex?.value; if (ut) ut.dispose(); m.dispose(); }); }); }
   function build() {
@@ -2276,6 +2278,7 @@ export function initScene(el) {
     buildVision();
     buildFlow();
     paintEdits();
+    residNote = null;
     extra = store.sceneExtra && dit() ? store.sceneExtra.build({world, label, pick, modelOnly, detail, layout, SLAB, STREAM, requestRender, legend: legendShow, xEnd: xEnd(),
       box, frame: frameBox, pose: () => ({t: controls.target.clone(), p: camera.position.clone()}), fly: q => flyTo(q.t, q.p.distanceTo(q.t), q.p.clone().sub(q.t)), rect: id => meshesOf(id).length ? store.anchorOf(id) : null}) : null;
     if (!isFile()) {                                                 // Stack edits, coders, jobs and overlays belong to models that run
@@ -2342,10 +2345,11 @@ export function initScene(el) {
   function placeLabels() {
     const w = stage.clientWidth, h = stage.clientHeight, lvl = st.view.level, v = new THREE.Vector3(), warp = SPLIT.value.z > 0, queue = [], fixed = [], taken = [];
     measurePitch(w, h);
+    const barEnd = dit() ? ctl.getBoundingClientRect().bottom - stage.getBoundingClientRect().top : 0;     // no label under the toolbar
     store.sceneExtra?.frame(camera, w, h);
     for (const l of labels) {
       v.copy(l.p); if (warp) v.x = warpX(v.x); v.project(camera);
-      const vis = v.z < 1 && Math.abs(v.x) < 1.05 && Math.abs(v.y) < 1.05 && l.when(lvl);
+      const vis = v.z < 1 && Math.abs(v.x) < 1.05 && Math.abs(v.y) < 1.05 && l.when(lvl) && !(barEnd && (1 - v.y) / 2 * h < barEnd + 22);
       if (!vis) { l.node.hidden = true; continue; }
       const sx = (v.x + 1) / 2 * w, sy = (1 - v.y) / 2 * h + l.dy;
       if (l.prio == null) { l.node.hidden = false; let cx = sx; if (l.clamp) { if (!l.bw) l.bw = l.node.offsetWidth; cx = Math.max(l.bw / 2 + 4, Math.min(w - l.bw / 2 - 4, sx)); } l.node.style.transform = `translate(${cx.toFixed(1)}px, ${sy.toFixed(1)}px) translate(-50%, ${l.under ? '0' : '-100%'})`; }
@@ -2357,6 +2361,12 @@ export function initScene(el) {
     for (const {l, sx, sy} of fixed) {                              // the labels that never move (L0, V3 ...) are taken ground
       if (!l.bw || !l.bh) { l.bw = l.node.offsetWidth; l.bh = l.node.offsetHeight; }
       const y0 = l.under ? sy : sy - l.bh; taken.push([sx - l.bw / 2, y0, sx + l.bw / 2, y0 + l.bh]);
+    }
+    if (dit()) {                                                    // an image transformer: the toolbar and the floating card are taken ground too
+      const sr = stage.getBoundingClientRect();
+      for (const e of [ctl, document.querySelector('.dt-card.float:not([hidden])')]) {
+        const r = e?.getBoundingClientRect(); if (r?.width) taken.push([r.left - sr.left, r.top - sr.top, r.right - sr.left, r.bottom - sr.top]);
+      }
     }
     const free = (x0, y0, x1, y1) => !taken.some(r => x0 < r[2] && x1 > r[0] && y0 < r[3] && y1 > r[1]);
     const topOf = ([a, b], x0, x1) => {                             // highest screen point of a world segment between two screen x
@@ -2923,7 +2933,8 @@ export function initScene(el) {
   });
   async function applyResid() {
     if (residBtn) { residBtn.setAttribute('aria-pressed', String(residOn)); residBtn.textContent = `Residuals: ${residOn ? 'on' : 'off'}`; }
-    if (noRun() && residBtn) { residBtn.textContent = 'Residuals: off'; residBtn.setAttribute('aria-pressed', 'false'); }
+    if ((dit() ? residBtn?.disabled : noRun()) && residBtn) { residBtn.textContent = 'Residuals: off'; residBtn.setAttribute('aria-pressed', 'false'); }
+    if (dit()) { stopResid(); residBar.hidden = true; hideVisPanel(); return ditResid(); }
     if (!residOn || noRun()) { stopResid(); residBar.hidden = true; hideVisPanel(); return; }
     if (!st.structure || !nL()) { hideVisPanel(); return; }
     applyVisResid();                                                         // the vision encoder's own residuals (own fetch: never holds up the language-model tiles)
@@ -2941,17 +2952,37 @@ export function initScene(el) {
     const d = residData, tok = d.tokens[residStep] ?? '';
     for (const l of layers()) {
       const e = d.layers[l.index]; if (!e) continue;
-      const vals = unb64(e.b64, e.n * d.pos.length).subarray(residStep * e.n, (residStep + 1) * e.n), tex = imgTexture(vals, 64, Math.ceil(e.n / 64), e.p99);
-      const lay = layout[l.index], x = (lay.x0 + lay.x1) / 2, tm = new THREE.MeshBasicMaterial({map: tex, side: THREE.DoubleSide, transparent: true, opacity: .92, depthWrite: false});
-      const tile = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 3.2), tm); tile.rotation.y = Math.PI / 2; tile.position.set(lay.x1 - .25, STREAM.y, 0); tile.renderOrder = 5; world.add(tile); detail.push(tile); tile.visible = st.view.level !== 'model';   // the stream's cross-section at the end of the layer
-      const t2 = new THREE.Mesh(new THREE.PlaneGeometry(12, 3), tm); t2.rotation.y = Math.PI / 2; t2.position.set(lay.x0 + P / 2 + SLAB.w / 2 + .06, STREAM.y, 0); t2.renderOrder = 5; world.add(t2); modelOnly.push(t2); t2.visible = st.view.level === 'model';   // model view: on the back of the plate, centred on the stream
-      label(new THREE.Vector3(lay.x1 - .25, STREAM.y + 2.6, 0), `L${l.index} resid · |x| ${e.norms[residStep].toFixed(0)}`, {cls: 'wire', prio: 2, when: lv => lv !== 'model'});
+      residTile(l.index, unb64(e.b64, e.n * d.pos.length).subarray(residStep * e.n, (residStep + 1) * e.n), e.n, e.p99, e.norms[residStep]);
     }
     label(new THREE.Vector3(-4, STREAM.y + 5, 0), `residual stream (${Math.ceil((d.layers[0]?.n || 2048) / 64)}×64 grid of the ${d.layers[0]?.n || 2048} values) at "${tok.trim() || '␣'}" (${residStep === 0 ? 'last prompt token' : `generated token ${residStep}`}) · ${d.from} · colour clipped at the 99th percentile`, {cls: 'wire', clamp: true, prio: 4, ks: [0, 2, 4, 6, 8], when: lv => lv !== 'model'});
     residControls(); requestRender();
     if (bay && world === myBuild) { applyLevel(); collectShift(); openApply(); }     // applyLevel first: collectShift records each object's visibility, and the trough etc. must already be hidden/shown for this level     // tiles that arrived after the build must slide with the split too
   }
-  store.on('runs', () => { if (residOn && `${doneId()}` !== residKey.split('|')[0]) build(); });
+  /** The stream after layer L at one token, as a matrix: in the layer and component views after the block, in the model view on its plate. */
+  function residTile(L, vals, n, p99, norm) {
+    const tex = imgTexture(vals, 64, Math.ceil(n / 64), p99);
+    const lay = layout[L], tm = new THREE.MeshBasicMaterial({map: tex, side: THREE.DoubleSide, transparent: true, opacity: .92, depthWrite: false});
+    const tile = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 3.2), tm); tile.rotation.y = Math.PI / 2; tile.position.set(lay.x1 - .25, STREAM.y, 0); tile.renderOrder = 5; world.add(tile); detail.push(tile); tile.visible = st.view.level !== 'model';   // the stream's cross-section at the end of the layer
+    const t2 = new THREE.Mesh(new THREE.PlaneGeometry(12, 3), tm); t2.rotation.y = Math.PI / 2; t2.position.set(lay.x0 + P / 2 + SLAB.w / 2 + .06, STREAM.y, 0); t2.renderOrder = 5; world.add(t2); modelOnly.push(t2); t2.visible = st.view.level === 'model';   // model view: on the back of the plate, centred on the stream
+    label(new THREE.Vector3(lay.x1 - .25, STREAM.y + 2.6, 0), `L${L} resid · |x| ${norm.toFixed(0)}`, {cls: 'wire', prio: 2, when: lv => lv !== 'model'});
+  }
+  // the words "residual stream at ..." stand: above the model, and under the block looked at in the closer views
+  function placeResidNote() {
+    if (!residNote) return;
+    const model = st.view.level === 'model', lay = layout[bay?.L ?? st.view.first] ?? layout[0];
+    residNote.set(model || !lay ? -4 : lay.x1, model ? SLAB.h + 15 : -6, model ? 0 : STREAM.z);
+  }
+  /** An image transformer's tiles: dit.js asks for the numbers (and builds again when they come). */
+  function ditResid() {
+    const d = store.sceneExtra?.resid?.(residOn && !residBtn?.disabled);
+    if (!d) return;
+    for (const l of layers()) { const e = d.layers?.[l.index]; if (e) residTile(l.index, unb64(e.b64, e.n), e.n, e.p99, e.norm); }
+    residNote = new THREE.Vector3(); placeResidNote();
+    label(residNote, d.note, {cls: 'wire', clamp: true, prio: 1, ks: [0, 2, 4, 6, 8]});
+    requestRender();
+    if (bay) { applyLevel(); collectShift(); openApply(); }
+  }
+  store.on('runs', () => { if (residOn && !dit() && `${doneId()}` !== residKey.split('|')[0]) build(); });
   residBtn?.addEventListener('click', () => { residOn = !residOn; localStorage.setItem('wb.ui.resid', residOn ? '1' : '0'); build(); });
   // ---------- controls bar
   ctl.addEventListener('click', e => {

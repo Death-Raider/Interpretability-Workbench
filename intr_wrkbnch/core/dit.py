@@ -347,6 +347,8 @@ VERSION = 0                     # bumped whenever LAST changes (clients key thei
 _SEEN = ""                      # the VAE edits when state() was last asked
 _PNG: dict = {}
 _VIEWS: dict = {}               # (version, step, the Stack) -> views()
+_RESID: dict = {}               # (version, step, the Stack) -> resid()'s stream of every token, float16
+RESID_BYTES = 200e6             # the most _RESID holds
 _VIDEO: dict = {}               # (version, step, which) -> (frames, H, W, 3) uint8: decoding a video takes seconds
 
 
@@ -357,6 +359,7 @@ def reset():
     _PNG.clear()
     _VIDEO.clear()
     _VIEWS.clear()
+    _RESID.clear()
     _TEXT.clear()
     _ADDED.clear()
     parts.reset()
@@ -591,6 +594,49 @@ def maps(step: int, words: dict | None = None) -> tuple[torch.Tensor, torch.Tens
                          maps=(total[0] / n).T.reshape(len(run.tokens), *run.grid))
         rms = torch.stack(out)
         return rms[:, T:].reshape(n, *run.grid), rms[:, :T]
+
+
+@torch.no_grad()
+def resid(step: int, row: int | None = None, col: int | None = None, word: int | None = None) -> dict:
+    """The stream after every block (resid_post) at one token: prompt word `word`, else picture square (row, col), default the
+    centre. -> {row, col, word, token, vectors: one float16 (width,) per block, None where a block is skipped}. One model call;
+    the whole stream is kept for the next token when it is small."""
+    with SESSION.lock:
+        run = current()
+        if family().video:
+            raise ValueError("pictures only: this is not made for video models yet")
+        h, w = run.grid
+        T = 0 if family().cross else len(run.emb)
+        if word is not None:
+            if not 0 <= word < min(T, len(run.tokens)):
+                raise ValueError(f"word must be 0..{min(T, len(run.tokens)) - 1}" if T else "this model keeps no prompt words in its stream")
+            pos, row, col = word, None, None
+        else:
+            row, col = h // 2 if row is None else row, w // 2 if col is None else col
+            if not (0 <= row < h and 0 <= col < w):
+                raise ValueError(f"row must be 0..{h - 1} and col 0..{w - 1}")
+            pos = T + row * w + col
+        n = SESSION.n_layers
+        key = (VERSION, step, repr(STACK.describe()), LR.state_key())
+        got = _RESID.get(key)
+        if got is None:
+            got, whole = {}, []
+
+            def take(x, l):
+                x = x[0]
+                whole.append(n * x.numel() * 2 <= RESID_BYTES)
+                got[l] = (x if whole[-1] else x[pos:pos + 1]).half().cpu()
+
+            _replay(step, "cond", None, capture=[(l, "resid_post", lambda x, l=l: take(x, l)) for l in range(n)])
+            if all(whole):
+                size = lambda d: sum(v.numel() * 2 for v in d.values())
+                while _RESID and size(got) + sum(map(size, _RESID.values())) > RESID_BYTES:
+                    _RESID.pop(next(iter(_RESID)))
+                _RESID[key] = got
+            else:
+                pos = 0                                     # only the asked token was kept
+        return {"row": row, "col": col, "word": word, "token": None if word is None else run.tokens[word],
+                "vectors": [got[l][pos] if l in got else None for l in range(n)]}
 
 
 @torch.no_grad()

@@ -1431,6 +1431,24 @@ def dit_maps(step: int = 0, f: int = 0):
     return {"step": step, "blocks": blocks, "text": text.tolist()}
 
 
+@app.get("/api/dit/resid")
+@_locked
+@_needs_run
+def dit_resid(step: int = 0, row: int | None = None, col: int | None = None, word: int | None = None):
+    """The residual stream after every block at one token (a picture square or a prompt word), each as a vector for the
+    scene's matrix tiles, like /api/model/resid_img."""
+    import base64
+    import numpy as np
+    got = _need_dit().resid(step, row, col, word)
+    layers = []
+    for x in got.pop("vectors"):
+        v = None if x is None else x.numpy()
+        f = None if v is None else v.astype(np.float32)
+        layers.append(None if v is None else {"n": int(v.size), "norm": float(np.linalg.norm(f)), "p99": float(np.percentile(np.abs(f), 99)) or 1.0,
+                                              "b64": base64.b64encode(v.tobytes()).decode()})
+    return {"step": step, **got, "layers": layers}
+
+
 @app.get("/api/dit/words")
 @_locked
 @_needs_run

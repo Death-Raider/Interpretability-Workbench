@@ -4,6 +4,10 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
+### Fixed
+
+- Image transformers: "Residuals" works. After every block it shows the stream at one square of the picture or one picked word (`/api/dit/resid`). A block's view no longer draws a bare bar under the blocks, the card of the closer views has both pictures and a heading and leaves out the chat template's tokens, and fewer labels lie on each other. Video models keep the button dimmed.
+
 ## [2.1.0] - 2027-01-02
 
 The tools for language models work on UNets and image transformers. Language models behave as before. See `docs/IMAGE_TOOLS.md`.

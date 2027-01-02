@@ -36,6 +36,9 @@ export function difference(a, b) {
   g.putImageData(x, 0, 0); return c;
 }
 
+/** A chat template's marker, role or white space: not a word of the user's. */
+const templated = (tokens, i) => { const t = String(tokens[i]).trim(); return !t || /^<\|.*\|>$|^<\/?(think|s|bos|eos|pad)>$/.test(t) || (/^(system|user|assistant)$/.test(t) && /im_start/.test(tokens[i - 1] || '')); };
+
 /** The prompt's words as buttons in `el`: hover shows one, a click keeps it. -> {set(tokens, title), shown (index or null)}; changed() after each change. */
 export function wordList(el, changed) {
   let kept = null, hovered = null, key = '';
@@ -59,6 +62,7 @@ export function wordList(el, changed) {
   });
   return {
     get shown() { return hovered ?? kept; },
+    get kept() { return kept; },
     set(tokens, title) {
       const next = JSON.stringify(tokens);
       el.hidden = !tokens.length;
@@ -72,12 +76,18 @@ export function wordList(el, changed) {
 export function initDit(el) {
   let view = null, sig = '';
   const resid = document.getElementById('btn-resid');
-  let residWas = null;
+  let residWas = null, residTitle = '';
   store.on('structure', s => {
     const next = isDit(s) ? `${s.model?.source}|${s.layers.length}` : '';
     if (next && resid && !residWas) residWas = {title: resid.title};
-    if (next && resid) { resid.disabled = true; resid.title = `Needs a text model: ${s.model?.video ? 'a video' : 'an image'} transformer has no words to read its stream with`; }
-    else if (residWas) { resid.disabled = false; resid.title = residWas.title; residWas = null; }
+    if (next && resid) {
+      resid.disabled = !!s.model?.video;
+      resid.title = residTitle = s.model?.video ? 'Not for video models yet: one step holds too many tokens to read again for this'
+        : 'Residual stream after every block at one square of the picture (click one) or one picked prompt word';
+    } else if (residWas) {
+      if (resid.title === residTitle) { resid.disabled = false; resid.title = residWas.title; }      // not if a UNet or VAE view has just taken the button
+      residWas = null;
+    }
     const trace = el.querySelector('[data-act=trace]'); if (trace) trace.hidden = !!next;
     if (next === sig) return;
     sig = next; view?.destroy(); view = next ? createView(el) : null;
@@ -152,7 +162,10 @@ function createView(el) {
       </div>` : ''}
     </form>`;
   const words = document.createElement('div');
-  words.className = 'dt-words scroll'; words.hidden = true; words.setAttribute('role', 'group'); words.setAttribute('aria-label', 'Words of the prompt: where the picture looks at each');
+  words.className = 'dt-words dit scroll'; words.hidden = true; words.setAttribute('role', 'group'); words.setAttribute('aria-label', 'Words of the prompt: where the picture looks at each');
+  words.innerHTML = `<div class="dt-wh"><span>Your prompt: hover a word to see where the ${video ? 'video' : 'picture'} looks at it</span><button type="button" class="dt-all" aria-pressed="false" title="Also show the chat template's own tokens">show all</button></div><div class="dt-wl"></div>`;
+  const wordBox = words.querySelector('.dt-wl'), all = words.querySelector('.dt-all');
+  all.addEventListener('click', () => { all.setAttribute('aria-pressed', String(words.classList.toggle('all'))); scene3d?.requestRender(); });
   el.append(root, words); el.classList.add('dit-on');
   const form = root.querySelector('form'), card = root.querySelector('.dt-card'), go = root.querySelector('.dt-go'), est = root.querySelector('.dt-est');
   const jobEl = root.querySelector('.dt-job'), stepsRow = root.querySelector('.dt-steps'), slider = root.querySelector('.dt-slider'), read = root.querySelector('.dt-read'), seg = root.querySelector('.dt-which');
@@ -243,6 +256,8 @@ function createView(el) {
   store.partAnchor = id => sc?.rect(id) ?? null;
   store.partsEscape = () => parts.escape();
   store.partsFold = () => parts.fold(false);
+
+  on('selection', id => { if (deep && parts.open && /^(mod|resid):/.test(id || '')) parts.fold(false); });    // a block picked: the part folds
 
   // ---------- the pictures
   const load = url => {
@@ -351,6 +366,7 @@ function createView(el) {
   };
   async function loadMaps() {
     if (!run) return;
+    fetchResid();
     if (mapsBusy) { mapsAgain = true; return; }                       // video: one request at a time, else a playing clip asks faster than the model answers
     mapsBusy = video;
     const k = mapStep(), n = st.structure?.layers?.length || 1, v = version, f = video ? `&f=${latentOf(t)}` : '';
@@ -362,14 +378,46 @@ function createView(el) {
   }
 
   // ---------- the words
-  list = wordList(words, () => { paintPictures(); parts.paintFaces(); scene3d?.requestRender(); });
-  const buildWords = () => list.set(run?.tokens || [], 'where the picture looks at it');
+  list = wordList(wordBox, () => {
+    paintPictures(); parts.paintFaces(); scene3d?.requestRender();
+    if (list.kept !== keptWord) { keptWord = list.kept; residPick = keptWord == null ? null : {word: keptWord}; fetchResid(); }
+  });
+  const buildWords = () => {
+    const tokens = run?.tokens || [];
+    list.set(tokens, 'where the picture looks at it');
+    words.hidden = !tokens.length;
+    [...wordBox.children].forEach((b, i) => b.classList.toggle('tpl', templated(tokens, i)));
+    all.hidden = !wordBox.querySelector('.tpl');
+  };
+
+  // ---------- "Residuals": the stream after every block at one token (scene.js draws the tiles)
+  let residWanted = false, residPick = null, keptWord = null, residData = null, residKey = '', residBusy = false;
+  function residAsk() {
+    const [h, w] = run.grid.slice(-2), k = mapStep();
+    const p = residPick?.word != null && residPick.word < run.tokens.length && !own.cross ? {word: residPick.word} : {row: Math.min(h - 1, residPick?.row ?? h >> 1), col: Math.min(w - 1, residPick?.col ?? w >> 1)};
+    const at = p.word != null ? `word “${String(run.tokens[p.word]).trim() || '␣'}”` : `square (${p.row}, ${p.col})`;
+    return {url: `/api/dit/resid?step=${k}&${new URLSearchParams(p)}`, note: `residual stream at ${at} · step ${k + 1}`};
+  }
+  async function fetchResid() {
+    if (!residWanted || !run || video || busy || residBusy) return;
+    const {url, note} = residAsk(), key = `${version}|${url}|${JSON.stringify([st.stack, st.loraState])}`;
+    if (key === residKey) return;
+    residBusy = true;
+    let d;
+    try { d = {...await api(url), note}; }
+    catch (e) { d = {note: /^not found$/i.test(e.message) ? 'Residuals: restart the server first' : `Residuals: ${e.message}`}; }
+    residBusy = false;
+    if (dead) return;
+    residData = d; residKey = key;
+    if (residWanted) store.emit('sceneExtra');                          // scene.js draws them; if another token was picked meanwhile, it is asked next
+  }
 
   // ---------- a picture token -> the position number a Stack edit uses
   document.addEventListener('focusin', e => { if (e.target.name === 'positions') positions = e.target; }, {signal: abort.signal});
   function pickToken(u, v) {                                          // u, v in 0..1 from the top left of the picture
     if (!run?.grid) return;
     const [h, w] = run.grid.slice(-2), r = Math.max(0, Math.min(h - 1, Math.floor(v * h))), c = Math.max(0, Math.min(w - 1, Math.floor(u * w)));
+    residPick = {row: r, col: c}; fetchResid();
     const pos = (own.cross ? 0 : run.tokens.length) + (video ? latentOf(t) * h * w : 0) + r * w + c, at = video ? ` of latent frame ${latentOf(t) + 1}` : '';     // with cross-attention the stream holds no prompt tokens
     if (positions?.isConnected && !positions.disabled) {
       const have = positions.value.split(',').map(s => s.trim()).filter(s => /^-?\d+$/.test(s));
@@ -508,7 +556,9 @@ function createView(el) {
       for (const [i, lay] of Object.entries(layout)) {
         const x = (lay.x0 + lay.x1) / 2;
         modelOnly.push(face(+i, 13.4, 13.4, new THREE.Vector3(x - SLAB.w / 2 - .06, STREAM.y, 0), -Math.PI / 2));        // on the plate, seen from the front end
-        detail.push(face(+i, 7, 7, new THREE.Vector3(x, STREAM.y + 12, 0), 0));                                          // Layer view: a tile above the block
+        const up = face(+i, 7, 7, new THREE.Vector3(x, STREAM.y + 14, 0), 0);                                            // Layer view: a tile above the block
+        delete up.raycast; pick.push(up); detail.push(up);                                                               // its squares can be picked, as on the front picture
+        Object.assign(up.userData, {up: true, click: uv => pickToken(uv.x, 1 - uv.y), aria: 'What this block adds to each square · click a square to follow it'});
       }
       const paintMaps = () => {
         for (const m of faces) {
@@ -536,17 +586,31 @@ function createView(el) {
         ...(own.cross ? [['#43303a', 'Pink plate attn2', 'what the prompt adds (site cross_out); attn1 is the video looking at itself']] : []),
         ...(video ? [['#8b867c', 'Latent frame', 'the model works on a few frames together: one map serves them all']] : []),
         ['#8b867c', 'Front picture', video ? 'the shown frame at this step, with the prompt\'s words beside it: hover a word to see where the video looks at it, click to keep it' : 'the picture at this step, with the prompt\'s words beside it: hover a word to see where the picture looks at it, click to keep it'],
+        ['linear-gradient(90deg,#5aa9e6,#222,#f28c38)', 'Residual tile', video ? 'language and image models only for now' : 'with “Residuals: on”: the stream after that block at one square (click one on the front picture or on a map above a block) or at one picked prompt word; orange and blue are the two signs'],
         ['#8b867c', 'Back picture', video ? 'the same frame of what the model is heading for: its guess at the finished video' : 'what the model is heading for: its guess at the finished picture']]});
-      parts.build();
+      parts.build(); placeWords();
       if (parts.ready) wireBoxes(small ? null : back - S / 2);
       legend.push(...parts.legend());
       paintMaps(); requestAnimationFrame(() => { if (!dead) paintPictures(); });
       return {top: STREAM.y + 16, boxes: [...scene3d.boxes, ...(small ? plates.map(m => new THREE.Box3().setFromObject(m)) : [])]};
     },
     /** After the level of detail was applied: a face with no map stays hidden. */
-    level(model) {
-      if (deep === model) { deep = !model; placeWords(); }
-      for (const m of scene3d?.faces || []) { m.userData.on = m.visible; if (m.userData.empty) m.visible = false; }
+    level(model, opened) {
+      if (deep === model) {
+        deep = !model; placeWords();
+        if (deep && parts.open) setTimeout(() => !dead && parts.fold(false));       // a block was opened: the unfolded part gives the line back
+      }
+      if (opened != null && parts.open) setTimeout(() => !dead && parts.fold(false));
+      // the opened block's own map would lie behind its heads
+      for (const m of scene3d?.faces || []) { m.userData.on = m.visible; if (m.userData.empty || (m.userData.up && m.userData.block === opened)) m.visible = false; }
+    },
+    /** scene.js, at each build: whether "Residuals" is on -> what to draw ({layers, note}), fetching it if needed. */
+    resid(on) {
+      residWanted = on;
+      if (!on || video) return null;
+      if (!run) return {note: 'Residuals need a picture: generate one first'};
+      fetchResid();
+      return residData ?? {note: 'reading the residual stream…'};
     },
     /** Every drawn frame: the words stay beside the front picture (desktop). */
     frame(camera, W, H) {
