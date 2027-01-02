@@ -28,6 +28,7 @@ from safetensors.torch import load_file
 
 from ..core import datasets as D
 from ..core import db
+from ..core import image_lora as IL
 from ..core import lora as LR
 from ..core import plots as P
 from ..core.conditions import condition
@@ -553,8 +554,8 @@ class ApplyIn(BaseModel):
 
 @tool("lora_apply", G, "Apply / remove LoRA",
       "Attach a saved LoRA to the live model (all tools then use it), switch it on or off, change its strength, or detach it. "
-      "Off or detached gives exactly the base model.",
-      ApplyIn)
+      "Off or detached gives exactly the base model. Text models and text-guided image UNets.",
+      ApplyIn, kinds=("lm", "unet"), text=True)
 def lora_apply(inp: ApplyIn, ctx):
     if inp.action == "apply":
         LR.apply(inp.lora)
@@ -577,17 +578,21 @@ def lora_apply(inp: ApplyIn, ctx):
 
 # =====================================================================================
 class ImportIn(BaseModel):
-    source: str = Field("", description="folder with adapter_config.json + adapter_model.safetensors, or a Hugging Face repo id")
+    source: str = Field("", description="folder with adapter_config.json + adapter_model.safetensors, or a Hugging Face repo id; "
+                                        "image models: also a LoRA .safetensors file (kohya, diffusers or PEFT)")
     subfolder: str = Field("", description="blank = the root; a name, a comma list (1-Rq-only, 2-Mt-only) or 'all'")
     name: str = Field("", description="name in the library (blank = folder name)")
     attach: bool = Field(False, description="attach to the live model right after importing")
 
 
 @tool("lora_import", G, "Import a LoRA",
-      "Bring a Hugging Face PEFT LoRA (a folder or a repo) into the library for the loaded model. Then switch it on, off or "
-      "change its strength like any saved LoRA.", ImportIn, long=True)
+      "Bring a Hugging Face PEFT LoRA (a folder or a repo) into the library for the loaded model; for a text-guided image UNet "
+      "also a kohya or diffusers LoRA file. Then switch it on, off or change its strength like any saved LoRA.", ImportIn,
+      long=True, kinds=("lm", "unet"), text=True)
 def lora_import(inp: ImportIn, ctx):
     SESSION.require()
+    if SESSION.kind == "unet":
+        return _import_image(inp)
     items, warns = LR.resolve_peft(inp.source, inp.subfolder)
     done = LR.import_many(items, inp.name.strip() or None)
     rows = []
@@ -608,6 +613,35 @@ def lora_import(inp: ImportIn, ctx):
     ids = [a for a, _ in done]
     return {"text": text, "table": P.table(["id", "name", "rank", "modules", "status"], rows),
             "data": {"loras": ids, "warnings": warns}, "artifacts": ids}
+
+
+def _import_image(inp: ImportIn) -> dict:
+    done = IL.import_lora(IL.resolve(inp.source, inp.subfolder), inp.name.strip() or None)
+    lines, rows, warns = [], [], []
+    for r in done:
+        aid = r["id"]
+        name = db.get_artifact(aid)["name"]
+        if inp.attach:
+            LR.apply(aid)
+            LR.set_state(aid, enabled=True)
+        lines.append(f"LoRA #{aid} '{name}': {'already imported' if r['reused'] else 'imported'}, {r['format']} format, rank "
+                     f"{', '.join(map(str, r['ranks']))}, {r['n_unet']} UNet and {r['n_text_encoder']} text encoder modules"
+                     + (", attached" if inp.attach else ""))
+        top = r["blocks"][:5]
+        if top:
+            lines.append("Changes most: " + ", ".join(f"block {b['layer']} {b['label']} ({b['relative']:.1%})" for b in top))
+        rows += [[aid, b["layer"], b["label"], round(b["relative"], 4)] for b in top]
+        if r["unmatched"]:
+            warns.append(f"LoRA #{aid}: {len(r['unmatched'])} key(s) of the file match no module and are not applied, e.g. "
+                         + ", ".join(r["unmatched"][:3]))
+        if r["mismatched"]:
+            m = r["mismatched"][0]
+            warns.append(f"LoRA #{aid}: {len(r['mismatched'])} module(s) do not fit and are not applied, e.g. "
+                         f"{m['module']}: {m['reason']}")
+    text = "\n".join(lines + [f"Warning: {w}" for w in warns] + ([] if inp.attach else ["Switch it on with lora_apply."]))
+    ids = [r["id"] for r in done]
+    return {"text": text, "table": P.table(["LoRA", "block", "unit", "weight change ||dW|| / ||W||"], rows),
+            "data": {"loras": ids, "warnings": warns, "reports": done}, "artifacts": ids}
 
 
 # =====================================================================================
@@ -675,6 +709,9 @@ def _read_adapter(aid: int) -> dict:
     wrong = f"{who} was made for {a['model']}, not for the loaded model {SESSION.source}"
     if aid not in LR.ACTIVE and a["model"] != SESSION.source:
         raise ValueError(wrong)
+    if a["meta"].get("image"):
+        raise ValueError(f"{who} is an image-model LoRA: lora_compare works on text models. For pictures, run text_to_image "
+                         "at the same seed with the LoRA on and off")
     t = load_file(a["path"])
     named = dict(SESSION.model.named_modules())
     mods = {}

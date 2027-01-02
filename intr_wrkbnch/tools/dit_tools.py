@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 
 from ..core import diffusion as D
 from ..core import dit, text_unet
+from ..core import lora as LR
 from ..core import plots as P
 from ..core.hooks import STACK, Intervention
 from ..core.registry import tool
@@ -145,6 +146,7 @@ def text_to_image(inp: TextToImageIn, ctx):
         kw = dict(prompt=inp.prompt, negative=inp.negative, size=inp.size, steps=inp.steps, guidance=inp.guidance, seed=inp.seed)
         other = _sample(ctx, "without the Stack", use_stack=False, **kw) if edits and inp.compare_stack else None
         run = _sample(ctx, "denoising", keep=True, **kw)            # last: the kept run is the one with the Stack
+        run.plain = None if other is None else other.xs[-1]
         latent, plain_latent = run.xs[-1][0], None if other is None else other.xs[-1][0]
         seconds = round(time.time() - t0, 1)
     else:
@@ -161,7 +163,8 @@ def text_to_image(inp: TextToImageIn, ctx):
         if edits:
             text += f" The Stack's {edits} edit(s) are on; compare_stack is off, so there is no plain picture."
         else:
-            text += " No active Stack item: this is the plain model."
+            on = [k for k, _ in LR.effective_key()] if _unet() else []
+            text += f" No active Stack item; LoRA(s) {on} on." if on else " No active Stack item: this is the plain model."
     else:
         plain = _decode(plain_latent)
         diff = (final - plain).abs()

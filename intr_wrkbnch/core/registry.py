@@ -66,10 +66,13 @@ class ToolSpec:
             raise ValueError(f"{self.title} makes videos; the loaded model makes pictures: use Text to image" if self.video else
                              f"{self.title} makes pictures; the loaded model makes videos: use Text to video")
         if kind == "unet" and self.text and not SESSION.is_text:
+            if "lm" in (self.kinds or ()):
+                raise ValueError(f"{self.title} works on language models and text-guided image UNets; the loaded image UNet "
+                                 "takes no prompt")
             raise ValueError(f"{self.title} needs a prompt; the loaded image UNet takes none: use Denoise or Step lens")
         if self.kinds is None or SESSION.model is None or ("lm" if kind == "vlm" else kind) in self.kinds:
             return
-        on = "text-to-image models" if self.text else "language models" if "lm" in self.kinds else "image UNets" if "unet" in self.kinds else \
+        on = "language models and text-guided image UNets" if self.text and "lm" in self.kinds else "text-to-image models" if self.text else "language models" if "lm" in self.kinds else "image UNets" if "unet" in self.kinds else \
             "image VAEs" if "image_vae" in self.kinds else \
             ("text-to-video transformers" if self.video else "text-to-image transformers") if "dit" in self.kinds else "open model files"
         got = f"a {SESSION.dit_name}" if kind == "dit" else \

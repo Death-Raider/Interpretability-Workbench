@@ -36,7 +36,7 @@ def unet_dir(tmp_path_factory):
 @pytest.fixture(autouse=True)
 def unet(unet_dir):
     STACK.clear()
-    if SESSION.kind != "unet":
+    if SESSION.source != unet_dir:
         SESSION.load(unet_dir, device="cpu")
     yield
     STACK.clear()

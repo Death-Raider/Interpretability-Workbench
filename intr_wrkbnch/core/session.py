@@ -521,7 +521,8 @@ class ModelSession:
             self.image_version += 1
         self.image = self.image_name = self._pixels = self._ph_cache = None
         if self._units is not None:
-            from . import diffusion, image_vae, structure
+            from . import diffusion, image_vae, lora, structure
+            lora.drop_images()
             self._units = self._skips = self.scheduler_config = self._pipe = None
             diffusion.reset()
             image_vae.reset()

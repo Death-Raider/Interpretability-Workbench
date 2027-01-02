@@ -1247,9 +1247,13 @@ def diffusion_state():
 def diffusion_frame(step: int = 0, which: str = "x", i: int = 0):
     from fastapi.responses import Response
     diffusion, run = _need_run()
-    if which not in ("x", "x0"):
-        raise HTTPException(400, "which must be x or x0")
+    if which not in ("x", "x0", "plain"):
+        raise HTTPException(400, "which must be x, x0 or plain")
     frames = run.xs if which == "x" else run.x0s
+    if which == "plain":                          # the final picture without the Stack (there is only that one)
+        if run.plain is None:
+            raise HTTPException(404, "no picture without the Stack was made for this run")
+        frames, step = run.plain[None], 0
     if not (0 <= step < len(frames) and 0 <= i < run.n):
         raise HTTPException(400, f"step must be 0..{len(frames) - 1} and i 0..{run.n - 1}")
     picture = diffusion.pictures(frames[step, i:i + 1])[0]
@@ -1267,6 +1271,27 @@ def diffusion_maps(step: int = 0, i: int = 0):
     pairs = [(l, "block_out") for l in range(SESSION.n_layers)]
     units = _unit_maps(diffusion.features(step, pairs, i=i), pairs)
     return {"step": step, "t": diffusion.LAST.timesteps[step], "units": units}
+
+
+@app.get("/api/diffusion/words")
+@_locked
+@_needs_run
+def diffusion_words(step: int = 0):
+    """Text UNets: where picture 0 looks at each word of the kept run's prompt at one step, over all units with cross-attention
+    ("maps", one per word) and per unit ("units": index and one map per word)."""
+    diffusion, run = _need_run()
+    if not run.words:
+        return {"words": [], "maps": [], "units": []}
+    if not 0 <= step < len(run.timesteps):
+        raise HTTPException(400, f"step must be 0..{len(run.timesteps) - 1}")
+    layers = [l for l, u in enumerate(SESSION.unet_units()) if "cross_out" in u["sites"]]
+    per = diffusion.word_attention(step, layers, list(range(len(run.words))))        # (units, words, h, w)
+
+    def u8(a):
+        lo, hi = float(a.min()), float(a.flatten().quantile(.98))
+        return _u8(a, lo, hi)
+    return {"words": run.words, "h": per.shape[-2], "w": per.shape[-1], "maps": [u8(m) for m in per.mean(0)],
+            "units": [{"index": l, "data": [u8(m) for m in per[k]]} for k, l in enumerate(layers)]}
 
 
 @app.get("/api/diffusion/site_out")

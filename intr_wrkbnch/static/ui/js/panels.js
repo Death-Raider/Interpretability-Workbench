@@ -44,7 +44,8 @@ function artMeta(a) {
       const ls = [...new Set(src.map(srcLayer).filter(Number.isFinite))];
       parts.push(src.length && `${src.length} sources`, ls.length && layersText(ls), d); break;
     }
-    case 'lora': parts.push(layersText(m.layers), m.rank && `r${m.rank}`, m.mode); break;
+    case 'lora': parts.push(m.image ? [m.n_unet && `UNet ${m.n_unet}`, m.n_text_encoder && `text encoder ${m.n_text_encoder}`].filter(Boolean).join(' + ') + ' modules' : layersText(m.layers),
+      m.rank && `r${m.rank}`, m.image ? m.format : m.mode); break;
     case 'model': parts.push(m.model_type, m.experts && `${m.experts} experts`, m.top_k && `top-${m.top_k}`, m.layers && `${m.layers} layers`); break;
     case 'moe_patch': parts.push(m.targets, m.eval_loss_after != null && `loss ${m.eval_loss_before}→${m.eval_loss_after}`); break;
     case 'vector': parts.push(m.layer != null && `${P(m.site)}${m.layer}${site}`, m.d && `d ${m.d}`); break;
@@ -120,7 +121,7 @@ function renderLib(el) {
       const all = st.artifacts[key] || [], rows = all.filter(a => matches(a.name, a.id, artMeta(a)));
       count = rows.length; total = all.length; body = rows.map(artRow).join('');
     }
-    if (key === 'lora') body = '<button class="clear add" data-act="go" data-id="tool:lora_import" title="Bring in a Hugging Face PEFT LoRA (folder or repo)">Import a LoRA</button>' + (body || '<p class="empty">none</p>');
+    if (key === 'lora') body = '<button class="clear add" data-act="go" data-id="tool:lora_import" title="Bring in a LoRA: a Hugging Face PEFT folder or repo; for image models also a .safetensors file">Import a LoRA</button>' + (body || '<p class="empty">none</p>');
     icons.push(`<button class="ico" data-act="ico" data-key="${key}" title="${esc(title)} (${total})"><b>${short}</b><span class="num">${total}</span></button>`);
     if (!filter || count) secs.push(section(openLib, key, title, count, total, body));
   }

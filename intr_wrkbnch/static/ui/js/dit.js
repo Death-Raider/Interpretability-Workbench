@@ -15,13 +15,55 @@ const gold = t => {
   const x = Math.max(0, Math.min(1, t)) * (GOLD.length - 1), i = Math.min(GOLD.length - 2, x | 0), f = x - i;
   return GOLD[i].map((v, k) => v + (GOLD[i + 1][k] - v) * f);
 };
-const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+export const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
 const canvas = (w, h) => Object.assign(document.createElement('canvas'), {width: w, height: h});
 /** A map of w × h values (8-bit) as a golden picture. */
-function heat(w, h, v, alpha = () => 255) {
+export function heat(w, h, v, alpha = () => 255) {
   const c = canvas(w, h), g = c.getContext('2d'), im = g.createImageData(w, h);
   for (let i = 0; i < w * h; i++) im.data.set([...gold(v[i] / 255), alpha(v[i] / 255)], i * 4);
   g.putImageData(im, 0, 0); return c;
+}
+
+/** Where two pictures of one size differ, 4 times stronger. */
+export function difference(a, b) {
+  const c = canvas(a.naturalWidth, a.naturalHeight), g = c.getContext('2d', {willReadFrequently: true});
+  g.drawImage(a, 0, 0); const x = g.getImageData(0, 0, c.width, c.height);
+  g.drawImage(b, 0, 0, c.width, c.height); const y = g.getImageData(0, 0, c.width, c.height);
+  for (let i = 0; i < x.data.length; i += 4) for (let k = 0; k < 3; k++) x.data[i + k] = Math.min(255, 4 * Math.abs(x.data[i + k] - y.data[i + k]));
+  g.putImageData(x, 0, 0); return c;
+}
+
+/** The prompt's words as buttons in `el`: hover shows one, a click keeps it. -> {set(tokens, title), shown (index or null)}; changed() after each change. */
+export function wordList(el, changed) {
+  let kept = null, hovered = null, key = '';
+  const hover = i => { if (i === hovered) return; hovered = i; changed(); };
+  const wordOf = e => { const b = e.target.closest('[data-i]'); return b ? +b.dataset.i : null; };
+  el.addEventListener('pointerover', e => { if (e.pointerType !== 'touch') hover(wordOf(e)); });
+  el.addEventListener('pointerleave', () => hover(null));
+  el.addEventListener('focusin', e => { if (e.target.matches(':focus-visible')) hover(wordOf(e)); });
+  el.addEventListener('focusout', () => hover(null));
+  el.addEventListener('click', e => {
+    const i = wordOf(e); if (i == null) return;
+    kept = kept === i ? null : i; hovered = null;
+    el.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.i === kept)));
+    changed();
+  });
+  el.addEventListener('keydown', e => {
+    if (e.ctrlKey || e.metaKey) return;
+    e.stopPropagation();                                             // the scene's arrows and WASD are not for this list
+    const d = /Down|Right/.test(e.key) ? 1 : /Up|Left/.test(e.key) ? -1 : 0, all = [...el.children];
+    if (d) { e.preventDefault(); all[Math.max(0, Math.min(all.length - 1, all.indexOf(document.activeElement) + d))]?.focus(); }
+  });
+  return {
+    get shown() { return hovered ?? kept; },
+    set(tokens, title) {
+      const next = JSON.stringify(tokens);
+      el.hidden = !tokens.length;
+      if (next === key) return;
+      key = next; kept = hovered = null;
+      el.innerHTML = tokens.map((t, i) => `<button type="button" data-i="${i}" aria-pressed="false" title="Word ${i}: hover to see ${title}, click to keep it">${esc(String(t).trim() || '␣')}</button>`).join('');
+    },
+  };
 }
 
 export function initDit(el) {
@@ -42,7 +84,7 @@ export function initDit(el) {
 function createView(el) {
   const st = store.state, offs = [], abort = new AbortController(), on = (ev, fn) => offs.push(store.on(ev, fn));
   let dead = false, run = null, version = 0, stateTok = 0, picTok = 0, step = 0, which = 'x', playTimer = 0, goTimer = 0, job = null, busy = false;
-  let kept = null, hovered = null, scene3d = null, deep = false, positions = null, mapData = null, wordData = null, shownWords = '';
+  let list = null, scene3d = null, deep = false, positions = null, mapData = null, wordData = null;
   const images = new Map(), answers = new Map();
   const own = st.structure?.model || {};                               // the model's own default steps, guidance and frames
   const video = !!own.video, tool = video ? 'text_to_video' : 'text_to_image';
@@ -151,15 +193,8 @@ function createView(el) {
     }
     g.strokeStyle = '#8b867c'; g.lineWidth = 6; g.strokeRect(3, 3, PX - 6, PX - 6);
   }
-  function difference(a, b) {
-    const c = canvas(a.naturalWidth, a.naturalHeight), g = c.getContext('2d', {willReadFrequently: true});
-    g.drawImage(a, 0, 0); const x = g.getImageData(0, 0, c.width, c.height);
-    g.drawImage(b, 0, 0, c.width, c.height); const y = g.getImageData(0, 0, c.width, c.height);
-    for (let i = 0; i < x.data.length; i += 4) for (let k = 0; k < 3; k++) x.data[i + k] = Math.min(255, 4 * Math.abs(x.data[i + k] - y.data[i + k]));
-    g.putImageData(x, 0, 0); return c;
-  }
   function wordMap() {
-    const i = hovered ?? kept, m = i == null ? null : wordData?.maps.find(x => x.token === i) ?? wordData?.maps[i];
+    const i = list.shown, m = i == null ? null : wordData?.maps.find(x => x.token === i) ?? wordData?.maps[i];
     return m ? {w: wordData.w, h: wordData.h, v: bytes(m.data)} : null;
   }
   function paintPictures() {
@@ -254,31 +289,8 @@ function createView(el) {
   }
 
   // ---------- the words
-  function buildWords() {
-    const toks = run?.tokens || [], key = JSON.stringify(toks);
-    words.hidden = !toks.length;
-    if (key === shownWords) return;
-    shownWords = key; kept = hovered = null;
-    words.innerHTML = toks.map((t, i) => `<button type="button" data-i="${i}" aria-pressed="false" title="Word ${i}: hover to see where the picture looks at it, click to keep it">${esc(String(t).trim() || '␣')}</button>`).join('');
-  }
-  function hoverWord(i) { if (i === hovered) return; hovered = i; paintPictures(); }
-  const wordOf = e => { const b = e.target.closest('[data-i]'); return b ? +b.dataset.i : null; };
-  words.addEventListener('pointerover', e => { if (e.pointerType !== 'touch') hoverWord(wordOf(e)); });
-  words.addEventListener('pointerleave', () => hoverWord(null));
-  words.addEventListener('focusin', e => { if (e.target.matches(':focus-visible')) hoverWord(wordOf(e)); });
-  words.addEventListener('focusout', () => hoverWord(null));
-  words.addEventListener('click', e => {
-    const i = wordOf(e); if (i == null) return;
-    kept = kept === i ? null : i; hovered = null;
-    words.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.i === kept)));
-    paintPictures(); scene3d?.requestRender();
-  });
-  words.addEventListener('keydown', e => {
-    if (e.ctrlKey || e.metaKey) return;
-    e.stopPropagation();                                             // the scene's arrows and WASD are not for this list
-    const d = /Down|Right/.test(e.key) ? 1 : /Up|Left/.test(e.key) ? -1 : 0, all = [...words.children];
-    if (d) { e.preventDefault(); all[Math.max(0, Math.min(all.length - 1, all.indexOf(document.activeElement) + d))]?.focus(); }
-  });
+  list = wordList(words, () => { paintPictures(); scene3d?.requestRender(); });
+  const buildWords = () => list.set(run?.tokens || [], 'where the picture looks at it');
 
   // ---------- a picture token -> the position number a Stack edit uses
   document.addEventListener('focusin', e => { if (e.target.name === 'positions') positions = e.target; }, {signal: abort.signal});

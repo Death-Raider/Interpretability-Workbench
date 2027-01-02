@@ -214,8 +214,9 @@ def _unet_part(name: str, mod: torch.nn.Module, order: list) -> dict:
         else:
             kids.append((n, child))
     kids.sort(key=lambda k: rank.get(k[1], 1e9))
-    node["children"] = [dict(_node(f"{name}.{n}", c), ran=c in rank) for n, c in kids]
-    node["ran"] = True
+    node["children"] = [_unet_part(f"{name}.{n}", c, order) if ".transformer_blocks." in f"{name}.{n}." else
+                        dict(_node(f"{name}.{n}", c), ran=c in rank) for n, c in kids]
+    node["ran"] = mod in rank
     return node
 
 

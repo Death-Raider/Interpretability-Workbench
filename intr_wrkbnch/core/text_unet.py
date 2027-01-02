@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 
 import torch
 
+from . import lora as LR
 from .session import SESSION
 
 PROMPT = "a red apple on a wooden table"
@@ -36,7 +37,7 @@ class Pipe:
     tokenizer: object
     text_encoder: torch.nn.Module       # on the CPU between calls
     vae: torch.nn.Module                # on the CPU between calls
-    cache: dict = field(default_factory=dict)           # prompt -> encode()'s entry, the last few
+    cache: dict = field(default_factory=dict)           # (prompt, LoRAs on) -> encode()'s entry, the last few
 
     @property
     def factor(self) -> int:
@@ -69,7 +70,8 @@ def _words(tok, ids: list[int]) -> tuple[list[str], list[list[int]]]:
 def encode(prompts: list[str]) -> list[tuple[torch.Tensor, list[str], list[list[int]]]]:
     """[(embeddings (1, T, width) on the CPU, words, token positions of each word)], as StableDiffusionPipeline encodes."""
     pipe = SESSION._pipe
-    todo = [p for p in dict.fromkeys(prompts) if p not in pipe.cache]
+    loras = LR.effective_key()                        # a LoRA may change the text encoder
+    todo = [p for p in dict.fromkeys(prompts) if (p, loras) not in pipe.cache]
     if todo:
         te, tok = pipe.text_encoder, pipe.tokenizer
         try:
@@ -79,11 +81,11 @@ def encode(prompts: list[str]) -> list[tuple[torch.Tensor, list[str], list[list[
                 mask = got.attention_mask.to(SESSION.device) if getattr(te.config, "use_attention_mask", False) else None
                 emb = te(got.input_ids.to(SESSION.device), attention_mask=mask)[0].cpu()
                 ids = tok(p, truncation=True, max_length=tok.model_max_length).input_ids
-                pipe.cache[p] = (emb, *_words(tok, ids))
+                pipe.cache[p, loras] = (emb, *_words(tok, ids))
         finally:
             te.to("cpu")
             _free()
-    out = [pipe.cache[p] for p in prompts]
+    out = [pipe.cache[p, loras] for p in prompts]
     while len(pipe.cache) > 8:
         pipe.cache.pop(next(iter(pipe.cache)))
     return out

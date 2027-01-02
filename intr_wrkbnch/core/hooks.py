@@ -567,6 +567,13 @@ class HookManager:
         self._own_hooks.add(handle.id)
         return handle
 
+    def adapter_hook(self, mod, hook) -> torch.utils.hooks.RemovableHandle:
+        """A forward hook that counts as part of the model (an image LoRA): it runs before every edit and capture of the
+        Stack. The caller removes the handle."""
+        handle = mod.register_forward_hook(hook, prepend=True)
+        self._own_hooks.add(handle.id)
+        return handle
+
     @torch.no_grad()
     def _weight_inplace(self, iv: Intervention):
         """weight_edit / weight_mask on a weight that is not an nn.Linear (e.g. an MoE router, whose output is not W x): change it

@@ -112,7 +112,7 @@ class AddIn(BaseModel):
                         json_schema_extra={"show_if": {"kind": ["add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "patch",
                                                                 "sae_clamp", "ablate_heads", "clt_clamp", "expert_scale"]}})
     # the listed choices are the language-model ones (a UNet also takes them as aliases); "unet_enum" lists a UNet's own
-    site: str = Field("resid_post", json_schema_extra={"enum": list(get_args(Site)), "unet_enum": list(UNET_SITES),
+    site: str = Field("resid_post", json_schema_extra={"enum": list(get_args(Site)), "unet_enum": list(UNET_SITES + TEXT_SITES),      # cross_out, ff_out: text-guided only
                                                        "show_if": {"kind": ["add", "set_proj", "ablate_dir", "scale", "zero",
                                                                             "set_dims", "patch", "sae_clamp", "ablate_heads"]}})
     positions: str = Field("all", description="all | last | prompt | gen | image | text | 3,4,-1 (image / text: the image tokens / every other token, vision-language models)")

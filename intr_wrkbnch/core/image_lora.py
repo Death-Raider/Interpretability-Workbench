@@ -5,11 +5,16 @@
 `parse` reads a .safetensors (or a state dict) in kohya, diffusers or PEFT naming and matches it to the modules of the
 given models. `attach` applies it with forward hooks: no weight changes, several LoRAs add up, `remove` restores the
 model exactly. `delta` is the same change as a weight tensor.
+
+`import_lora` saves a file as a workbench LoRA artifact (type "lora", meta["image"]; the tensors in diffusers naming, each
+module's alpha beside them) and `load` attaches a saved one: core/lora.py then treats it like a text model's adapter.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,10 +22,12 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 from safetensors import safe_open
-from safetensors.torch import load_file
+from safetensors.torch import load_file, save_file
 
+from . import db
+from . import lora as LR
 from .hooks import STACK
-from .lora import _pattern
+from .session import SESSION, parse_hf_ref
 
 _KEY = re.compile(r"(?P<base>.+?)(?:\.lora_(?P<ab>[AB])(?:\.[^.]+)?\.weight|[._]lora(?:_linear_layer)?\.(?P<old>down|up|mid)\.weight"
                   r"|\.lora_(?P<kohya>down|up|mid)\.weight|\.(?P<alpha>alpha))")
@@ -126,9 +133,10 @@ def _foreign(keys: list[str]) -> str:
     return "not a LoRA of a kind this reader knows"
 
 
-def parse(path_or_state_dict, unet, text_encoder=None) -> Parsed:
-    """Match a LoRA file (or state dict) to the models. ValueError when nothing matches or it is DoRA."""
-    meta: dict = {}
+def parse(path_or_state_dict, unet, text_encoder=None, config: dict | None = None) -> Parsed:
+    """Match a LoRA file (or state dict) to the models. ValueError when nothing matches or it is DoRA. config: a PEFT
+    adapter_config.json (its alphas)."""
+    meta: dict = dict(config or {})
     if isinstance(path_or_state_dict, dict):
         sd = path_or_state_dict
     else:
@@ -136,7 +144,7 @@ def parse(path_or_state_dict, unet, text_encoder=None) -> Parsed:
         if path.suffix.lower() != ".safetensors":
             raise ValueError(f"{path.name}: only .safetensors LoRA files are read")
         with safe_open(str(path), framework="pt") as f:
-            meta = json.loads((f.metadata() or {}).get("lora_adapter_metadata") or "{}")     # diffusers keeps alpha here
+            meta |= json.loads((f.metadata() or {}).get("lora_adapter_metadata") or "{}")     # diffusers keeps alpha here
         sd = load_file(str(path))
     if any("dora_scale" in k or "lora_magnitude_vector" in k for k in sd):
         raise ValueError("this is a DoRA file: DoRA rescales the weight itself, which is not supported")
@@ -172,7 +180,7 @@ def parse(path_or_state_dict, unet, text_encoder=None) -> Parsed:
         of = lambda k: meta.get(f"{which}.{k}", meta.get(k))
         alpha = g["alpha"][1].item() if "alpha" in g else None
         if alpha is None and of("lora_alpha") is not None:
-            alpha = _pattern(of("alpha_pattern") or {}, name, of("lora_alpha"))
+            alpha = LR._pattern(of("alpha_pattern") or {}, name, of("lora_alpha"))
         scale = 1.0 if alpha is None else float(alpha) / (math.sqrt(rank) if of("use_rslora") else rank)
         out.entries.append(Entry(name, which, mod, down, up, mid, scale, rank))
 
@@ -210,16 +218,17 @@ def summary(parsed: Parsed) -> dict:
 class Handle:
     """One LoRA applied to the live models. `enabled` and `strength` act on the next forward call."""
 
+    image = True                       # in core/lora.ACTIVE beside the text models' adapters
+
     def __init__(self, parsed: Parsed, strength: float = 1.0):
         self.enabled = True
         self.set_strength(strength)
-        self._handles = []
-        own = getattr(STACK, "_own_hooks", set())
-        for e in parsed.entries:
-            # First in line and counted among the Stack's hooks: later edits and captures then see the LoRA's output.
-            h = e.module.register_forward_hook(self._hook(e), prepend=True)
-            own.add(h.id)
-            self._handles.append(h)
+        self._n = sum(t.numel() for e in parsed.entries for t in (e.down, e.mid, e.up) if t is not None)
+        # Ahead of the Stack's hooks: its edits and captures see the LoRA's output.
+        self._handles = [STACK.adapter_hook(e.module, self._hook(e)) for e in parsed.entries]
+
+    def n_params(self) -> int:
+        return self._n
 
     def _hook(self, e: Entry):
         factors = [e.down, e.mid, e.up]          # follow the input's device, also after the model has moved
@@ -250,6 +259,155 @@ class Handle:
             h.remove()
         self._handles = []
 
+    detach = remove
+
 
 def attach(parsed: Parsed, strength: float = 1.0) -> Handle:
     return Handle(parsed, strength)
+
+
+# =====================================================================================
+# The library: finding a file, saving it as an artifact, attaching a saved one
+_NAMES = ("adapter_model.safetensors", "pytorch_lora_weights.safetensors")
+
+
+def _choose(files: set[str], subs: list[str] | None, where: str) -> list[str]:
+    """The LoRA file of each subfolder asked for ("" = the root, a file's own name = that file, None = every subfolder)."""
+    parent = lambda f: f.rsplit("/", 1)[0] if "/" in f else ""
+    weights = sorted(f for f in files if f.endswith(".safetensors"))
+    if subs is None:
+        subs = sorted({parent(f) for f in weights} - {""}) or [""]
+    out = []
+    for s in subs:
+        here = [f for f in weights if parent(f) == s]
+        named = [f for n in _NAMES for f in here if f.rsplit("/", 1)[-1] == n]
+        if s in weights:
+            out.append(s)
+        elif named or len(here) == 1:
+            out.append((named or here)[0])
+        elif here:
+            raise ValueError(f"{where} holds several .safetensors files: set subfolder to one of {', '.join(here[:20])}")
+        else:
+            pickled = any(parent(f) == s and f.endswith((".bin", ".pt", ".ckpt")) for f in files)
+            raise ValueError(f"no .safetensors LoRA file in {where} {s}".rstrip()
+                             + (" (pickle files are not loaded)" if pickled else "")
+                             + (f"; it has: {', '.join(weights[:20])}" if weights else ""))
+    return out
+
+
+def _listing(root: Path) -> set[str]:
+    return {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
+
+
+def resolve(source: str, subfolder: str = "") -> list[tuple[Path, str]]:
+    """(local .safetensors file, label) per LoRA asked for. `source` is a file, a folder or a Hugging Face repo id; a repo
+    is read from the cache when the file is there, else only the LoRA file (and adapter_config.json) is downloaded."""
+    source = (source or "").strip().strip('"')
+    if not source:
+        raise ValueError("give a source: a LoRA .safetensors file, a folder with one, or a Hugging Face repo id")
+    root = Path(source).expanduser()
+    if root.is_file():
+        return [(root.resolve(), str(root.resolve()))]
+    subs = LR._sub_list(subfolder)
+    if root.is_dir():
+        root = root.resolve()
+        return [(root / f, str(root / f)) for f in _choose(_listing(root), subs, str(root))]
+    repo = parse_hf_ref(source).strip("/")
+    if not re.fullmatch(r"[\w.\-]+(/[\w.\-]+)?", repo):
+        raise ValueError(f"{source!r} is not a file or folder here and not a Hugging Face repo id")
+    snaps = LR._snapshots(repo)
+    if subs is not None and os.environ.get("WB_UPDATE_MODELS") != "1":
+        for snap in snaps:
+            try:
+                return [(snap / f, f"{repo} / {f}") for f in _choose(_listing(snap), subs, repo)]
+            except ValueError:
+                continue
+    try:
+        from huggingface_hub import HfApi, hf_hub_download
+        files = set(HfApi().list_repo_files(repo))
+    except Exception as e:
+        if not snaps:
+            raise ValueError(f"{source!r} is not a folder here, and the Hugging Face repo could not be read "
+                             f"({type(e).__name__}: {str(e)[:200]})") from e
+        return [(snaps[0] / f, f"{repo} / {f}") for f in _choose(_listing(snaps[0]), subs, repo)]
+    out = []
+    for f in _choose(files, subs, repo):
+        config = f.rsplit("/", 1)[0] + "/adapter_config.json" if "/" in f else "adapter_config.json"
+        if config in files:
+            hf_hub_download(repo, config)
+        out.append((Path(hf_hub_download(repo, f)), f"{repo} / {f}"))
+    return out
+
+
+def _blocks(parsed: Parsed) -> list[dict]:
+    """The units (the workbench's layer numbers) by how much the LoRA changes their weights, the most first."""
+    unit = {id(m): i for i, u in enumerate(SESSION.layers) for m in u.modules()}
+    sums: dict = {}
+    for e, m in zip(parsed.entries, summary(parsed)["modules"]):
+        if id(e.module) in unit:
+            s = sums.setdefault(unit[id(e.module)], [0.0, 0.0])
+            s[0] += m["norm"] ** 2
+            s[1] += e.module.weight.detach().float().norm().item() ** 2
+    rows = [{"layer": i, "label": SESSION.layers[i].meta["label"], "relative": math.sqrt(d / w) if w else 0.0}
+            for i, (d, w) in sums.items()]
+    return sorted(rows, key=lambda r: -r["relative"])
+
+
+def _read(path: Path) -> tuple[Parsed, str]:
+    """(the parsed file, a hash of what was read)."""
+    config, extra = None, b""
+    cfile = path.with_name("adapter_config.json")
+    if path.name == _NAMES[0] and cfile.is_file():
+        extra = cfile.read_bytes()
+        config = json.loads(extra)
+        LR._refuse(config)
+    parsed = parse(path, SESSION.model, SESSION._pipe.text_encoder, config)
+    h = hashlib.sha256(extra)
+    with open(path, "rb") as fh:
+        while chunk := fh.read(1 << 22):
+            h.update(chunk)
+    return parsed, h.hexdigest()
+
+
+def import_lora(items: list[tuple[Path, str]], name: str | None = None) -> list[dict]:
+    """Save LoRA files for the loaded model; all are read before the first is saved. One report per file:
+    {"id", "reused", "format", "ranks", "n_unet", "n_text_encoder", "unmatched", "mismatched", "blocks"}."""
+    read = []
+    for path, label in items:
+        try:
+            read.append((*_read(path), label))
+        except ValueError as e:
+            raise ValueError(f"{label}: {e}") from None
+    out = []
+    for parsed, sha, label in read:
+        rep = {"format": parsed.format, "ranks": sorted({e.rank for e in parsed.entries}),
+               "n_unet": sum(e.model == "unet" for e in parsed.entries),
+               "n_text_encoder": sum(e.model == "text_encoder" for e in parsed.entries),
+               "unmatched": list(parsed.unmatched), "mismatched": list(parsed.mismatched), "blocks": _blocks(parsed)}
+        meta = {"mode": "imported", "image": True, "format": parsed.format, "rank": max(rep["ranks"]),
+                "n_unet": rep["n_unet"], "n_text_encoder": rep["n_text_encoder"],
+                "modules": [f"{e.model}.{e.name}" for e in parsed.entries],
+                "layers": sorted(b["layer"] for b in rep["blocks"]), "sha256": sha, "source": label}
+        aid = LR._find_import(meta)
+        reused = aid is not None
+        if not reused:
+            short = re.split(r" / |[/\\]", label)[-1].removesuffix(".safetensors")
+            title = short if not name else name if len(read) == 1 else f"{name} {short}"
+            tensors = {}
+            for e in parsed.entries:
+                base = f"{e.model}.{e.name}"
+                tensors[f"{base}.alpha"] = torch.tensor(e.scale * e.rank, dtype=torch.float64)
+                for part in ("down", "up", "mid"):
+                    if (t := getattr(e, part)) is not None:
+                        tensors[f"{base}.lora.{part}.weight"] = t.contiguous().clone()
+            aid = db.add_artifact(title, "lora", SESSION.source, meta, "")
+            saved = db.artifact_dir("lora") / f"{aid}.safetensors"
+            save_file(tensors, str(saved))
+            db.q("UPDATE artifacts SET path=? WHERE id=?", (str(saved), aid))
+        out.append({"id": aid, "reused": reused, **rep})
+    return out
+
+
+def load(artifact: dict) -> Handle:
+    """Attach a saved image LoRA to the loaded text-guided UNet and its text encoder."""
+    return attach(parse(artifact["path"], SESSION.model, SESSION._pipe.text_encoder))

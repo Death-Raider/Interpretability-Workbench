@@ -97,6 +97,7 @@ def denoise(inp: DenoiseIn, ctx):
     kw = dict(seed=inp.seed, steps=inp.steps, n=inp.n_images, scheduler=inp.scheduler)
     plain = _sample(ctx, "denoise (plain)", use_stack=False, **kw) if edits and inp.compare_stack else None
     run = _sample(ctx, "denoise", use_stack=True, keep=True, **kw)      # last: the kept run is the one with the Stack
+    run.plain = None if plain is None else plain.xs[-1]
     final = D.pictures(run.xs[-1])
     base = None if plain is None else D.pictures(plain.xs[-1])
     plots = [_picture(_strip(final), f"with the Stack ({edits} edit{'s' * (edits != 1)})" if edits else "result")]

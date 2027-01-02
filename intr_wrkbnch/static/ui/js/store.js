@@ -93,6 +93,7 @@ export function parseId(id) {
 export const modelKind = () => store.state.model?.kind || (store.state.model?.vlm ? 'vlm' : 'lm');
 /** Does this tool work on the loaded kind of model? ('lm' covers text and vision-language models) */
 export const kindOk = t => (!t?.kinds || t.kinds.includes(['unet', 'file', 'image_vae', 'dit'].includes(modelKind()) ? modelKind() : 'lm'))
+  && !(t?.text && modelKind() === 'unet' && !store.state.model?.text)      // the prompt tools: text-guided UNets only
   && (t?.video == null || modelKind() !== 'dit' || t.video === !!store.state.model?.video);     // dit: some tools are for videos or for pictures only
 /** The "layers" are named units (image UNet, image VAE). */
 export const hasUnits = s => ['unet', 'image_vae'].includes(s?.kind);

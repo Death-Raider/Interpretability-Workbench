@@ -206,9 +206,15 @@ function forKind(tool) {
     const sites = k => ({...props[k], enum: props[k].unet_enum, default: props[k].unet_enum[0]});
     return {...props, in_site: sites('in_site'), out_site: sites('out_site')};
   }
+  if (tool.name === 'text_to_image' && s.model?.text) {                      // the model's own size, steps and guidance
+    const out = {...props};
+    for (const k of ['size', 'steps', 'guidance']) if (out[k]) out[k] = {...out[k], default: s.model[k]};
+    return out;
+  }
   if (tool.name !== 'stack_add') return props;
   const kinds = ['add', 'set_proj', 'ablate_dir', 'scale', 'zero', 'set_dims', 'ablate_heads'], out = {...props};
-  if (out.site) out.site = {...out.site, enum: out.site.unet_enum || Object.keys(s.sites || {}), default: 'block_out', description: 'where in the unit'};
+  const has = v => !['cross_out', 'ff_out'].includes(v) || v in (s.sites || {});       // a text-guided UNet's own
+  if (out.site) out.site = {...out.site, enum: (out.site.unet_enum || Object.keys(s.sites || {})).filter(has), default: 'block_out', description: 'where in the unit'};
   if (out.kind?.enum) out.kind = {...out.kind, enum: out.kind.enum.filter(k => kinds.includes(k))};
   if (out.layers) out.layers = {...out.layers, default: '0', description: `unit index 0-${s.layers.length - 1}, as in the 3D view`};
   if (out.steps && s.kind === 'image_vae') out.steps = {...out.steps, hidden: true};        // no denoising steps
