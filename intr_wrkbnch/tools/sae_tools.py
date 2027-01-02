@@ -179,7 +179,8 @@ def _collect_vision(inp: CollectIn, ctx):
 
 
 @tool("collect_activations", SAE_GROUP, "Collect activations",
-      "Run a corpus through the model and store per-token activations at (layer, site) as an 'acts' artifact.",
+      "Run a corpus through the model and store per-token activations at (layer, site) as an 'acts' artifact. "
+      "On image models: each text is a prompt, and the places of its picture are stored.",
       CollectIn, long=True, kinds=KINDS)
 def collect_activations(inp: CollectIn, ctx):
     SESSION.require()
@@ -912,7 +913,8 @@ def _vision_browser(inp: BrowseIn, sae, A: dict, ix: dict, notes: list[str]):
 
 
 @tool("feature_browser", SAE_GROUP, "Feature browser",
-      "Top activating examples (token in [[ ]]), activation histogram and logit-lens tokens for SAE features.",
+      "Top activating examples (token in [[ ]]), activation histogram and logit-lens tokens for SAE features. "
+      "On image models: the strongest pictures, with the feature as a map over them.",
       BrowseIn, long=True, kinds=KINDS)
 def feature_browser(inp: BrowseIn, ctx):
     SESSION.require()
@@ -1024,7 +1026,8 @@ def _picture_search(inp: SearchIn, sae, ctx):
 
 
 @tool("feature_search", SAE_GROUP, "Feature search",
-      "Run a prompt, encode its activations with an SAE: tokens x features heatmap and top features.", SearchIn,
+      "Run a prompt, encode its activations with an SAE: tokens x features heatmap and top features. "
+      "On image models: each feature as a map over the picture.", SearchIn,
       kinds=KINDS)
 def feature_search(inp: SearchIn, ctx):
     sae = load_artifact(inp.sae, _dev())

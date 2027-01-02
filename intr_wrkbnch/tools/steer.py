@@ -291,7 +291,7 @@ def make_ivs(mode, layers, coefs, u, pos, label):
 
 @tool("steer_curve", "Steer", "Steer with a per-layer curve",
       "Add (or set) a direction over several layers so the residual projection moves by the requested curve; "
-      "compensates the carry-forward double counting. Pushes interventions to the stack.",
+      "compensates the carry-forward double counting. Pushes interventions to the stack. On image models: the picture before and after.",
       CurveIn, long=True, kinds=KINDS, video=False)
 def steer_curve(inp: CurveIn, ctx):
     SESSION.require()
@@ -397,7 +397,8 @@ class SweepIn(BaseModel):
 
 
 @tool("steer_sweep", "Steer", "Steering sweep",
-      "Generate once per coefficient (temporary adds, not pushed); optional target-token probability curve.",
+      "Generate once per coefficient (temporary adds, not pushed); optional target-token probability curve. "
+      "On image models: one picture per coefficient, side by side.",
       SweepIn, long=True, kinds=KINDS, video=False)
 def steer_sweep(inp: SweepIn, ctx):
     SESSION.require()
@@ -444,7 +445,8 @@ class EffectIn(BaseModel):
 
 
 @tool("edit_effect", "Steer", "What did the stack do?",
-      "Next-token distribution base vs current stack: top-k, KL(base||edited), per-layer residual change norm.",
+      "Next-token distribution base vs current stack: top-k, KL(base||edited), per-layer residual change norm. "
+      "On image models: the picture with and without the stack.",
       EffectIn, kinds=KINDS, video=False)
 def edit_effect(inp: EffectIn, ctx):
     SESSION.require()
