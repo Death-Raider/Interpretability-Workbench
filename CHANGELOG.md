@@ -4,6 +4,10 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [2.1.1] - 2027-01-02
+
+Fixes only: results that were wrong without an error. If you used one of the tools below with Stack edits on, run it again.
+
 ### Fixed
 
 - `distil_stack` and `lora_compare`: with an edit at `last`, `gen`, a negative position or `image` / `text`, the KL on continuations edited only the last token of each text, so the "edited model" was almost the plain one and the KL far too small (8 times on a tiny test model). It now follows generation.
@@ -332,7 +336,8 @@ First release, on PyPI as `interpretability-workbench`.
 - Verification against TransformerLens on Qwen3-0.6B: 48 of 48 comparisons within tolerance ([docs/VERIFICATION.md](docs/VERIFICATION.md)).
 - The in-app Learning tab with lessons, and guides for every tool.
 
-[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.1.1...HEAD
+[2.1.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.5.1...v2.0.0
 [1.5.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.5.0...v1.5.1
