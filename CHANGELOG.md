@@ -4,6 +4,20 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
+### Fixed
+
+- `distil_stack` and `lora_compare`: with an edit at `last`, `gen`, a negative position or `image` / `text`, the KL on continuations edited only the last token of each text, so the "edited model" was almost the plain one and the KL far too small (8 times on a tiny test model). It now follows generation.
+- `snapshot`, `collect_activations` (with the Stack): texts run in padded batches, so a `last` or negative-position edit landed on padding and every text but the longest was read unedited. Such Stacks now run one text at a time.
+- `perturb_landscape` and the maths loss of the side-effect checks (with the Stack): the same edits did not reach the tokens that predict the target, so probabilities and losses were those of the model without them.
+- `bfloat16` / `float16`: a weight edit on a Linear was added after the output had been rounded, so cancelling a large weight could also lose the small ones in its row.
+- Two `expert_mask` items on one layer: only the last one held.
+- `ablate_heads` with a head the layer does not have (for example `-1`) was accepted and removed nothing. It is now refused.
+- `make_direction` with a Stack in its `condition` (`stack:<id>` or `current`) read the model without that Stack.
+- `fit_rotation` patch test with a Stack in `model_b`: its probabilities and percentages were measured without that Stack.
+- A transcoder on a vision block with `image` or `text` positions edited the wrong patches or stopped with an error.
+- A cross-layer transcoder edit that failed to attach left its first hooks on the model, which kept editing every later run.
+- Vision-language models: after changing the picture, the activation views could show the numbers of the old one.
+
 ## [2.1.0] - 2027-01-02
 
 The tools for language models work on UNets and image transformers. Language models behave as before. See `docs/IMAGE_TOOLS.md`.

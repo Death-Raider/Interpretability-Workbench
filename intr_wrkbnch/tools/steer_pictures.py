@@ -53,11 +53,12 @@ def _groups(layers: list[int], site: str) -> list[list[int]]:
 
 
 def _read(prompts: list[str], layers: list[int], site: str, inp, ctx) -> dict:
-    """{layer: (pictures, d)}: for every prompt's picture the mean over places and recorded steps, Stack off."""
+    """{layer: (pictures, d)}: for every prompt's picture the mean over places and recorded steps, with the Stack of the caller's condition()."""
     from ..core import picture_acts
     out = {}
     for group in _groups(layers, site):
-        X, refs, _ = picture_acts.collect(prompts, [(l, site) for l in group], per_picture=PLACES, ctx=ctx, **_settings(inp))
+        X, refs, _ = picture_acts.collect(prompts, [(l, site) for l in group], per_picture=PLACES, ctx=ctx, use_stack=True,
+                                          **_settings(inp))
         for j, l in enumerate(group):
             out[l] = torch.stack([X[refs[:, 0] == i, j].float().mean(0) for i in range(len(prompts))])
     return out

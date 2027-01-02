@@ -364,7 +364,7 @@ class HookManager:
             new = self._apply_tc(iv, x_in.permute(0, 2, 3, 1).reshape(B, H * W, x_in.shape[1]), flat)
             return h if new is flat else h.clone().copy_(new.reshape(B, H, W, C).permute(0, 3, 1, 2))
         T = h.shape[1]
-        mask = self._positions(iv.positions, T, h.device)
+        mask = self._positions(iv.positions, T, h.device, iv.site)
         if not mask.any():
             return h
         p, k = iv.params, iv.kind
@@ -440,11 +440,11 @@ class HookManager:
             return None if tokens(x) != tokens(h) else self._apply_tc(iv, x, h)
         return [self._register(li, si, grab), self._register(lo, so, edit)]
 
-    def _register_clt(self, iv: Intervention) -> list:
-        """CLT edits: capture MLP inputs layer by layer, add the CLT's contribution to each MLP output."""
+    def _register_clt(self, iv: Intervention, handles: list) -> None:
+        """CLT edits: capture MLP inputs layer by layer, add the CLT's contribution to each MLP output. The hooks go into
+        `handles` one by one, so that a failure half way still removes the ones already attached."""
         clt = iv.params["clt"]
         cell: dict = {"x": {}, "z": {}}
-        handles = []
 
         def flat(t):                                      # a UNet feature map: every pixel is a "token"
             return t.flatten(2).transpose(1, 2) if t.dim() == 4 else t
@@ -463,8 +463,8 @@ class HookManager:
                     return None
                 return new if h.dim() != 4 else h.clone().copy_(new.transpose(1, 2).reshape(h.shape))
             si, so = clt.sites(L)
-            handles += [self._register(L, si, grab), self._register(L, so, edit)]
-        return handles
+            for site, fn in ((si, grab), (so, edit)):
+                handles.append(self._register(L, site, fn))
 
     def _apply_clt(self, iv: Intervention, cell: dict, L: int, x: torch.Tensor, h: torch.Tensor) -> torch.Tensor:
         p, clt = iv.params, iv.params["clt"]
@@ -618,11 +618,18 @@ class HookManager:
                 w.copy_(old)
         return undo
 
-    def _weight_hook(self, iv: Intervention):
+    def _low_precision(self, mod) -> bool:
+        """A standard Linear whose output is rounded before a hook could correct it: recompute it instead."""
+        return isinstance(mod, StreamLinear) or (mod.weight.dtype in (torch.bfloat16, torch.float16)
+                                                 and getattr(mod.forward, "__func__", None) is torch.nn.Linear.forward)
+
+    def _weight_hook(self, iv: Intervention, changes_by_module: dict):
         """weight_edit: W[row, col] += delta for every (row, col, delta) in params['edits'], done as a hook on the Linear module:
         out[..., row] += delta * x[..., col]. Mathematically the same as editing the weight; the stored weights stay untouched,
         so the edit can be toggled, saved, diffed and removed like any other stack item."""
         mod = self.s.model.get_submodule(iv.params["module"])
+        if self._low_precision(mod):
+            return self._recompute(mod, changes_by_module, edits=iv.params["edits"])
         by_row: dict = {}
         for r, c, d in iv.params["edits"]:
             by_row.setdefault(int(r), []).append((int(c), float(d)))
@@ -638,8 +645,19 @@ class HookManager:
             return out
         return self._output_hook(mod, hook)
 
-    def _masked_linear_hook(self, mod, masks):
-        """Recompute the base projection before other hooks add adapters or weight edits."""
+    def _recompute(self, mod, changes_by_module: dict, mask=None, edits=()):
+        """Collect the masks and weight edits of one low-precision Linear; the first of them registers the hook."""
+        new = mod not in changes_by_module
+        masks, by_row = changes_by_module.setdefault(mod, ([], {}))
+        if mask:
+            masks.append(mask)
+        for r, c, d in edits:
+            by_row.setdefault(int(r), []).append((int(c), float(d)))
+        return self._recompute_hook(mod, masks, by_row) if new else None
+
+    def _recompute_hook(self, mod, masks, by_row):
+        """Recompute the base projection before other hooks add adapters. Rows with weight edits are summed in float32
+        and rounded once."""
         cache = None
 
         def hook(module, args, kwargs, output):
@@ -657,7 +675,15 @@ class HookManager:
                 if cacheable:
                     cache = weight, weight._version, masked
             x = args[0] if args else kwargs["input"]
-            return torch.nn.functional.linear(x, masked, module.bias)
+            out = torch.nn.functional.linear(x, masked, module.bias)
+            for r, cd in by_row.items():
+                cols = torch.tensor([c for c, _ in cd], device=x.device)
+                dl = torch.tensor([d for _, d in cd], device=x.device, dtype=torch.float32)
+                value = x.float() @ masked[r].float() + (x.index_select(-1, cols).float() * dl).sum(-1)
+                if module.bias is not None:
+                    value = value + module.bias[r].float()
+                out[..., r] = value.to(out.dtype)
+            return out
 
         # This hook replaces the output. Put it before existing edits and let
         # _output_hook keep it ahead of later edits and captures as well.
@@ -665,19 +691,17 @@ class HookManager:
         self._own_hooks.add(handle.id)
         return handle
 
-    def _mask_hook(self, iv: Intervention, masks_by_module):
+    def _mask_hook(self, iv: Intervention, masks_by_module, changes_by_module):
         """Prune a block by magnitude without modifying stored weights."""
         p = iv.params
         mod = self.s.model.get_submodule(p["module"])
         r0, r1, c0, c1 = int(p["r0"]), int(p["r1"]), int(p["c0"]), int(p["c1"])
         thr, inv = float(p["threshold"]), bool(p.get("invert"))
-        previous = masks_by_module.setdefault(mod, [])
         # Subtracting from an already rounded output can lose the entire retained signal.
         # For a standard low-precision Linear, apply all masks before rounding once.
-        if isinstance(mod, StreamLinear) or (mod.weight.dtype in (torch.bfloat16, torch.float16)
-                and getattr(mod.forward, "__func__", None) is torch.nn.Linear.forward):
-            previous.append((r0, r1, c0, c1, thr, inv))
-            return self._masked_linear_hook(mod, previous) if len(previous) == 1 else None
+        if self._low_precision(mod):
+            return self._recompute(mod, changes_by_module, mask=(r0, r1, c0, c1, thr, inv))
+        previous = masks_by_module.setdefault(mod, [])
 
         # Each hook subtracts from the output using the original weights. Only subtract
         # entries that earlier masks on this module have not already removed.
@@ -903,19 +927,22 @@ class HookManager:
         captured: dict = {}
         undo = []
         experts: dict = {}                         # (layer, expert) -> its expert_scale items, hooked together below
-        masks_by_module = {}
+        masks_by_module, changes_by_module = {}, {}
+        gone: dict = {}                            # layer -> its expert_mask items: one hook, or the last would undo the others
         try:
             for iv in ivs:
                 if iv.kind in TC_KINDS:
                     handles += self._register_tc(iv)
                 elif iv.kind in CLT_KINDS:
-                    handles += self._register_clt(iv)
+                    self._register_clt(iv, handles)
                 elif iv.kind in ("weight_edit", "weight_mask") and not hasattr(self.s.model.get_submodule(iv.params["module"]), "in_features"):
                     undo.append(self._weight_inplace(iv))
                 elif iv.kind == "weight_edit":
-                    handles.append(self._weight_hook(iv))
+                    handle = self._weight_hook(iv, changes_by_module)
+                    if handle is not None:
+                        handles.append(handle)
                 elif iv.kind == "weight_mask":
-                    handle = self._mask_hook(iv, masks_by_module)
+                    handle = self._mask_hook(iv, masks_by_module, changes_by_module)
                     if handle is not None:
                         handles.append(handle)
                 elif iv.kind == "moe_patch":
@@ -924,11 +951,14 @@ class HookManager:
                 elif iv.kind == "bypass":
                     handles += self._bypass_hook(iv)
                 elif iv.kind == "expert_mask":
-                    handles.append(self._expert_mask_hook(iv))
+                    gone.setdefault(int(iv.layer), []).append(iv)
                 elif iv.kind == "expert_scale":
                     experts.setdefault((int(iv.layer), int(iv.params["expert"])), []).append(iv)
                 else:
                     handles.append(self._register(iv.layer, iv.site, lambda h, iv=iv: self._apply(iv, h)))
+            for layer, group in gone.items():
+                banned = [e for iv in group for e in iv.params["experts"]]
+                handles.append(self._expert_mask_hook(Intervention("expert_mask", layer, params={"experts": banned})))
             for (layer, expert), group in experts.items():
                 handles.append(self._expert_scale_hook(layer, expert, group))
             for (layer, site, *tap) in (capture or []):

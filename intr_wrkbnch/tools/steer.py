@@ -82,7 +82,8 @@ def _vec_for(text: str, layer: int, site: str, pos: str) -> torch.Tensor:
 
 def _vecs_for(text: str, layers: list[int], site: str, pos: str) -> dict:
     """Like _vec_for, for several layers from one forward pass."""
-    _, cap, _ = forward(text, use_stack=False, capture=[(l, site) for l in layers])
+    # the caller's condition() decides which Stack is on (none for "base")
+    _, cap, _ = forward(text, use_stack=True, capture=[(l, site) for l in layers])
     out = {}
     for l in layers:
         h = cap[(l, site)]

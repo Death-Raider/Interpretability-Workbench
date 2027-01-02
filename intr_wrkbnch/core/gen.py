@@ -68,25 +68,29 @@ def forward(text: str, use_stack: bool = True, extra=None, capture=None, chat: b
     return logits, {k: v[0][0] for k, v in cap.items()}, toks   # captures: (T, d)
 
 
-def _score_steps(ids: torch.Tensor, prompt_len: int, targets: list[int]) -> list[float]:
-    """Feed the known continuation one step at a time so 'last' follows generation."""
+def _score_steps(ids: torch.Tensor, prompt_len: int, targets: list[int], keep_rows: list | None = None) -> list[float]:
+    """Feed the known continuation one step at a time so 'last' follows generation. keep_rows collects each step's
+    log-probabilities over the vocabulary."""
     use_cache = SESSION.model.generation_config.use_cache is not False
     # As in generation, avoid projecting the entire prefix onto the vocabulary when possible.
     params = inspect.signature(SESSION.model.forward).parameters
-    keep = {"logits_to_keep": 1} if "logits_to_keep" in params else {}
+    only_last = {"logits_to_keep": 1} if "logits_to_keep" in params else {}
     # No attention mask: one unpadded prompt needs none, and Qwen-VL derives wrong cached positions from a full-length one.
     cache = {}
     scores = []
     for end, token in enumerate(targets, start=prompt_len):
         # With a KV cache earlier edits persist. Without one, generation recomputes the prefix.
         step = ids[:, end - 1:end] if cache else ids[:, :end]
-        out = SESSION.model(input_ids=step, use_cache=use_cache, **cache, **keep)
+        out = SESSION.model(input_ids=step, use_cache=use_cache, **cache, **only_last)
         if use_cache:
             # Transformers versions differ in how they name the cache.
             key = "cache" if hasattr(out, "cache") else "past_key_values"
             past = getattr(out, key, None)
             cache = {key: past} if past is not None else {}
-        scores.append(torch.log_softmax(out.logits[0, -1].float(), -1)[token].item())
+        row = torch.log_softmax(out.logits[0, -1].float(), -1)
+        scores.append(row[token].item())
+        if keep_rows is not None:
+            keep_rows.append(row.cpu())
         del out
     return scores
 
@@ -121,6 +125,24 @@ def target_logprob(prompt: str, target: str, use_stack: bool = True, extra=None,
     return {"first_token_prob": float(torch.tensor(tok_lp[0]).exp()) if tok_lp else 0.0,
             "seq_logprob": float(sum(tok_lp)), "seq_prob": float(torch.tensor(sum(tok_lp)).exp()),
             "n_target_tokens": len(t_ids)}
+
+
+@torch.no_grad()
+def target_rows(p_ids: list[int], t_ids: list[int], use_stack: bool = True, extra=None) -> torch.Tensor:
+    """(len(t_ids), vocab) cpu log-probabilities predicting each target token, one prompt, as generation would."""
+    rows: list = []
+    ids = torch.tensor([p_ids + t_ids[:-1]], device=SESSION.device)
+    with STACK.run(use_stack=use_stack, extra=extra, prompt_len=len(p_ids)):
+        _score_steps(ids, len(p_ids), t_ids, rows)
+    return torch.stack(rows)
+
+
+def padding_safe(use_stack: bool = True, extra=None) -> bool:
+    """May right-padded or teacher-forced texts share one forward pass? Not with edits placed relative to a text's end
+    or to the prompt: they would land on padding, or miss the tokens that predict the target."""
+    ivs = ([i for i in STACK.stack if i.enabled] if use_stack else []) + list(extra or [])
+    return all(i.positions == "all" or (isinstance(i.positions, (list, tuple)) and all(p >= 0 for p in i.positions))
+               for i in ivs if not i.part)
 
 
 # ---------------- batched (left padded) helpers ----------------

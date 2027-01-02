@@ -27,7 +27,7 @@ from ..core import datasets as D
 from ..core import db
 from ..core import picture_acts as PA
 from ..core import plots as P
-from ..core.gen import forward
+from ..core.gen import forward, padding_safe
 from ..core.hooks import STACK
 from ..core.picture_form import KINDS, LM, PICTURE, _PictureIn
 from ..core.registry import tool
@@ -192,10 +192,11 @@ def collect_activations(inp: CollectIn, ctx):
     tok.padding_side = "right"
     chunks, ridx, tidx, tid = [], [], [], []
     ids_per_text: list[list[int]] = []
-    n_batches = math.ceil(len(texts) / inp.batch_size)
+    bs = inp.batch_size if padding_safe(inp.use_stack) else 1
+    n_batches = math.ceil(len(texts) / bs)
     try:
         for b in ctx.progress(range(n_batches), total=n_batches, desc="collect"):
-            batch = texts[b * inp.batch_size:(b + 1) * inp.batch_size]
+            batch = texts[b * bs:(b + 1) * bs]
             enc = tok(batch, return_tensors="pt", padding=True, truncation=True,
                       max_length=inp.max_length).to(SESSION.device)
             with torch.no_grad(), STACK.run(use_stack=inp.use_stack, capture=[(inp.layer, inp.site)]) as cap:
@@ -204,7 +205,7 @@ def collect_activations(inp: CollectIn, ctx):
             mask = enc["attention_mask"].bool().cpu()
             ids = enc["input_ids"].cpu()
             for j in range(len(batch)):
-                t_i = b * inp.batch_size + j
+                t_i = b * bs + j
                 m = mask[j]
                 ids_per_text.append(ids[j][m].tolist())
                 pos = m.nonzero().squeeze(-1)

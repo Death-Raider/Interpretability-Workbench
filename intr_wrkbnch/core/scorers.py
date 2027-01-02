@@ -18,7 +18,7 @@ import torch
 
 from . import datasets as D
 from . import db
-from .gen import format_prompt, generate_batch, last_logits
+from .gen import format_prompt, generate_batch, last_logits, padding_safe, target_rows
 from .hooks import STACK
 from .judging import LABELS, PROMPT, looks_repetitive
 from .session import SESSION
@@ -89,6 +89,9 @@ def nll_rows(items: list[tuple[list[int], list[int]]], extra, use_stack: bool, b
     """(summed loss, n tokens) of each target t after its prompt p, for items (p ids, t ids). The unembedding runs only
     on target positions, 256 rows at a time: full (B, T, vocab) float logits were ~8 GB here and spilled into shared
     GPU memory (10 s per maths score instead of ~0.5 s)."""
+    if not padding_safe(use_stack, extra):
+        rows = [target_rows(p, t, use_stack, extra) for p, t in items]
+        return [(float(-lp[torch.arange(len(t)), t].sum()), len(t)) for lp, (_, t) in zip(rows, items)]
     pad = SESSION.tok.pad_token_id
     dec, head = SESSION.model.get_decoder(), SESSION.unembed
     sc = getattr(SESSION.cfg, "logits_scaling", None)

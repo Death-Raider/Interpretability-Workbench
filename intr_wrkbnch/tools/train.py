@@ -35,7 +35,7 @@ from ..core import picture_acts as PA
 from ..core import pictures as PI
 from ..core import plots as P
 from ..core.conditions import condition
-from ..core.gen import generate
+from ..core.gen import generate, padding_safe, target_rows
 from ..core.hooks import STACK, Intervention
 from ..core.registry import check_cancel, tool
 from ..core.session import SESSION
@@ -1043,8 +1043,15 @@ def _cont_kl(fulls, prompts, ivs, max_length):
         plen = torch.tensor([len(SESSION.tok(p)["input_ids"]) for p in prompts[i:i + 4]], device=ids.device)
         pos = torch.arange(ids.shape[1], device=ids.device)
         mask = ((pos[None] >= plen[:, None] - 1) & am.bool()).float()      # positions predicting continuation
-        with adapters_off(), STACK.run(use_stack=False, extra=ivs):
-            te = m(**enc).logits
+        if padding_safe(False, ivs):
+            with adapters_off(), STACK.run(use_stack=False, extra=ivs):
+                te = m(**enc).logits
+        else:                          # the edit follows generation, as when these continuations were written
+            with adapters_off():
+                te = torch.zeros(*ids.shape, SESSION.unembed.weight.shape[0], device=ids.device)
+                for j, p in enumerate(plen.tolist()):
+                    row = ids[j][am[j].bool()].tolist()
+                    te[j, p - 1:len(row)] = target_rows(row[:p], row[p:] + [0], False, ivs).to(ids.device)
         with STACK.run(use_stack=False):
             x = m(**enc).logits
         out.append(float(_kl(te, x, mask)))
