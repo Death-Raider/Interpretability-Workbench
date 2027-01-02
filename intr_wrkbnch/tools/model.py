@@ -19,12 +19,12 @@ class LoadIn(BaseModel):
                                                    "or a .safetensors / .gguf file (opened view-only)")
     device: Literal["auto", "cuda", "cpu"] = "auto"
     dtype: Literal["bfloat16", "float16", "float32"] = "bfloat16"
-    run: bool = Field(False, description="a single image VAE (.safetensors), Qwen-Image 2.1 or MOSS-Image file: load it so that it can run "
+    run: bool = Field(False, description="a single image VAE (.safetensors), Qwen-Image 2.1, MOSS-Image or LTX 2.5 file: load it so that it can run "
                                          "(off: open it for viewing only)")
     restore: bool = Field(False, description="bring back the Stack, image and LoRAs you last had on this model")
 
 
-@tool("load_model", "Model", "Load model", "Load a Hugging Face language model, vision-language model, image UNet or image VAE (replaces the current one).", LoadIn, long=True, kinds=None)
+@tool("load_model", "Model", "Load model", "Load a Hugging Face language model, vision-language model, image UNet, image VAE, or text-to-image or text-to-video file (replaces the current one).", LoadIn, long=True, kinds=None)
 def load_model(inp: LoadIn, ctx):
     src = inp.source.strip()
     up = db.DATA / "uploads" / src
