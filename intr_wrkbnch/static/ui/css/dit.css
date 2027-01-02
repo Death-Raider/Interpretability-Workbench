@@ -39,6 +39,7 @@
 .dt-card figure { margin: 0; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; }
 .dt-card canvas { width: 100%; aspect-ratio: 1; display: block; }
 .dt-card .dt-now { cursor: crosshair; }
+.dt-card.words figure { display: none; }                                               /* an unfolded part is on the stage */
 .dt-card figcaption { font-size: var(--fs-xs); color: var(--text-2); text-align: center; }
 .dt-card .dt-words { position: static; grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; justify-content: center; align-items: center; max-width: none; max-height: 68px; overflow-y: auto; padding: 0; }
 .sl.dt-name { font: 600 12px var(--font); color: var(--text-2); cursor: default; }

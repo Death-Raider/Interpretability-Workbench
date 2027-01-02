@@ -241,7 +241,11 @@ def encode(prompts: list[str], use_stack: bool = True, extra=None) -> list[tuple
         for i, (k, p) in enumerate(zip(keys, prompts)):
             if k not in _TEXT and "+" not in k and (folder / f"{k}.pt").exists():
                 d = torch.load(folder / f"{k}.pt", weights_only=True)
-                _TEXT[k] = d["emb"], d["tokens"]
+                if "added" in d:
+                    _ADDED[k] = d["added"]
+                    _ADDED[k].resid = d["resid"].float()
+                if "added" in d or not getattr(family(), "has_parts", False):    # an older file lacks what each layer did: encode once more
+                    _TEXT[k] = d["emb"], d["tokens"]
             if k not in _TEXT:
                 todo[k] = p, parts.active("text", use_stack, extra, i > 0)
         if todo:
@@ -260,7 +264,8 @@ def encode(prompts: list[str], use_stack: bool = True, extra=None) -> list[tuple
                     _ADDED[k] = torch.stack(r)
                     _ADDED[k].resid = torch.stack(states[list(todo).index(k)])
                 if "+" not in k:
-                    torch.save({"emb": out[0], "tokens": out[1]}, folder / f"{k}.pt")
+                    seen = {"added": _ADDED[k].clone(), "resid": _ADDED[k].resid.half()} if r else {}
+                    torch.save({"emb": out[0], "tokens": out[1], **seen}, folder / f"{k}.pt")
         return [_TEXT[k] for k in keys]
 
 

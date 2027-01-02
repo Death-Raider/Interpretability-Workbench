@@ -243,3 +243,11 @@ def test_text_encoder_residual_route():
         own = pipe.text_encoder(ids, output_hidden_states=True).hidden_states[-1][0, got["word"]]
     assert got["layers"][-1]["n"] == own.numel()
     assert got["layers"][-1]["norm"] == pytest.approx(float(own.norm()), rel=1e-5)
+
+
+def test_default_word_is_the_prompts_last_word():
+    from intr_wrkbnch.core.parts import _last_word
+    chat = ["<|im_start|>", "user", "\n", "a", " wooden", " tab", "le", "<|im_end|>", "\n", "<|im_start|>", "assistant", "\n"]
+    assert _last_word(chat, "a wooden table.") == 6
+    assert _last_word(["<|startoftext|>", "a", "red", "cat", "<|endoftext|>"], "a red cat") == 3
+    assert _last_word(["<|im_start|>", "a", "\n"], "") == 1

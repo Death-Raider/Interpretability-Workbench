@@ -5,7 +5,7 @@
 // host = {plate({x,y,z,w,h,d,part,oid,cls,off, slab?}) -> mesh (slab = {t, sIn, sOut, fill, edge, turn}: one turned plate of an unfolded row),
 //         add(object), label(pos, text, {cls, oid, title, under, fixed}) -> node,
 //         spot(part) -> {x, y, z, s, dir, grow, rowX, rowY (where the row is when it is not where the box is), from, to (points the row is wired to),
-//         extent (more points to frame)}, rebuild(), frame(points), pose() -> pose, fly(pose), render(), ran(), which(), word()}
+//         extent (more points to frame), short (small labels), stub (length of the 'prompt words' wire), gapY (between rows), rowNames}, rebuild(), frame(points), pose() -> pose, fly(pose), render(), ran(), which(), word()}
 import * as THREE from '../vendor/three.module.js';
 import {store, parseId, editClass} from './store.js';
 import {api} from './api.js';
@@ -56,10 +56,10 @@ export function createParts({key, video, host}) {
     });
     const inner = vae ? 3.6 : 1.4, gap = vae ? (small ? 2 : 3.6) : (small ? 2.4 : 4);
     const width = it => it.els.reduce((a, e) => a + 2 * e.half + inner, -inner);
-    const cols = small ? Math.min(vae ? 4 : 3, n) : vae ? (n <= 24 ? n : Math.ceil(n / 2)) : Math.min(n, n <= 24 ? 6 : 8), rows = Math.ceil(n / cols);
+    const cols = spot.cols ? Math.min(n, spot.cols(n)) : small ? Math.min(vae ? 4 : 3, n) : vae ? (n <= 24 ? n : Math.ceil(n / 2)) : Math.min(n, n <= 24 ? 6 : 8), rows = Math.ceil(n / cols);
     const groups = Array.from({length: rows}, (_, r) => items.slice(r * cols, (r + 1) * cols)), widths = groups.map(g => g.reduce((a, it) => a + width(it) + gap, -gap)), full = Math.max(...widths);
     const high = groups.map(g => Math.max(...g.map(i => i.s))), ys = [0];       // each row as tall as its own plates
-    for (let r = 1; r < rows; r++) ys.push(ys[r - 1] - (high[r - 1] + high[r]) / 2 - 8);
+    for (let r = 1; r < rows; r++) ys.push(ys[r - 1] - (high[r - 1] + high[r]) / 2 - (spot.gapY ?? 8));
     const left = spot.dir > 0 ? spot.rowX ?? spot.x : spot.dir < 0 ? spot.x - full : spot.x - full / 2;
     const base = spot.rowY ?? spot.y, top = spot.grow === 'up' ? base - ys.at(-1) : base;
     const at = groups.flatMap((g, r) => {
@@ -105,7 +105,9 @@ export function createParts({key, video, host}) {
           const m = board(e, z, 6, 4), d = T?.layers?.[i];
           if (!d) continue;
           show(m, imgCanvas(unb64(d.b64, d.n), 64, Math.ceil(d.n / 64), d.p99));
-          host.label(new THREE.Vector3(e.x, e.y - 3, z), `T${i} resid · |x| ${d.norm.toFixed(0)}`, {cls: 'wire', under: true, fixed: true});
+          const full = `T${i} resid · |x| ${d.norm.toFixed(0)}`, at = new THREE.Vector3(e.x, e.y - 3, z);
+          if (spot.short) button(at, `|x| ${d.norm.toFixed(0)}`, oid, {cls: 'wire', under: true, fixed: true, title: full});
+          else host.label(at, full, {cls: 'wire', under: true, fixed: true});
         } else if (e.role) {
           const k = e.role, m = slab(e.x, e.y, z, k.kind, {t: k.t, sIn: FACE, sOut: FACE, fill: k.fill, edge: k.edge});
           m.userData.tip = () => `${NAME.text} · ${lay.label ?? i} · ${k.name}\nclick for its weights`;
@@ -117,7 +119,7 @@ export function createParts({key, video, host}) {
             button(new THREE.Vector3(e.x + q.x, e.y + q.y - .5, z), partLabel(q.name), q.mesh.userData.oid, {cls: 'child', under: true, fixed: true, title: q.name});
           }
           for (const q of opened.marks) host.label(new THREE.Vector3(e.x + q.x, e.y + q.y, z), q.text, {cls: 'wire', under: true, fixed: true});
-          unitBounds = [-1, 1].flatMap(a => [-9, 10].map(b => new THREE.Vector3(e.x + a * (e.half + 2.5), e.y + b, z)));
+          unitBounds = [-1, 1].flatMap(a => [-9, 14].map(b => new THREE.Vector3(e.x + a * (e.half + 2.5), e.y + b, z)));
           button(new THREE.Vector3(e.x, e.y + 11, z), `${lay.label ?? i}  ×`, oid, {cls: 'ext part head', fixed: true, title: 'Fold it again (Esc)'});
         } else {
           const meshes = e.slabs.map(b => {
@@ -137,8 +139,9 @@ export function createParts({key, video, host}) {
       if (!vae) lx = (p.els[0].x + p.els[1].x) / 2;
       const opened_ = p.els.some(e => e.flat);
       // the encoder's layer names go above (the residual tiles' labels are below); the decoder's alternate in height
-      const ly = vae ? under(p) - (!small && i % 2 ? 7.5 : 0) : p.y + p.s / 2 + (small ? -p.s - .6 : 3.6);
-      if (!opened_) button(new THREE.Vector3(lx, ly, z), label(name, i), oid, {cls: 'child', under: true, fixed: small, title: `${NAME[name]} · ${lay.label ?? i} · ${lay.type || ''}`});
+      const ly = vae ? under(p) - (!small && i % 2 ? 7.5 : 0) : p.y + p.s / 2 + (small ? -p.s - .6 : spot.short ? 5 : 3.6);
+      const named = !spot.rowNames || !i || G.at[i - 1].els[0].row !== p.els[0].row;     // no room for all: each row's first
+      if (!opened_ && named) button(new THREE.Vector3(lx, ly, z), label(name, i), oid, {cls: 'child', under: true, fixed: small, title: `${NAME[name]} · ${lay.label ?? i} · ${lay.type || ''}`});
       badge(mine, new THREE.Vector3(lx, p.y + p.s / 2 + (vae ? 1.6 : 6), z));
     }
     for (let j = 1; j < els.length; j++) {
@@ -155,7 +158,7 @@ export function createParts({key, video, host}) {
     const first = els[0], last = els.at(-1), extent = [...spot.extent || []];
     if (vae) { if (spot.from) wire([spot.from, edgeOf(first, -first.dir, z)]); }
     else {                                                             // what goes in: the words
-      const a = edgeOf(first, -first.dir, z), b = new THREE.Vector3(a.x - first.dir * (small ? 10 : 7), first.y, z);
+      const a = edgeOf(first, -first.dir, z), b = new THREE.Vector3(a.x - first.dir * (spot.stub ?? (small ? 10 : 7)), first.y, z);
       wire([b, a]); extent.push(b.clone().setX(b.x - first.dir * 5));
       host.label(new THREE.Vector3(b.x, b.y - .6, z), 'prompt words', {cls: 'wire', under: true, fixed: true});
     }
@@ -164,9 +167,9 @@ export function createParts({key, video, host}) {
       wire(vae ? [a, spot.to] : [a, new THREE.Vector3(Math.max(spot.to.x, a.x + 2), a.y, z), spot.to]);
     }
     const mid = (G.left + G.right) / 2, bottom = G.bottom;
-    if (!vae && !small) extent.push(new THREE.Vector3(mid, bottom - 24, z), new THREE.Vector3(G.right + 9, G.top, z));       // room below for the floating pictures card
-    const head = new THREE.Vector3(mid, G.top + G.high / 2 + (small ? 13 : 6.5), z);
-    const at = !vae && T?.layers ? ` · at “${T.tokens[T.word]}”` : '';
+    if (!vae && !small && !spot.short) extent.push(new THREE.Vector3(mid, bottom - 24, z), new THREE.Vector3(G.right + 9, G.top, z));       // room below for the floating pictures card
+    const head = new THREE.Vector3(mid, G.top + G.high / 2 + (small ? 13 : !vae && spot.short ? 12 : 6.5), z);
+    const at = !vae && T?.layers ? ` · at “${T.tokens[T.word].trim() || '␣'}”` : '';
     button(head, `${NAME[name]} · ${count(name, P)}${at}  ×`, `part:${name}`, {cls: 'ext part head', fixed: true, title: 'Fold it again (Esc)'});
     const note = activity[name]?.note || (!host.ran() ? `generate a picture to see what each ${WORD[name]} does` : '');
     if (note) host.label(new THREE.Vector3(mid, bottom - 3.5, z), note, {cls: 'wire part-note', under: true, fixed: true});
@@ -191,7 +194,7 @@ export function createParts({key, video, host}) {
         const m = host.plate({x: spot.x, y: spot.y, z: spot.z, w: s, h: s, d: s * .45, part: name, oid: `part:${name}`, cls, off});
         m.userData.tip = () => `${NAME[name]} · ${count(name, P)}${P.class ? `\n${P.class}` : ''}${n ? '\nclick to unfold' : ''}`;
         plates.push({mesh: m, name, i: null});
-        button(new THREE.Vector3(spot.x, spot.y - s / 2 - .4, spot.z), `${NAME[name]}\n${count(name, P)}${phone.matches && es.length ? `\n${es.length > 1 ? `${es.length} edits` : es[0].kind}` : ''}`, `part:${name}`, {cls: `ext part${phone.matches && cls ? ` cl-${cls}` : ''}`, under: true, fixed: true, title: P.note || NAME[name]});
+        button(spot.labelAt ?? new THREE.Vector3(spot.x, spot.y - s / 2 - .4, spot.z), `${NAME[name]}\n${count(name, P)}${phone.matches && es.length ? `\n${es.length > 1 ? `${es.length} edits` : es[0].kind}` : ''}`, `part:${name}`, {cls: `ext part${phone.matches && cls ? ` cl-${cls}` : ''}`, under: true, fixed: true, title: P.note || NAME[name]});
         if (!phone.matches) badge(es, new THREE.Vector3(spot.x, spot.y + s / 2 + 1.6, spot.z));     // a phone: the box is too small to carry one
         continue;
       }

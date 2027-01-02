@@ -6,6 +6,7 @@ import {store, isDit} from './store.js';
 import {api, runTool, cancelJob} from './api.js';
 import {esc, toast} from './ui.js';
 import {createParts, partLook} from './parts.js';
+import {buildParts, lineOf} from './unet.js';
 
 const SIZES = [256, 320, 384, 448, 512], PX = 512;
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -167,6 +168,7 @@ function createView(el) {
   const inCard = () => phone.matches || deep || !!parts?.open;
   function placeWords() {
     card.hidden = !inCard() || !run;
+    card.classList.toggle('words', !!parts?.open);                          // a part takes the stage: only the words
     card.classList.toggle('float', !phone.matches);
     if (inCard()) { if (words.parentNode !== card) card.append(words); words.style.cssText = ''; } else if (words.parentNode !== el) el.append(words);
     scene3d?.requestRender();
@@ -175,6 +177,30 @@ function createView(el) {
 
   // ---------- the text encoder and the VAE decoder (js/parts.js): built inside scene.js's build, beside the ends of the model
   let sc = null, plates = [];                                          // what the last build gave: scene.js's helpers and where things are
+  const BOX = 18;                                                      // a folded part: about a block plate
+  /** Room between each end of the model and its picture: the part's folded box stands there. */
+  const gapOf = xEnd => Math.max(60, xEnd * .2);
+  function slabBox(x, y, z, t, s, colour, oid) {
+    const m = sc.box(x, y - s / 2, z, t, s, s, new THREE.Color(colour).multiplyScalar(.3), {oid, glass: true, tint: new THREE.Color(colour)});
+    m.userData.fill = colour;
+    return m;
+  }
+  /** Where a part is: folded, a box on the line beside an end of the model; unfolded, a row along that line. */
+  function spotOf(name) {
+    const y = sc.STREAM.y, G = gapOf(sc.xEnd), text = name === 'text', x = text ? -6 - G / 2 : sc.xEnd + 7 + G / 2;
+    // its name goes below and to the right: the model climbs to the right on screen, so that side of a box is empty
+    if (parts.open !== name) return {x, y, z: 0, s: BOX, labelAt: new THREE.Vector3(x + (text ? 7 : 13), y - BOX / 2 - 3, 0)};
+    const base = {y, z: 0, s: BOX, rowY: y, grow: 'up', short: true, gapY: phone.matches ? 18 : 13, rowNames: phone.matches};
+    if (text) return {...base, x: -10, dir: -1, stub: 18, cols: n => phone.matches ? 6 : Math.ceil(Math.sqrt(n * 2.3)), to: new THREE.Vector3(-5.8, y, 0)};
+    const spot = {...base, x: sc.xEnd + 21, dir: 1, from: new THREE.Vector3(sc.xEnd + 6.3, y, 0), ...(phone.matches && {cols: () => 5})};
+    if (!phone.matches) {                                              // the finished picture ends the row
+      const e = parts.exit('vae', spot), at = new THREE.Vector3(e.x + e.half + 7 + PICTURE / 2, e.y, 0);
+      spot.end = at; spot.to = at.clone().setX(at.x - PICTURE / 2);
+      spot.extent = [spot.from, ...[-1, 1].map(b => new THREE.Vector3(at.x + PICTURE / 2, at.y + b * PICTURE / 2, 0))];
+    }
+    return spot;
+  }
+  const PICTURE = 22;                                                  // the picture's size at the end of the decoder's row
   const parts = createParts({key: st.structure.model?.source, video, host: {
     plate({x, y, z, w, h, d, part, oid, cls, off, slab}) {
       if (slab) { w = slab.t; h = d = Math.max(slab.sIn, slab.sOut); }
@@ -185,17 +211,35 @@ function createView(el) {
       m.userData.partClick = point => parts.click(oid, point);
       plates.push(m); return m;
     },
+    openUnit(i, l) {                                                   // a decoder unit's real parts, as on a UNet (unet.js buildParts)
+      const o = buildParts({i, u: {type: l.type, skip_ch: 0}, layer: {modules: l.modules.map(m => ({name: m.name, params: {weight: m.shape}}))},
+        plate: (t, sIn, sOut, fill, edge) => slabBox(0, 0, 0, t, sOut, edge), scene: sc.world, pick: sc.pick});
+      for (const q of o.parts) {
+        const oid = `part:vae:${i}:${q.m.name}`;
+        Object.assign(q.mesh.userData, {oid, partClick: () => parts.click(oid)}); plates.push(q.mesh);
+      }
+      return {w: o.w, group: o.group, marks: o.marks, items: o.parts.map(q => ({mesh: q.mesh, name: q.m.name, x: q.x, y: q.y}))};
+    },
     add: o => sc.world.add(o),
-    label: (pos, text, o) => sc.label(pos, text, {oid: o.oid, cls: o.cls, aria: o.title, under: o.under, clamp: o.fixed, prio: o.fixed ? undefined : 1}),      // fixed: never moved out of the way of another
-    // closed: beside the ends of the model; opened: a row above the pictures and the blocks, where nothing else is
-    spot: name => ({x: name === 'text' ? -9.5 : sc.xEnd + 10, y: sc.STREAM.y - 5.5, z: 0, s: 4, dir: 0, grow: 'up', rowY: sc.high + 12}),
+    // every label gives way to those before it (title, then parts, then numbers): one with no free spot is left out, never drawn on another
+    label: (pos, text, o) => sc.label(pos, text, {oid: o.oid, cls: o.cls, aria: o.title, under: o.under, ks: /child/.test(o.cls) ? [0, 1.3] : [0],
+      prio: /head|ext/.test(o.cls) ? 0 : /child|badge/.test(o.cls) ? 1 : 2, clamp: /head|ext/.test(o.cls)}),
+    spot: spotOf,
     rebuild: () => store.emit('sceneExtra'),
     render: () => sc?.requestRender(),
-    frame: pts => { placeWords(); sc.frame(new THREE.Box3().setFromPoints(pts), new THREE.Vector3(-.28, .2, 1).normalize()); },
+    frame: pts => { placeWords(); const b = new THREE.Box3().setFromPoints(pts); if (phone.matches) b.max.y += (b.max.y - b.min.y) * .22;   // the toolbar lies over the stage's top
+      sc.frame(b, new THREE.Vector3(-.28, .2, 1).normalize()); },
     pose: () => sc.pose(),
     fly: q => { placeWords(); sc.fly(q); },
     ran: () => !!run, which: () => done() && which === 'plain' ? 'plain' : 'x', word: () => list.shown == null ? null : run?.tokens?.[list.shown],
   }});
+  /** The wires of the folded boxes: words' encoder -> the model's input, last block -> decoder -> picture. */
+  function wireBoxes(pictureX) {
+    const y = sc.STREAM.y, wire = (a, b) => sc.world.add(lineOf([new THREE.Vector3(a, y, 0), new THREE.Vector3(b, y, 0)], '#cfc9bd', .6));
+    const text = spotOf('text'), vae = spotOf('vae'), half = BOX * .23;
+    if (parts.open !== 'text') wire(text.x + BOX / 2, -5.8);
+    if (parts.open !== 'vae') { wire(sc.xEnd + 6.3, vae.x - BOX / 2); if (pictureX != null) wire(vae.x + BOX / 2, pictureX); }
+  }
   store.partAnchor = id => sc?.rect(id) ?? null;
   store.partsEscape = () => parts.escape();
   store.partsFold = () => parts.fold(false);
@@ -434,7 +478,7 @@ function createView(el) {
   store.sceneExtra = {
     build(helpers) {
       const {world, label, pick, modelOnly, detail, xEnd, layout, SLAB, STREAM, requestRender, legend} = helpers;
-      const S = Math.max(18, Math.min(56, xEnd * .13)), front = -12 - S / 2, back = xEnd + 13 + S / 2;
+      const S = Math.max(18, Math.min(56, xEnd * .13)), G = gapOf(xEnd), front = -6 - G - S / 2, back = xEnd + 7 + G + S / 2;
       const board = (c, x, oid) => {
         const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
         const s = new THREE.Sprite(new THREE.SpriteMaterial({map: tex, toneMapped: false, fog: false}));
@@ -445,8 +489,17 @@ function createView(el) {
       const pics = small ? [] : [board(now, front, {aria: 'The picture at this step: click a square for its position number', click: uv => pickToken(uv.x, 1 - uv.y)}),
         board(ahead, back, {aria: 'The picture the model is heading for (its prediction of the finished picture)'})];
       modelOnly.push(...pics);                                          // closer in they would fill the screen: the card shows them there
-      const name = small ? null : label(new THREE.Vector3(front, 0, 0), narrow(), {cls: 'dt-name', under: true, when: l => l === 'model'});
-      if (!small) label(new THREE.Vector3(back, S + 2, 0), 'heading for', {cls: 'dt-name', when: l => l === 'model'});
+      sc = {...helpers, high: Math.max(SLAB.h, S + 2)}; plates = [];
+      // an unfolded part takes the line: its picture gives way (the card has both); the decoder's row ends at the finished picture
+      const opened = parts.ready ? parts.open : null;
+      if (opened === 'text') pics[0]?.scale.set(0, 0, 0);
+      if (opened === 'vae') {
+        pics[1]?.scale.set(0, 0, 0);
+        const end = spotOf('vae').end;
+        if (pics[0] && end) { pics[0].position.copy(end); pics[0].scale.set(PICTURE, PICTURE, 1); }
+      }
+      const name = small ? null : label(new THREE.Vector3(front, 0, 0), narrow(), {cls: 'dt-name', under: true, when: l => l === 'model' && !parts.open});
+      if (!small) label(new THREE.Vector3(back, S + 2, 0), 'heading for', {cls: 'dt-name', when: l => l === 'model' && !parts.open});
       const faces = [], face = (i, w, h, pos, turn) => {
         const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({side: THREE.DoubleSide, toneMapped: false, transparent: true, opacity: .94}));
         m.position.copy(pos); m.rotation.y = turn; m.raycast = () => {}; m.visible = false; m.userData.block = i; world.add(m); faces.push(m);
@@ -484,8 +537,8 @@ function createView(el) {
         ...(video ? [['#8b867c', 'Latent frame', 'the model works on a few frames together: one map serves them all']] : []),
         ['#8b867c', 'Front picture', video ? 'the shown frame at this step, with the prompt\'s words beside it: hover a word to see where the video looks at it, click to keep it' : 'the picture at this step, with the prompt\'s words beside it: hover a word to see where the picture looks at it, click to keep it'],
         ['#8b867c', 'Back picture', video ? 'the same frame of what the model is heading for: its guess at the finished video' : 'what the model is heading for: its guess at the finished picture']]});
-      sc = {...helpers, high: Math.max(SLAB.h, S + 2)}; plates = [];
       parts.build();
+      if (parts.ready) wireBoxes(small ? null : back - S / 2);
       legend.push(...parts.legend());
       paintMaps(); requestAnimationFrame(() => { if (!dead) paintPictures(); });
       return {top: STREAM.y + 16, boxes: [...scene3d.boxes, ...(small ? plates.map(m => new THREE.Box3().setFromObject(m)) : [])]};

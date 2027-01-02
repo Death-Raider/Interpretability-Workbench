@@ -338,14 +338,30 @@ def text_added(which: str = "x") -> dict:
     return {"tokens": tokens, "layers": rows.tolist(), "lo": float(rows.min()), "hi": float(rows.max())}
 
 
+def _last_word(tokens: list[str], prompt: str) -> int:
+    """The token that ends the last word of the user's prompt: not a chat template's marker or role, not white space."""
+    bare = [t.strip().lower() for t in tokens]
+    want = ((prompt or "").split() or [""])[-1].lower()
+    want = want.rstrip(".,;:!?\"')]") or want
+    for j in range(len(tokens) - 1, -1, -1):                  # a word may be several tokens: its last one
+        got = ""
+        for i in range(j, -1, -1):
+            if not want or len(got) >= len(want):
+                break
+            got = bare[i] + got
+            if got == want:
+                return j
+    return next((i for i in range(len(tokens) - 1, -1, -1) if bare[i] and not (bare[i].startswith("<") and bare[i].endswith(">"))),
+                len(tokens) - 1)
+
+
 def text_resid(which: str = "x", word: int = -1) -> dict:
     """{tokens, word, layers: [{n, norm, p99, b64}] | None}: the residual stream after every encoder layer at one token of the
-    kept run's prompt, as /api/model/resid_img sends it. word: a token number; -1 = the last token that is not a special one."""
+    kept run's prompt, as /api/model/resid_img sends it. word: a token number; -1 = the last word of the user's prompt."""
     tokens, rows = _text(which)
     resid = getattr(rows, "resid", None)
     if not 0 <= word < len(tokens):
-        word = next((i for i in range(len(tokens) - 1, -1, -1) if not (tokens[i].startswith("<") and tokens[i].endswith(">"))),
-                    len(tokens) - 1)
+        word = _last_word(tokens, _run().prompt)
     if resid is None:
         return {"tokens": tokens, "word": word, "layers": None, "note": CACHED}
     layers = []

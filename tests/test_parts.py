@@ -249,16 +249,23 @@ def test_transformer_parts(transformer):
         cls.forward = old
     assert seen and torch.equal(run.emb, hand.emb) and torch.equal(run.neg, hand.neg)
 
-    # a prompt from the disk cache has no numbers yet
+    # a prompt from the disk cache keeps what each layer did; a file from before that is encoded once more
     for f in (db.DATA / "text_cache").glob("*.pt"):
         f.unlink()
     dit._TEXT.clear()
     dit._ADDED.clear()
     make()
-    dit._TEXT.clear()
-    dit._ADDED.clear()
-    make()
-    assert parts.text_added()["layers"] is None and parts.text_added()["note"]
+    first, state = parts.text_added()["layers"], parts.text_resid()["layers"][-1]["norm"]
+    for old_file in (False, True):
+        if old_file:
+            for f in (db.DATA / "text_cache").glob("*.pt"):
+                d = torch.load(f, weights_only=True)
+                torch.save({"emb": d["emb"], "tokens": d["tokens"]}, f)
+        dit._TEXT.clear()
+        dit._ADDED.clear()
+        make()
+        assert parts.text_added()["layers"] == first
+        assert parts.text_resid()["layers"][-1]["norm"] == pytest.approx(state, rel=1e-3)
     assert len(parts.vae_maps()["units"]) == n_vae
     for part in ("text", "vae"):
         m = info[part]["layers"][0]["modules"][0]

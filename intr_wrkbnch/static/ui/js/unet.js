@@ -581,7 +581,7 @@ function createView(el) {
       const p = picOut.spr.position, below = parts.exit('vae', spot).below;
       spot.to = p.clone().add(new THREE.Vector3(below ? 0 : -PIC / 2, below ? PIC / 2 : 0, 0));
       spot.extent = [spot.from, ...[-1, 1].flatMap(a => [-1, 1].map(b => p.clone().add(new THREE.Vector3(a * PIC / 2, b * (PIC / 2 + 2.5), 0))))];
-      if (tx.beside()) spot.extent.push(p.clone().add(new THREE.Vector3(PIC * 1.5, 0, 0)));       // room for the words
+      if (tx.beside()) spot.extent.push(p.clone().add(new THREE.Vector3(PIC * 2.6, 0, 0)));       // room for the words
     }
     return spot;
   };
