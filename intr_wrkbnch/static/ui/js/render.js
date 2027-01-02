@@ -110,7 +110,7 @@ function plotTools(div, idx, r) {
   };
 }
 
-const BAR = 22;                                                            // the height of Plotly's toolbar
+const BAR = 34;                                                            // the height of Plotly's toolbar
 /** A strip of pictures as wide as the window: as tall as its pictures are then, with the captions broken into lines that fit. */
 function fitStrip(lay, trace, n, width) {
   const png = atob(trace.source.split(',')[1].slice(0, 32)), size = at => [0, 1, 2, 3].reduce((v, i) => v * 256 + png.charCodeAt(at + i), 0);

@@ -2253,13 +2253,13 @@ HELP["train_vae"] = r"""
 - `confirm`: **off first**: estimate of time and GPU memory. Tick to train.
 
 **How to read the output**
-- Held-out **explained variance** and, with the point replaced by the reconstruction, the **next-token KL** (vision sites: error of the projector output; image UNet: error of the final picture). Each next to **PCA of the same size** and the **zeroed** point. If PCA does as well, the text says so.
+- Held-out **explained variance** and, with the point replaced by the reconstruction, the **next-token KL** (vision sites: error of the projector output; image models: see **On pictures**). Each next to **PCA of the same size** and the **zeroed** point. If PCA does as well, the text says so.
 - **Active units**: latent units that change with the input. 0 active = posterior collapse: lower `beta` or raise `free_bits`.
 - Position 0 and tokens with very large norms are left as they are; the share is stated.
 
 **Next step.** `vae_size_sweep` for the curve over sizes, `vae_trajectory`, or `stack_vae`.
 
-**On pictures** (image UNet, text-to-image model). A token is one place of the picture at one denoising step. On a transformer the dataset's texts are the prompts (at most 256, 256 px, picture tokens only) and any block site works; on a UNet only `block_out`. Damage is a change of the picture, never a KL over words: on a transformer the RMS change of the picture and the error of the predicted noise on 2 held-out prompts.
+**On pictures** (image UNet, text-to-image model). A token is one place of the picture at one denoising step. On a transformer or a text-guided UNet the dataset's texts are the prompts (at most 256). A transformer takes any block site (picture tokens only), a UNet only `block_out`. `denoise_steps`, `size` (0 = 256 or smaller), `guidance` and `record` (blank = 4 steps spread over the run) set how the pictures are made; fewer and smaller is faster. Damage is a change of the picture, never a KL over words: the RMS change of the picture and the error of the predicted noise on 2 held-out prompts. A UNet without a prompt ignores the dataset, `size` and `guidance`, keeps every step unless `record` is set, and reports the error of the final picture.
 """
 
 HELP["vae_size_sweep"] = r"""
@@ -2276,7 +2276,7 @@ HELP["vae_size_sweep"] = r"""
 
 **Next step.** `train_vae` (or `keep`) at the size you pick.
 
-**On pictures.** As `train_vae`: damage is the change of the picture; each size is one more run per held-out picture.
+**On pictures.** As `train_vae`: damage is the change of the picture; each size is two more pictures (VAE and PCA) per held-out picture.
 """
 
 HELP["vae_trajectory"] = r"""

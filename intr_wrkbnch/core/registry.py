@@ -35,7 +35,7 @@ TOOLS: dict[str, "ToolSpec"] = {}
 JOBS: dict[str, "Job"] = {}
 
 
-RUN_FIELDS = ("steps", "size", "guidance", "seed", "record")       # of a tool that also makes pictures
+RUN_FIELDS = ("region", "denoise_steps", "steps", "size", "guidance", "seed", "record")       # of a tool that also makes pictures
 
 
 @dataclass

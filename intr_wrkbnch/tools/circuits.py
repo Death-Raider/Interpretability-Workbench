@@ -172,7 +172,7 @@ class PatchIn(CP.PicIn):
 
 
 @tool("activation_patching", "Circuits", "Activation patching",
-      "Patch each (layer, position) of the clean run into the corrupt run; heatmap of recovered metric.",
+      "Patch each (layer, position) of the clean run into the corrupt run; heatmap of recovered metric. Image models: each (layer, denoising step) of prompt A into prompt B.",
       PatchIn, long=True, kinds=KINDS)
 def activation_patching(inp: PatchIn, ctx):
     if PA.is_picture_model():

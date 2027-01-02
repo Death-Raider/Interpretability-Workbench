@@ -17,6 +17,7 @@ from intr_wrkbnch.core import db, dit, registry  # noqa: E402
 from intr_wrkbnch.core import diffusion as D  # noqa: E402
 from intr_wrkbnch.core import image_lora as IL  # noqa: E402
 from intr_wrkbnch.core import lora as LR  # noqa: E402
+from intr_wrkbnch.core import picture_acts as PA  # noqa: E402
 from intr_wrkbnch.core import pictures as PI  # noqa: E402
 from intr_wrkbnch.core.hooks import STACK, Intervention  # noqa: E402
 from intr_wrkbnch.core.sae import load_artifact  # noqa: E402
@@ -88,7 +89,7 @@ def test_train_sweep_stack_and_the_pad(model):
         assert data["change_replace"] >= 0 and data["noise_err_zero"] > 0 and "picture change" in res["text"]
         assert db.get_artifact(aid)["meta"]["modality"] == "dit"
     else:
-        assert data["rel_err_zero"] > 0
+        assert data["rel_err_zero" if m["name"] == "plain" else "change_zero"] > 0
     sweep = tool("vae_size_sweep", layer=layer, in_site=site, dataset="pvl_texts", n_texts=2, max_tokens=300, sizes="2,4",
                  hidden=8, steps=10, batch=16, confirm=True)
     assert sweep["data"]["sizes"] == [2, 4]
@@ -219,3 +220,28 @@ def test_distil(model):
     assert not torch.equal(shot(m).latent, base)
     tool("lora_apply", action="remove", lora=aid)
     assert torch.equal(shot(m).latent, base)
+
+
+def test_prompts_and_picture_settings_reach_the_data(model, monkeypatch):
+    m, (layer, site) = model, model["point"]
+    if m["name"] == "plain":
+        return
+    if "pvl_other" not in {d["name"] for d in Ds.list_all()}:
+        Ds.add_inline("pvl_other", "corpus", "\n".join(["a house", "a tree", "a green house", "a tall tree"]))
+    seen, real = [], PA.collect
+
+    def spy(prompts, pairs, **kw):
+        out = real(prompts, pairs, **kw)
+        seen.append((list(prompts), kw, out[0]))
+        return out
+    monkeypatch.setattr(PA, "collect", spy)
+    kw = dict(layer=layer, in_site=site, n_texts=2, max_tokens=300, steps=10, denoise_steps=3, size=m["kw"].get("size", 0),
+              guidance=1.0, record="1")
+    count = lambda: len(db.q("SELECT id FROM artifacts"))
+    before = count()
+    for data in ("pvl_texts", "pvl_texts", "pvl_other"):
+        assert tool("train_vae", dataset=data, **kw)["data"]["eval_sec"] > 0
+    assert count() == before
+    (p1, got, x1), (_, _, x2), (p3, _, x3) = seen
+    assert p1 != p3 and torch.equal(x1, x2) and not torch.equal(x1, x3)
+    assert got["steps"] == 3 and got["record"] == [1] and got["guidance"] == 1.0 and got["size"]

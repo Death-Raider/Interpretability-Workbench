@@ -4327,7 +4327,7 @@ r = iwb.run("stack_load", stack=1)
 
 **In the app:** VAE > Train VAE · **Works on:** language models (vision-language too), image UNets, text-to-image transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Trains a small variational autoencoder on one point. It reads the point (layer, in_site) and writes out_layer and out_site. With out_site 'same' it is an autoencoder on one point. Data: training texts (or pictures, or image UNet pixels), with position 0 and norm outliers dropped. The VAE has one hidden layer on each side (hidden units; 0 gives a linear VAE), d_lat latent units, and a loss of squared error plus beta times KL. Beta ramps up over the warmup share of the steps, and free_bits nats per unit cost nothing. With confirm off it only estimates: it samples, times 50 steps and extrapolates. A trained run also fits a PCA of the same size (or the best linear map from in to out) on the same rows. On 30 held-out texts it measures held-out explained variance, and the next-token KL when the point is replaced by the VAE mean, by the PCA, or zeroed. On image models a token is one place at one denoising step, and damage is the change of the picture (on transformers also the error of the predicted noise), never a KL.
+**What it does.** Trains a small variational autoencoder on one point. It reads the point (layer, in_site) and writes out_layer and out_site. With out_site 'same' it is an autoencoder on one point. Data: training texts (or pictures; image models: places of pictures made from the dataset's prompts, or without a prompt on a UNet that takes none), with position 0 and norm outliers dropped. The VAE has one hidden layer on each side (hidden units; 0 gives a linear VAE), d_lat latent units, and a loss of squared error plus beta times KL. Beta ramps up over the warmup share of the steps, and free_bits nats per unit cost nothing. With confirm off it only estimates: it samples, times 50 steps and extrapolates. A trained run also fits a PCA of the same size (or the best linear map from in to out) on the same rows. On 30 held-out texts it measures held-out explained variance, and the next-token KL when the point is replaced by the VAE mean, by the PCA, or zeroed. On image models a token is one place at one denoising step, and damage is the change of the picture, never a KL. With a prompt (text-to-image transformers, text-guided UNets) it also reports the error of the predicted noise, on 2 held-out prompts; denoise_steps, size, guidance and record (blank = 4 steps spread over the run) set how the pictures are made.
 
 **When to use it**
 
@@ -4336,7 +4336,7 @@ r = iwb.run("stack_load", stack=1)
 
 **How to read the output**
 
-- Held-out **explained variance** and, with the point replaced by the reconstruction, the **next-token KL** (vision sites: error of the projector output; image UNet: error of the final picture). Each next to **PCA of the same size** and the **zeroed** point. If PCA does as well, the text says so.
+- Held-out **explained variance** and, with the point replaced by the reconstruction, the **next-token KL** (vision sites: error of the projector output; image models: see **On pictures**). Each next to **PCA of the same size** and the **zeroed** point. If PCA does as well, the text says so.
 - **Active units**: latent units that change with the input. 0 active = posterior collapse: lower `beta` or raise `free_bits`.
 - Position 0 and tokens with very large norms are left as they are; the share is stated.
 
@@ -4349,8 +4349,12 @@ r = iwb.run("stack_load", stack=1)
 | `out_layer` | whole number | `-1` | layer it writes; -1 = same as layer |
 | `out_site` | one of: same, resid_pre, attn_out, mlp_in, mlp_out, resid_post, vis_resid_pre, vis_attn_out, vis_mlp_in, vis_mlp_out, vis_resid_post, block_out | `same` | same = the point it reads (an autoencoder). A later point makes it predict that one from the first |
 | `d_lat` | whole number, at least 1 | `32` | size of the latent: how many numbers the point must fit into |
-| `dataset` | text | `corpus_mix` | a text dataset, an image dataset for vision sites, ignored for an image UNet Dropdown, filled from datasets loaded in the workbench; the app fills the first one in when the field is empty. |
-| `n_texts` | whole number, at least 1 | `1500` | texts (vision sites: pictures; UNet: pictures to denoise, at most 256) |
+| `denoise_steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = 256 or smaller; a UNet without a prompt ignores it) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `record` | text | blank | denoising steps to learn from, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
+| `dataset` | text | `corpus_mix` | a text dataset (image models: its texts are the prompts), an image dataset for vision sites, ignored for an image UNet that takes no prompt Dropdown, filled from datasets loaded in the workbench; the app fills the first one in when the field is empty. |
+| `n_texts` | whole number, at least 1 | `1500` | texts (vision sites: pictures; image models: pictures to make, at most 256) |
 | `max_tokens` | whole number, at least 2 | `60000` | tokens (image patches, UNet pixels) to train on |
 | `max_length` | whole number | `64` |  |
 | `hidden` | whole number, at least 0 | `512` | width of the one hidden layer of encoder and decoder; 0 = a linear VAE |
@@ -4413,8 +4417,12 @@ Where the PCA line is on or above the VAE line, the VAE adds nothing there; the 
 | `out_site` | one of: same, resid_pre, attn_out, mlp_in, mlp_out, resid_post, vis_resid_pre, vis_attn_out, vis_mlp_in, vis_mlp_out, vis_resid_post, block_out | `same` | same = the point it reads (an autoencoder). A later point makes it predict that one from the first |
 | `sizes` | text | `4,8,16,32,64,128` | latent sizes, one VAE and one PCA each |
 | `keep` | whole number | `0` | save the VAE of this size (0 = keep none) |
-| `dataset` | text | `corpus_mix` | a text dataset, an image dataset for vision sites, ignored for an image UNet Dropdown, filled from datasets loaded in the workbench; the app fills the first one in when the field is empty. |
-| `n_texts` | whole number, at least 1 | `1500` | texts (vision sites: pictures; UNet: pictures to denoise, at most 256) |
+| `denoise_steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = 256 or smaller; a UNet without a prompt ignores it) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `record` | text | blank | denoising steps to learn from, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
+| `dataset` | text | `corpus_mix` | a text dataset (image models: its texts are the prompts), an image dataset for vision sites, ignored for an image UNet that takes no prompt Dropdown, filled from datasets loaded in the workbench; the app fills the first one in when the field is empty. |
+| `n_texts` | whole number, at least 1 | `1500` | texts (vision sites: pictures; image models: pictures to make, at most 256) |
 | `max_tokens` | whole number, at least 2 | `60000` | tokens (image patches, UNet pixels) to train on |
 | `max_length` | whole number | `64` |  |
 | `hidden` | whole number, at least 0 | `512` | width of the one hidden layer of encoder and decoder; 0 = a linear VAE |
