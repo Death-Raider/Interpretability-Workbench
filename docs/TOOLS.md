@@ -999,7 +999,7 @@ A list of the interventions that were added (id, kind, layer, site). Viewing, di
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
-| `kind` | one of: add, set_proj, ablate_dir, scale, zero, set_dims, patch, sae_clamp, ablate_heads, sae_edge, clt_replace, clt_clamp, expert_scale | `add` |  |
+| `kind` | one of: add, set_proj, ablate_dir, scale, zero, set_dims, patch, sae_clamp, ablate_heads, sae_edge, clt_replace, clt_clamp, expert_scale, tc_replace | `add` |  |
 | `part` | one of: model, text, vae | `model` | model: the UNet or transformer. text: the layers of the text encoder (sites resid_post, attn_out, mlp_out; positions are token numbers of the prompt). vae: the units of the VAE decoder, in running order (positions row * width + col). text and vae: text-to-image models only. |
 | `layers` | text | `14` | '14' \| '20-27' \| '3,10' \| 'all' Only when kind = add or set_proj or ablate_dir or scale or zero or set_dims or patch or sae_clamp or ablate_heads or clt_clamp or expert_scale. |
 | `site` | one of: resid_post, resid_pre, attn_out, mlp_out, attn_heads, mlp_neurons, cross_out, vis_resid_post, vis_resid_pre, vis_attn_out, vis_mlp_in, vis_mlp_out, vis_mlp_neurons, vis_attn_heads, proj_out | `resid_post` | Only when kind = add or set_proj or ablate_dir or scale or zero or set_dims or patch or sae_clamp or ablate_heads. |
@@ -1021,6 +1021,7 @@ A list of the interventions that were added (id, kind, layer, site). Viewing, di
 | `feature2` | whole number | `0` | target feature Only when kind = sae_edge. |
 | `weight` | number | `1.0` | dst feature += weight * src feature activation (negative cuts) Only when kind = sae_edge. |
 | `clt` | whole number | `0` | CLT artifact id. clt_replace: the MLP outputs of every layer in its range := its reconstruction. clt_clamp: 'layers' = the source layer, 'feature' set to 'value' (its writes to every later layer change by (value - z) * decoder) Only when kind = clt_replace or clt_clamp. Dropdown, filled from saved clt artifacts from earlier runs; the app fills the first one in when the field is empty. |
+| `transcoder` | whole number | `0` | transcoder artifact id: its output point := the transcoder of its input point Only when kind = tc_replace. Dropdown, filled from saved transcoder artifacts from earlier runs; the app fills the first one in when the field is empty. |
 | `steps` | text | blank | denoising steps it applies to, e.g. 0-4 or 3,7 (blank = every step) Only for unet models. |
 | `label` | text | blank |  |
 
@@ -1047,6 +1048,7 @@ A list of the interventions that were added (id, kind, layer, site). Viewing, di
 | `sae_clamp` | {'does': "Sets one SAE feature to a value by moving x along that feature's decoder direction. The SAE artifact is loaded, and layers and site should match where it was trained.", 'formula': "z = SAE_encode(x)[f]; x = x + (value - z) * d_f, where d_f is the feature's decoder direction in model space", 'inputs': 'sae (artifact id), feature, value, layers, site, positions'} |
 | `ablate_heads` | {'does': 'Zeroes the chosen attention heads. The edit is made on the input of o_proj, where each head has its own slice.', 'formula': 'x[h*hd : (h+1)*hd] = 0 for each head h in heads, where hd is the head dimension', 'inputs': 'heads (for example 0,5,11), site must be attn_heads, layers, positions'} |
 | `sae_edge` | {'does': 'Adds weight times a source SAE feature into a target SAE feature. It is two Stack items: a read-only tap at the source point stores the source feature, and an edge at the target point reads it in the same pass.', 'formula': "tap: z_src = SAE_src_encode(x)[feature]. edge: x = x + weight * z_src * d_dst, where d_dst is the target feature's decoder direction", 'inputs': 'sae and feature (source), sae2 and feature2 (target), weight. Layers and site come from the two SAEs.'} |
+| `tc_replace` | {'does': "Replaces the point a transcoder predicts with the transcoder's prediction from its input point. The layers and sites are the transcoder's own. On an image model it works on the picture tokens.", 'formula': 'out = transcoder(in)', 'inputs': 'transcoder (artifact id), positions'} |
 | `clt_replace` | {'does': "Replaces the MLP output of every layer in the CLT's range with the CLT's reconstruction.", 'formula': "mlp_out = CLT_reconstruction(MLP input), for every layer in the CLT's range", 'inputs': 'clt (artifact id)'} |
 | `clt_clamp` | {'does': "Sets one cross-layer feature at its source layer to a value. Its write to every later layer changes by the same amount, through that layer's decoder.", 'formula': 'at every layer l >= source: out = out + (value - z) * W_dec[source -> l][feature]', 'inputs': 'clt (artifact id), feature, value, layers (the source layer, exactly one)'} |
 | `expert_scale` | {'does': 'Multiplies the hidden neurons of one expert in one mixture-of-experts layer. Only the tokens the router sends to that expert are changed. The stored weights stay the same.', 'formula': 'for tokens routed to expert e: h_e[dims] = factor * h_e[dims], or h_e[dims[i]] = factors[i] * h_e[dims[i]]', 'inputs': 'layers (exactly one), expert, factor or factors, dims (blank = all neurons). site is not used.'} |
@@ -2103,9 +2105,9 @@ r = iwb.run("clt_graph", clt=1, src_layer=5, dst_layer=7, dataset="probe_words",
 
 ### `train_transcoder`: Train transcoder
 
-**In the app:** Coders > Train transcoder · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Coders > Train transcoder · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Trains a TopK transcoder for one MLP, or for a span. It reads the input point (layer, in_site; default mlp_in, after the norm) and predicts the output point (out_layer or layer, out_site; default mlp_out). Collection runs the text dataset through the model under condition (base by default). Position 0 and tokens with a norm over 8 times the median are dropped. The 30 texts after the training texts are held out. Training runs for steps Adam steps. It then measures explained variance of the output on held-out tokens. Next it replaces that output in the model with the transcoder output and measures next-token KL. It compares this with zeroing the output. With confirm off it only samples 40 texts (8 pictures for vision), times 50 steps and extrapolates time and GPU memory. Nothing is saved then. With more_layers, all layers are collected in one pass and trained one after another. With skip, a dense linear term is added, and the report shows what it explains alone. Vision sites use the vision tower and report the projector error instead of KL.
+**What it does.** Trains a TopK transcoder for one MLP, or for a span. It reads the input point (layer, in_site; default mlp_in, after the norm) and predicts the output point (out_layer or layer, out_site; default mlp_out). Collection runs the text dataset through the model under condition (base by default). Position 0 and tokens with a norm over 8 times the median are dropped. The 30 texts after the training texts are held out. Training runs for steps Adam steps. It then measures explained variance of the output on held-out tokens. Next it replaces that output in the model with the transcoder output and measures next-token KL. It compares this with zeroing the output. With confirm off it only samples 40 texts (8 pictures for vision), times 50 steps and extrapolates time and GPU memory. Nothing is saved then. With more_layers, all layers are collected in one pass and trained one after another. With skip, a dense linear term is added, and the report shows what it explains alone. Vision sites use the vision tower and report the projector error instead of KL. On an image UNet or image transformer each text is a prompt that makes one picture, a token is one place at one step, the default sites are the unit's MLP (ff_in to ff_out, or block_in to res_out) or mlp_in to mlp_out, and the replacement test is the change of held-out pictures instead of KL.
 
 **When to use it**
 
@@ -2122,6 +2124,10 @@ r = iwb.run("clt_graph", clt=1, src_layer=5, dst_layer=7, dataset="probe_words",
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
+| `denoise_steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `record` | text | blank | denoising steps to learn from, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
 | `layer` | whole number | `14` | input layer: the transcoder reads (layer, in_site); default = that MLP's input (after the norm). For vision sites (vis_*): the vision-encoder block |
 | `in_site` | one of: resid_pre, attn_out, mlp_in, mlp_out, resid_post, vis_resid_pre, vis_attn_out, vis_mlp_in, vis_mlp_out, vis_resid_post | `mlp_in` | where it reads: resid_pre \| attn_out \| mlp_in \| mlp_out \| resid_post; with a vision-language model also vis_mlp_in (an image-encoder block's MLP input) and the other vis_* sites |
 | `more_layers` | text | blank | extra layers, e.g. 5,7: one separate transcoder per layer, all with these settings. The activations of every layer are collected in ONE pass, then the transcoders train one by one |
@@ -2168,9 +2174,9 @@ r = iwb.run("train_transcoder", layer=14)
 
 ### `train_crosscoder`: Train crosscoder
 
-**In the app:** Coders > Train crosscoder · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Coders > Train crosscoder · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Trains one sparse dictionary over several sources. Each source is one line '<layer> <site> <condition>'. Collection runs the texts once per distinct condition and keeps each token at every source (the same token). Position 0 and norm outliers are dropped. The code is TopK with a shared feature space. Each feature has one decoder row per source, and the decoder norm is split across the sources. With two sources it is model diffing. The rel_norm of a feature is its source B norm over the total. Near 0 means only in A, about 0.5 shared, near 1 only in B. The report also gives the mean activation shift B minus A and its cosine with the steering vectors of the stacks used. shared_bias freezes one bias for all sources. With confirm off it only estimates: it samples texts, times 50 steps and extrapolates.
+**What it does.** Trains one sparse dictionary over several sources. Each source is one line '<layer> <site> <condition>'. Collection runs the texts once per distinct condition and keeps each token at every source (the same token). Position 0 and norm outliers are dropped. The code is TopK with a shared feature space. Each feature has one decoder row per source, and the decoder norm is split across the sources. With two sources it is model diffing. The rel_norm of a feature is its source B norm over the total. Near 0 means only in A, about 0.5 shared, near 1 only in B. The report also gives the mean activation shift B minus A and its cosine with the steering vectors of the stacks used. shared_bias freezes one bias for all sources. With confirm off it only estimates: it samples texts, times 50 steps and extrapolates. On an image model each text is a prompt and a token is one place at one step. Sources need one grid and one width; conditions are base, current or stack:<id>.
 
 **When to use it**
 
@@ -2187,6 +2193,10 @@ r = iwb.run("train_transcoder", layer=14)
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
+| `denoise_steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `record` | text | blank | denoising steps to learn from, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
 | `sources` | text | `14 resid_post base 20 resid_post base` | one per line: '&lt;layer> &lt;site> &lt;condition>'; two sources = model diffing (A, B) |
 | `dataset` | text | `corpus_mix` | Dropdown, filled from datasets loaded in the workbench; the app fills the first one in when the field is empty. |
 | `n_texts` | whole number | `1500` |  |
@@ -2230,9 +2240,9 @@ r = iwb.run("train_crosscoder", sources="14 resid_post base\n20 resid_post base"
 
 ### `crosscoder_features`: Crosscoder features
 
-**In the app:** Coders > Crosscoder features · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Coders > Crosscoder features · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Lists features of a saved crosscoder for one mode. b_only: rel_norm for source B above 0.9, ranked by B decoder norm times frequency. a_only: rel_norm below 0.1, ranked by A norm times frequency. shared: rel_norm from 0.3 to 0.7, ranked by frequency. aligned: ranked by the cosine of the B minus A decoder difference with the stack steering vector (needs two sources and a stack with a vector). Feature ids: a list such as '3, 17'. contrast: with dataset_a and dataset_b set, it runs both sets of texts (last last_n tokens, at most max_texts texts) under the crosscoder's own source conditions. It ranks features by mean activation on a minus b. For each feature it shows top contexts, and a cosine with each steering vector of its stacks. With direction set, it adds the cosine of each decoder with that direction for each source, and lists the five most aligned features. If no feature passes the b_only or a_only threshold, it shows the features that lean furthest that way and says so.
+**What it does.** Lists features of a saved crosscoder for one mode. b_only: rel_norm for source B above 0.9, ranked by B decoder norm times frequency. a_only: rel_norm below 0.1, ranked by A norm times frequency. shared: rel_norm from 0.3 to 0.7, ranked by frequency. aligned: ranked by the cosine of the B minus A decoder difference with the stack steering vector (needs two sources and a stack with a vector). Feature ids: a list such as '3, 17'. contrast: with dataset_a and dataset_b set, it runs both sets of texts (last last_n tokens, at most max_texts texts) under the crosscoder's own source conditions. It ranks features by mean activation on a minus b. For each feature it shows top contexts, and a cosine with each steering vector of its stacks. With direction set, it adds the cosine of each decoder with that direction for each source, and lists the five most aligned features. If no feature passes the b_only or a_only threshold, it shows the features that lean furthest that way and says so. For a crosscoder of an image model it also draws the strongest pictures of the first 8 features with their maps and the steps they fire at; contexts name a picture, step and place.
 
 **When to use it**
 
@@ -2279,9 +2289,9 @@ r = iwb.run("crosscoder_features", crosscoder=1, mode="b_only", n=20)
 
 ### `train_clt`: Train cross-layer transcoder
 
-**In the app:** Coders > Train cross-layer transcoder · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Coders > Train cross-layer transcoder · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Trains a cross-layer transcoder over one consecutive layer range. For each layer it collects the MLP input (mlp_in) and MLP output (mlp_out) over the training texts in one pass, under condition (base by default). It trains one TopK encoder per layer, with d times expansion features per layer. Each feature's decoder writes to the MLP output of its own layer and of every later layer in the range. The decoder norm is split across those targets. Position 0 and outliers are dropped. With confirm off it only estimates: it collects 10 texts, times the collection and 50 steps, counts parameters and memory, and checks the free GPU memory. With confirm on it refuses to start when the memory estimate does not fit the free GPU memory. A trained CLT is saved with browse statistics.
+**What it does.** Trains a cross-layer transcoder over one consecutive layer range. For each layer it collects the MLP input (mlp_in) and MLP output (mlp_out) over the training texts in one pass, under condition (base by default). It trains one TopK encoder per layer, with d times expansion features per layer. Each feature's decoder writes to the MLP output of its own layer and of every later layer in the range. The decoder norm is split across those targets. Position 0 and outliers are dropped. With confirm off it only estimates: it collects 10 texts, times the collection and 50 steps, counts parameters and memory, and checks the free GPU memory. With confirm on it refuses to start when the memory estimate does not fit the free GPU memory. A trained CLT is saved with browse statistics. On an image model each text is a prompt and a token is one place at one step. The layers of the range need one grid and one width.
 
 **When to use it**
 
@@ -2295,6 +2305,10 @@ Explained variance of the MLP output **per target layer** (a table and a bar cha
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
+| `denoise_steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `record` | text | blank | denoising steps to learn from, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
 | `layers` | text | `4-8` | consecutive layer range, e.g. '4-8': features of layer l read its MLP input and write to the MLP output of every layer l..last |
 | `dataset` | text | `corpus_mix` | Dropdown, filled from datasets loaded in the workbench; the app fills the first one in when the field is empty. |
 | `n_texts` | whole number | `1500` |  |
@@ -2336,9 +2350,9 @@ r = iwb.run("train_clt", layers="4-8")
 
 ### `clt_features`: CLT features
 
-**In the app:** Coders > CLT features · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Coders > CLT features · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Browses a CLT from its saved statistics. Mode top: for each source layer (or only the layers given), it takes the n most frequent features, by firing share over the training tokens. Mode with ids: 'L5:123, L6:7' gives exact features. For each feature it reports firing share, mean activation, and the write share to each target layer. The write share is the part of the feature's decoder norm that goes to that layer's MLP output. The shares of one feature add to 1 from its own layer on. It also gives the top 3 contexts, with the firing token in [[ ]]. No forward pass runs.
+**What it does.** Browses a CLT from its saved statistics. Mode top: for each source layer (or only the layers given), it takes the n most frequent features, by firing share over the training tokens. Mode with ids: 'L5:123, L6:7' gives exact features. For each feature it reports firing share, mean activation, and the write share to each target layer. The write share is the part of the feature's decoder norm that goes to that layer's MLP output. The shares of one feature add to 1 from its own layer on. It also gives the top 3 contexts, with the firing token in [[ ]]. No forward pass runs. For a CLT of an image model it also draws the strongest pictures of the first 8 features with their maps and the steps they fire at.
 
 **How to read the output**
 
@@ -2377,9 +2391,9 @@ r = iwb.run("clt_features", clt=1, mode="top", n=10)
 
 ### `transcoder_features`: Transcoder features
 
-**In the app:** Coders > Transcoder features · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Coders > Transcoder features · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Runs the dataset texts (at most max_texts) through the model once and collects the transcoder's input and output points. For each chosen feature it reports: firing share, mean and max activation, top tokens by summed activation, and the strongest examples with the token in [[ ]]. It computes the explained variance lost when the feature is removed from the reconstruction. Ablation: on the texts where the feature fires most, it sets the feature to 0 in the model. It reports KL to the unedited model and the change in loss on the tokens where the feature was active. Routing (MoE models only): on the tokens where the feature fires, it counts which experts the router picks, compared with all tokens. Features can be top (most total activation), separating (most different between harmful and harmless prompts) or ids. A vision transcoder needs an image dataset. It shows the top pictures with the strongest patch outlined and the EV lost. It does no ablation and no routing.
+**What it does.** Runs the dataset texts (at most max_texts) through the model once and collects the transcoder's input and output points. For each chosen feature it reports: firing share, mean and max activation, top tokens by summed activation, and the strongest examples with the token in [[ ]]. It computes the explained variance lost when the feature is removed from the reconstruction. Ablation: on the texts where the feature fires most, it sets the feature to 0 in the model. It reports KL to the unedited model and the change in loss on the tokens where the feature was active. Routing (MoE models only): on the tokens where the feature fires, it counts which experts the router picks, compared with all tokens. Features can be top (most total activation), separating (most different between harmful and harmless prompts) or ids. A vision transcoder needs an image dataset. It shows the top pictures with the strongest patch outlined and the EV lost. It does no ablation and no routing. On an image model the texts are prompts (16 unless max_texts is set). It shows the strongest pictures with the feature's map, the steps it fires at, the EV lost and how much the picture changes when the feature is 0. No tokens, KL or routing.
 
 **How to read the output**
 
@@ -2389,10 +2403,15 @@ One table row per feature plus plots, depending on what was switched on: EV lost
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
-| `dataset` | text | `corpus_mix` | text to measure on (a corpus; use the kind of text the dictionary was trained on); for a vision-encoder dictionary an image dataset (the top pictures are drawn with the patch outlined) Dropdown, filled from datasets loaded in the workbench; the app fills the first one in when the field is empty. |
+| `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
+| `record` | text | blank | denoising steps to look at, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
+| `dataset` | text | `corpus_mix` | text to measure on (a corpus; use the kind of text the dictionary was trained on); for a vision-encoder dictionary an image dataset (the top pictures are drawn with the patch outlined); on an image model each text is a prompt Dropdown, filled from datasets loaded in the workbench; the app fills the first one in when the field is empty. |
 | `features` | text | `top` | 'top' = the n most active features; 'separating' = the n that differ most between harmful and harmless prompts; or ids like '12, 407, 1999' |
 | `n` | whole number | `10` | features shown when features='top' |
-| `max_texts` | whole number | `300` | texts to run through the model |
+| `max_texts` | whole number | `300` | texts to run through the model (on an image model: pictures to make, 16 unless set) |
 | `max_length` | whole number | `64` |  |
 | `examples` | whole number | `5` | strongest contexts shown per feature |
 | `ablate` | yes/no | yes | measure the effect of switching each feature off in the real model |
@@ -2429,9 +2448,9 @@ r = iwb.run("transcoder_features", transcoder=1, dataset="corpus_mix", features=
 
 ### `sae_feature_report`: SAE feature report
 
-**In the app:** Coders > SAE feature report · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Coders > SAE feature report · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** The same report as transcoder_features, for an SAE. The SAE reconstructs the point it reads, so there is one point to measure. For an SAE on resid_post, the routing shown is the next layer's router (the first one that sees the feature). Vision SAEs use an image dataset and the same picture view as transcoder_features. Steps, measures and switches are the same.
+**What it does.** The same report as transcoder_features, for an SAE. The SAE reconstructs the point it reads, so there is one point to measure. For an SAE on resid_post, the routing shown is the next layer's router (the first one that sees the feature). Vision SAEs use an image dataset and the same picture view as transcoder_features. Steps, measures and switches are the same. On an image model it shows pictures, maps, steps and picture change, as transcoder_features does there.
 
 **How to read the output**
 
@@ -2443,10 +2462,15 @@ r = iwb.run("transcoder_features", transcoder=1, dataset="corpus_mix", features=
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
-| `dataset` | text | `corpus_mix` | text to measure on (a corpus; use the kind of text the dictionary was trained on); for a vision-encoder dictionary an image dataset (the top pictures are drawn with the patch outlined) Dropdown, filled from datasets loaded in the workbench; the app fills the first one in when the field is empty. |
+| `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
+| `record` | text | blank | denoising steps to look at, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
+| `dataset` | text | `corpus_mix` | text to measure on (a corpus; use the kind of text the dictionary was trained on); for a vision-encoder dictionary an image dataset (the top pictures are drawn with the patch outlined); on an image model each text is a prompt Dropdown, filled from datasets loaded in the workbench; the app fills the first one in when the field is empty. |
 | `features` | text | `top` | 'top' = the n most active features; 'separating' = the n that differ most between harmful and harmless prompts; or ids like '12, 407, 1999' |
 | `n` | whole number | `10` | features shown when features='top' |
-| `max_texts` | whole number | `300` | texts to run through the model |
+| `max_texts` | whole number | `300` | texts to run through the model (on an image model: pictures to make, 16 unless set) |
 | `max_length` | whole number | `64` |  |
 | `examples` | whole number | `5` | strongest contexts shown per feature |
 | `ablate` | yes/no | yes | measure the effect of switching each feature off in the real model |
@@ -2483,18 +2507,23 @@ r = iwb.run("sae_feature_report", sae=1, dataset="corpus_mix", features="top", n
 
 ### `clt_feature_report`: CLT feature report
 
-**In the app:** Coders > CLT feature report · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Coders > CLT feature report · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** The same report for one source layer of a CLT. Features of that layer are measured at their MLP input. The EV lost and the ablation cover every later layer that each feature writes to. layer -1 means the CLT's first layer. When the model is MoE, the routing shown is the router of the source layer.
+**What it does.** The same report for one source layer of a CLT. Features of that layer are measured at their MLP input. The EV lost and the ablation cover every later layer that each feature writes to. layer -1 means the CLT's first layer. When the model is MoE, the routing shown is the router of the source layer. On an image model it shows pictures, maps, steps and picture change, as transcoder_features does there.
 
 **Inputs**
 
 | Name | Type | Default | Meaning |
 |---|---|---|---|
-| `dataset` | text | `corpus_mix` | text to measure on (a corpus; use the kind of text the dictionary was trained on); for a vision-encoder dictionary an image dataset (the top pictures are drawn with the patch outlined) Dropdown, filled from datasets loaded in the workbench; the app fills the first one in when the field is empty. |
+| `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; image transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
+| `record` | text | blank | denoising steps to look at, e.g. 5,10 or 4-8 (blank = 4 spread over the run) |
+| `dataset` | text | `corpus_mix` | text to measure on (a corpus; use the kind of text the dictionary was trained on); for a vision-encoder dictionary an image dataset (the top pictures are drawn with the patch outlined); on an image model each text is a prompt Dropdown, filled from datasets loaded in the workbench; the app fills the first one in when the field is empty. |
 | `features` | text | `top` | 'top' = the n most active features; 'separating' = the n that differ most between harmful and harmless prompts; or ids like '12, 407, 1999' |
 | `n` | whole number | `10` | features shown when features='top' |
-| `max_texts` | whole number | `300` | texts to run through the model |
+| `max_texts` | whole number | `300` | texts to run through the model (on an image model: pictures to make, 16 unless set) |
 | `max_length` | whole number | `64` |  |
 | `examples` | whole number | `5` | strongest contexts shown per feature |
 | `ablate` | yes/no | yes | measure the effect of switching each feature off in the real model |
@@ -4202,9 +4231,9 @@ r = iwb.run("stack_load", stack=1)
 
 ### `train_vae`: Train VAE
 
-**In the app:** VAE > Train VAE · **Works on:** language models (vision-language too), image UNets · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** VAE > Train VAE · **Works on:** language models (vision-language too), image UNets, text-to-image transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Trains a small variational autoencoder on one point. It reads the point (layer, in_site) and writes out_layer and out_site. With out_site 'same' it is an autoencoder on one point. Data: training texts (or pictures, or image UNet pixels), with position 0 and norm outliers dropped. The VAE has one hidden layer on each side (hidden units; 0 gives a linear VAE), d_lat latent units, and a loss of squared error plus beta times KL. Beta ramps up over the warmup share of the steps, and free_bits nats per unit cost nothing. With confirm off it only estimates: it samples, times 50 steps and extrapolates. A trained run also fits a PCA of the same size (or the best linear map from in to out) on the same rows. On 30 held-out texts it measures held-out explained variance, and the next-token KL when the point is replaced by the VAE mean, by the PCA, or zeroed.
+**What it does.** Trains a small variational autoencoder on one point. It reads the point (layer, in_site) and writes out_layer and out_site. With out_site 'same' it is an autoencoder on one point. Data: training texts (or pictures, or image UNet pixels), with position 0 and norm outliers dropped. The VAE has one hidden layer on each side (hidden units; 0 gives a linear VAE), d_lat latent units, and a loss of squared error plus beta times KL. Beta ramps up over the warmup share of the steps, and free_bits nats per unit cost nothing. With confirm off it only estimates: it samples, times 50 steps and extrapolates. A trained run also fits a PCA of the same size (or the best linear map from in to out) on the same rows. On 30 held-out texts it measures held-out explained variance, and the next-token KL when the point is replaced by the VAE mean, by the PCA, or zeroed. On image models a token is one place at one denoising step, and damage is the change of the picture (on transformers also the error of the predicted noise), never a KL.
 
 **When to use it**
 
@@ -4268,9 +4297,9 @@ r = iwb.run("train_vae", layer=14, d_lat=32)
 
 ### `vae_size_sweep`: VAE size sweep
 
-**In the app:** VAE > VAE size sweep · **Works on:** language models (vision-language too), image UNets · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** VAE > VAE size sweep · **Works on:** language models (vision-language too), image UNets, text-to-image transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Collects the point once, with the same rules as train_vae. Then for each size in sizes it trains a VAE and a PCA on the same rows. It measures held-out explained variance and the behaviour measure (KL or error) of each, and the zeroed point. For each size it gives a verdict: vae (the VAE beats PCA on behaviour and explained variance), pca (PCA is as good or better), or mixed (the VAE wins on one measure only). It also reports sizes where the posterior collapses. keep saves the VAE of one size as an artifact. With confirm off it only estimates, for the largest size and the number of sizes.
+**What it does.** Collects the point once, with the same rules as train_vae. Then for each size in sizes it trains a VAE and a PCA on the same rows. It measures held-out explained variance and the behaviour measure (KL or error) of each, and the zeroed point. For each size it gives a verdict: vae (the VAE beats PCA on behaviour and explained variance), pca (PCA is as good or better), or mixed (the VAE wins on one measure only). It also reports sizes where the posterior collapses. keep saves the VAE of one size as an artifact. With confirm off it only estimates, for the largest size and the number of sizes. On image models damage is the change of the picture, as in train_vae.
 
 **When to use it**
 
@@ -4332,9 +4361,9 @@ r = iwb.run("vae_size_sweep", layer=14, sizes="4,8,16,32")
 
 ### `stack_vae`: Replace a point with its VAE
 
-**In the app:** VAE > Replace a point with its VAE · **Works on:** language models (vision-language too), image UNets · **Runs:** quick · **Needs a model:** yes
+**In the app:** VAE > Replace a point with its VAE · **Works on:** language models (vision-language too), image UNets, text-to-image transformers · **Runs:** quick · **Needs a model:** yes
 
-**What it does.** Checks that the VAE fits the loaded model: the same kind (language model or UNet), the layer and site exist, and the widths match. For a vision point a vision-language model must be loaded. It then adds one Stack item, vae_replace, at the VAE output point. Every later run through that point replaces the point with the VAE output of its input point. Position 0 and tokens with a norm above the outlier limit keep their values. If the VAE was trained on another model, a note says so. Nothing is run now.
+**What it does.** Checks that the VAE fits the loaded model: the same kind (language model or UNet), the layer and site exist, and the widths match. For a vision point a vision-language model must be loaded. It then adds one Stack item, vae_replace, at the VAE output point. Every later run through that point replaces the point with the VAE output of its input point. Position 0 and tokens with a norm above the outlier limit keep their values. If the VAE was trained on another model, a note says so. Nothing is run now. On a text-to-image transformer 'all' means the picture tokens.
 
 **When to use it**
 
@@ -4345,7 +4374,7 @@ r = iwb.run("vae_size_sweep", layer=14, sizes="4,8,16,32")
 | Name | Type | Default | Meaning |
 |---|---|---|---|
 | `vae` | whole number | `0` | VAE artifact id Dropdown, filled from saved vae artifacts from earlier runs; the app fills the first one in when the field is empty. |
-| `positions` | text | `all` | all \| last \| prompt \| gen \| image \| text \| 3,4,-1 |
+| `positions` | text | `all` | all \| last \| prompt \| gen \| image \| text \| 3,4,-1. Pictures: all = the whole picture |
 
 **Returns**
 
@@ -4370,9 +4399,9 @@ r = iwb.run("stack_vae", vae=1, positions="all")
 
 ### `vae_trajectory`: VAE trajectories
 
-**In the app:** VAE > VAE trajectories · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** VAE > VAE trajectories · **Works on:** language models (vision-language too), image UNets, text-to-image transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Generates greedily from each prompt for new_tokens tokens. It records the VAE input point at every generated token, except position 0. Each path is encoded with the VAE mean (latent) and also kept raw. One joint 3D PCA per space is drawn for all paths. Distances from path 1 are divided by the mean distance between random tokens in the same space. It reports the first token where each path differs from path 1, the latent noise floor (the average posterior spread), and the rank correlation of the latent and raw distance curves. With compare_stack on and an enabled Stack edit, each prompt also runs without the Stack.
+**What it does.** Generates greedily from each prompt for new_tokens tokens. It records the VAE input point at every generated token, except position 0. Each path is encoded with the VAE mean (latent) and also kept raw. One joint 3D PCA per space is drawn for all paths. Distances from path 1 are divided by the mean distance between random tokens in the same space. It reports the first token where each path differs from path 1, the latent noise floor (the average posterior spread), and the rank correlation of the latent and raw distance curves. With compare_stack on and an enabled Stack edit, each prompt also runs without the Stack. On image models a path is one place, or the mean of the picture, over the denoising steps, for each prompt and seed.
 
 **When to use it**
 
@@ -4393,6 +4422,11 @@ r = iwb.run("stack_vae", vae=1, positions="all")
 | `prompts` | text | `The capital of France is The capital of Japan is` | one prompt per line; the first is the reference |
 | `new_tokens` | whole number, at least 0, at most 512 | `20` | tokens to generate (greedy); 0 = only read the prompt |
 | `compare_stack` | yes/no | yes | with an active Stack: also run every prompt without it |
+| `seeds` | text | `0` | seeds, e.g. 0,1: every prompt is drawn with every seed |
+| `place` | text | `mean` | mean = the whole picture, or one place: row,column |
+| `steps` | whole number, at least 0 | `0` | denoising steps (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = 256 or smaller) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
 
 **Returns**
 
@@ -4460,9 +4494,9 @@ r = iwb.run("load_vae", path="my_vae.zip", name="vae-from-zip")
 
 ### `vae_steer`: Steer through the VAE latent
 
-**In the app:** VAE > Steer through the VAE latent · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** VAE > Steer through the VAE latent · **Works on:** language models (vision-language too), image UNets, text-to-image transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Finds the mean latent of text set A and of text set B inside the VAE and takes the difference d. At each strength a it changes the activation h to h + decode(latent + a*d) - decode(latent). The VAE's own rebuild error is never added, so strength 0 changes nothing. Next to it runs a plain steering vector (difference of the raw means at the same point), scaled so that both change h by the same mean amount. For each strength and method it measures damage (next-token KL from the unedited model) and effect on the neutral prompts, and continues the first prompt.
+**What it does.** Finds the mean latent of text set A and of text set B inside the VAE and takes the difference d. At each strength a it changes the activation h to h + decode(latent + a*d) - decode(latent). The VAE's own rebuild error is never added, so strength 0 changes nothing. Next to it runs a plain steering vector (difference of the raw means at the same point), scaled so that both change h by the same mean amount. For each strength and method it measures damage (next-token KL from the unedited model) and effect on the neutral prompts, and continues the first prompt. On image models damage is the change of the picture and the effect is the projection at a later layer; there are no words.
 
 **When to use it**
 
@@ -4493,6 +4527,11 @@ r = iwb.run("load_vae", path="my_vae.zip", name="vae-from-zip")
 | `foil` | text | blank | a word to compare the target against (with a target) |
 | `max_new_tokens` | whole number, at least 1, at most 256 | `20` |  |
 | `add_to_stack` | number | `0.0` | strength of the latent edit to add to the Stack afterwards (0 = add nothing) |
+| `pictures` | whole number, at least 1 | `2` | how many of the neutral texts are drawn for damage and effect |
+| `steps` | whole number, at least 0 | `0` | denoising steps (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = 256 or smaller) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of the first picture; picture i uses seed + i |
 
 **Returns**
 
@@ -4519,9 +4558,9 @@ r = iwb.run("vae_steer", vae=1, source="contrast dataset", contrast="contrast_se
 
 ### `compare_coders`: Compare VAE, PCA, SAE, transcoder
 
-**In the app:** VAE > Compare VAE, PCA, SAE, transcoder · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** VAE > Compare VAE, PCA, SAE, transcoder · **Works on:** language models (vision-language too), image UNets, text-to-image transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Puts each given artifact in place of the same point, one at a time, and measures what the model loses. With a VAE it also fits PCA of the same latent size. Measured on the 30 texts after the ones PCA was fitted on. Position 0 and tokens with a very large norm are left alone by every method.
+**What it does.** Puts each given artifact in place of the same point, one at a time, and measures what the model loses. With a VAE it also fits PCA of the same latent size. Measured on the 30 texts after the ones PCA was fitted on. Position 0 and tokens with a very large norm are left alone by every method. On image models every method is judged by the change of the picture and of the predicted noise.
 
 **When to use it**
 
@@ -4545,6 +4584,7 @@ r = iwb.run("vae_steer", vae=1, source="contrast dataset", contrast="contrast_se
 | `n_texts` | whole number, at least 1 | `1500` | texts to fit PCA on |
 | `max_tokens` | whole number, at least 2 | `60000` | tokens to fit PCA on |
 | `max_length` | whole number | `64` |  |
+| `pictures` | whole number, at least 1 | `32` | prompts of the dataset to make pictures of and fit PCA on |
 
 **Returns**
 
@@ -4571,9 +4611,9 @@ r = iwb.run("compare_coders", vae=1, sae=2, dataset="corpus_mix", n_texts=300)
 
 ### `latent_map`: Latent pad
 
-**In the app:** VAE > Latent pad · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** VAE > Latent pad · **Works on:** language models (vision-language too), image UNets, text-to-image transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Draws a square map of one prompt's next word while the latent is moved. x goes from text set B to text set A. y is a second direction at right angles: another contrast, or the strongest variation of the latents. The centre is no change. Each cell is one run of the model with that edit, and a second map shows a plain steering vector that changes the activation by the same mean amount. In the app the result opens as the Latent pad: hover to read a cell, click or drag to pin a spot and write from it. With a picture in the prompt, positions = text moves only the words; the picture is then read once, which is several times faster than positions = all.
+**What it does.** Draws a square map of one prompt's next word while the latent is moved. x goes from text set B to text set A. y is a second direction at right angles: another contrast, or the strongest variation of the latents. The centre is no change. Each cell is one run of the model with that edit, and a second map shows a plain steering vector that changes the activation by the same mean amount. In the app the result opens as the Latent pad: hover to read a cell, click or drag to pin a spot and write from it. With a picture in the prompt, positions = text moves only the words; the picture is then read once, which is several times faster than positions = all. On image models every cell is a picture and the map shows how much it differs from the unedited one.
 
 **When to use it**
 
@@ -4604,6 +4644,10 @@ r = iwb.run("compare_coders", vae=1, sae=2, dataset="corpus_mix", n_texts=300)
 | `positions` | text | `all` | all \| last \| prompt \| gen \| 3,4,-1; with a picture also image \| text (text = only the words) |
 | `grid` | whole number, at least 5, at most 21 | `11` | cells along each side (odd, so that the centre is a cell) |
 | `range` | number, more than 0, at most 20 | `4.0` | x goes this many A - B differences to each side, y this many standard deviations |
+| `steps` | whole number, at least 0 | `0` | denoising steps of every spot (0 = few: 8, transformers 6) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = 256 or smaller) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of every spot's picture |
 
 **Returns**
 
@@ -4629,9 +4673,9 @@ r = iwb.run("latent_map", vae=1, prompt="I think the weather today is", contrast
 
 ### `latent_pick`: Use a spot of the Latent pad
 
-**In the app:** VAE > Use a spot of the Latent pad · **Works on:** language models (vision-language too) · **Runs:** quick · **Needs a model:** yes
+**In the app:** VAE > Use a spot of the Latent pad · **Works on:** language models (vision-language too), image UNets, text-to-image transformers · **Runs:** quick · **Needs a model:** yes
 
-**What it does.** Takes one spot (x, y) of a latent_map run. With what = generate it continues the map's prompt with the edit of that spot and once without it, both greedy. With what = add to Stack it turns the spot into a Stack item: vae_steer for the latent, or add for the plain vector at the size it had on the map. The pad calls this tool when you pin a spot or press Add to Stack.
+**What it does.** Takes one spot (x, y) of a latent_map run. With what = generate it continues the map's prompt with the edit of that spot and once without it, both greedy. With what = add to Stack it turns the spot into a Stack item: vae_steer for the latent, or add for the plain vector at the size it had on the map. The pad calls this tool when you pin a spot or press Add to Stack. On image models it draws the picture at that spot next to the unedited one.
 
 **When to use it**
 
@@ -5166,9 +5210,9 @@ r = iwb.run("safety_eval", neutral_dataset="probe_words", max_new_tokens=30)
 
 ### `distil_stack`: Distil stack into LoRA
 
-**In the app:** Train > Distil stack into LoRA · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Train > Distil stack into LoRA · **Works on:** language models (vision-language too), image UNets, text-to-image and text-to-video transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Trains a LoRA so that the model without hooks copies the edit. The teacher is the edited model, with the Stack (or the saved stack chosen by stack) applied by hooks. The student is the base model plus the LoRA. In kl_distil mode the loss is the KL from teacher to student over the whole next-token distribution at each position. In sft mode the student learns the teacher's generated continuations. In dpo mode it prefers the teacher's continuation over the base model's, with the base model as the reference. An anchor term keeps the student close to the base model on unrelated text. With confirm off it runs 3 real steps and reports the time estimate (and GPU memory on CUDA). With confirm on it trains, scores the held-out prompts, saves the LoRA, and runs the safety check on it.
+**What it does.** Trains a LoRA so that the model without hooks copies the edit. The teacher is the edited model, with the Stack (or the saved stack chosen by stack) applied by hooks. The student is the base model plus the LoRA. In kl_distil mode the loss is the KL from teacher to student over the whole next-token distribution at each position. In sft mode the student learns the teacher's generated continuations. In dpo mode it prefers the teacher's continuation over the base model's, with the base model as the reference. An anchor term keeps the student close to the base model on unrelated text. With confirm off it runs 3 real steps and reports the time estimate (and GPU memory on CUDA). With confirm on it trains, scores the held-out prompts, saves the LoRA, and runs the safety check on it. On a text-guided image UNet the LoRA learns the edited model's noise prediction (mean squared error), and there is no safety check; compressed transformers cannot be trained.
 
 **When to use it**
 
@@ -5208,6 +5252,9 @@ r = iwb.run("safety_eval", neutral_dataset="probe_words", max_new_tokens=30)
 | `gen_temp` | number | `0.8` | Only when gen_sample = true and mode = sft or dpo. |
 | `seed` | whole number | `0` | LoRA init, batch order and sampling seed |
 | `name` | text | blank |  |
+| `denoise_steps` | whole number, at least 0 | `0` | denoising steps of the pictures (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = 256 or smaller) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
 
 **Returns**
 
@@ -5235,9 +5282,9 @@ r = iwb.run("distil_stack", mode="kl_distil")
 
 ### `lora_apply`: Apply / remove LoRA
 
-**In the app:** Train > Apply / remove LoRA · **Works on:** language models (vision-language too), image UNets · **Runs:** quick · **Needs a model:** yes
+**In the app:** Train > Apply / remove LoRA · **Works on:** language models (vision-language too), image UNets, text-to-image transformers · **Runs:** quick · **Needs a model:** yes
 
-**What it does.** Attaches a saved LoRA to the live model, detaches it, switches it on or off, or changes its strength. Every tool that runs the model then uses the attached LoRAs. The apply action attaches the LoRA and switches it on, and it sets the strength only when one is given. With the LoRA off or detached, the model is exactly the base model. The base weights are never changed.
+**What it does.** Attaches a saved LoRA to the live model, detaches it, switches it on or off, or changes its strength. Every tool that runs the model then uses the attached LoRAs. The apply action attaches the LoRA and switches it on, and it sets the strength only when one is given. With the LoRA off or detached, the model is exactly the base model. The base weights are never changed. On text-to-image transformers the LoRA is a hook and the compressed weights stay as they are.
 
 **When to use it**
 
@@ -5278,9 +5325,9 @@ r = iwb.run("lora_apply", action="apply", lora=1, strength=1.0)
 
 ### `lora_import`: Import a LoRA
 
-**In the app:** Train > Import a LoRA · **Works on:** language models (vision-language too), image UNets · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Train > Import a LoRA · **Works on:** language models (vision-language too), image UNets, text-to-image transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Imports a Hugging Face PEFT LoRA into the library for the loaded model. It reads adapter_config.json and adapter_model.safetensors from a local folder, or downloads only those two files from a repo. It checks the adapter before importing: it must be a LoRA with bias none, no DoRA, no modules_to_save, only linear modules of the decoder layers, and shapes that fit the loaded model. Pickle .bin adapters are refused. With attach on, the LoRA is also attached and switched on.
+**What it does.** Imports a Hugging Face PEFT LoRA into the library for the loaded model. It reads adapter_config.json and adapter_model.safetensors from a local folder, or downloads only those two files from a repo. It checks the adapter before importing: it must be a LoRA with bias none, no DoRA, no modules_to_save, only linear modules of the decoder layers, and shapes that fit the loaded model. Pickle .bin adapters are refused. With attach on, the LoRA is also attached and switched on. On text-to-image transformers it matches the transformer's linear layers; text encoder keys are not applied.
 
 **How to read the output**
 
@@ -5320,9 +5367,9 @@ r = iwb.run("lora_import", source="example-org/example-lora", name="my_lora")
 
 ### `lora_compare`: Compare LoRAs
 
-**In the app:** Train > Compare LoRAs · **Works on:** language models (vision-language too) · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
+**In the app:** Train > Compare LoRAs · **Works on:** language models (vision-language too), image UNets, text-to-image transformers · **Runs:** background job (progress bar; cancel it from the app or Ctrl+C in code) · **Needs a model:** yes
 
-**What it does.** Compares LoRAs, in one of two modes. With stack set to 0 (general mode), each LoRA is read alone at strength 1 with the Stack off. The tool generates answers for the prompts with the plain model and with each LoRA, measures how much next-token predictions change on anchor texts (KL and top-1 agreement), and measures the weight change per layer and per module kind as a share of the touched weights, with cosines between the weight changes. With a saved stack chosen, it scores LoRAs trained to copy that stack. It makes the edited model's continuations on held-out prompts, then for each LoRA measures the share of the edit it reproduces (on corpus texts, teacher-forced, and on the continuations), top-1 agreement, anchor KL and benign-probe KL, and optionally the safety check. In stack mode it refuses to run while any LoRA is attached.
+**What it does.** Compares LoRAs, in one of two modes. With stack set to 0 (general mode), each LoRA is read alone at strength 1 with the Stack off. The tool generates answers for the prompts with the plain model and with each LoRA, measures how much next-token predictions change on anchor texts (KL and top-1 agreement), and measures the weight change per layer and per module kind as a share of the touched weights, with cosines between the weight changes. With a saved stack chosen, it scores LoRAs trained to copy that stack. It makes the edited model's continuations on held-out prompts, then for each LoRA measures the share of the edit it reproduces (on corpus texts, teacher-forced, and on the continuations), top-1 agreement, anchor KL and benign-probe KL, and optionally the safety check. In stack mode it refuses to run while any LoRA is attached. On image models it draws one strip per prompt, the plain model and each LoRA from the same seed.
 
 **When to use it**
 
@@ -5345,6 +5392,10 @@ r = iwb.run("lora_import", source="example-org/example-lora", name="my_lora")
 | `new_tokens` | whole number | `24` | answer length (with a stack: continuation length for the generation-side metric) |
 | `n_prompts` | whole number | `24` | held-out prompts used for the continuation metric Only when stack = 1… or 2… or 3… or 4… or 5… or 6… or 7… or 8… or 9…. |
 | `safety` | yes/no | no | also run safety_eval per LoRA (~70 s each) Only when stack = 1… or 2… or 3… or 4… or 5… or 6… or 7… or 8… or 9…. |
+| `steps` | whole number, at least 0 | `0` | denoising steps of each picture (0 = the model's own) |
+| `size` | whole number, at least 0 | `0` | side of the pictures in pixels (0 = the model's own; transformers: 256) |
+| `guidance` | number | `-1.0` | how strongly the prompt steers (-1 = the model's own) |
+| `seed` | whole number, at least 0 | `0` | seed of the first prompt; prompt i uses seed + i |
 
 **Returns**
 

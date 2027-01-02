@@ -108,7 +108,7 @@ class LoRA:
     def load(cls, aid: int) -> "LoRA":
         a = db.get_artifact(aid, "lora")
         if a["meta"].get("image"):
-            raise ValueError(f"LoRA #{aid} ({a['name']}) is an image-model LoRA: it works with a text-guided UNet only")
+            raise ValueError(f"LoRA #{aid} ({a['name']}) is an image-model LoRA: load the image model it was made for")
         t = load_file(a["path"])
         named = dict(SESSION.model.named_modules())
         mods = {k: named[k] for k in a["meta"]["modules"]}
@@ -125,10 +125,8 @@ on_change = None      # called after an adapter is applied or removed (core/pers
 def _open(aid: int):
     """A saved LoRA attached to the live model."""
     a = db.get_artifact(aid, "lora")
-    if SESSION.kind != "unet":
+    if SESSION.kind not in ("unet", "dit"):
         return LoRA.load(aid).attach()
-    if not a["meta"].get("image") or not SESSION.is_text:
-        raise ValueError(f"LoRA #{aid} ({a['name']}) was made for {a['model']}: it does not fit the loaded image UNet")
     from . import image_lora
     return image_lora.load(a)
 

@@ -25,7 +25,7 @@ from pathlib import Path
 import torch
 from safetensors.torch import load_file, save_file
 
-from .conditions import condition
+from .conditions import condition, parse as parse_condition
 from .hooks import STACK
 from .sae import Transcoder
 from .session import SESSION
@@ -311,3 +311,130 @@ def train_crosscoder(X: torch.Tensor, n_feat: int, k: int, steps: int, lr: float
                     P["W_dec"].detach().cpu(), P["b_dec"].detach().cpu(), cfg)
     return cc, hist, {"val_explained_variance_per_source": [1 - v for v in f],
                       "never_fired_last_window": hist["dead_frac"][-1], "n_val": int(n_val)}
+
+
+# =====================================================================================
+# image models (docs/PLAN_JOIN.md): a "token" is one place of the picture at one denoising step
+# =====================================================================================
+SITE_ORDER_IN_UNIT = {"block_in": 0, "resid_pre": 0, "res_out": 1, "attn_out": 2, "mlp_in": 3, "ff_in": 3, "mlp_out": 4,
+                      "ff_out": 4, "block_out": 5, "resid_post": 5}
+
+
+def mlp_pair(layer: int) -> tuple[str, str]:
+    """(input, output) of the layer's MLP; a UNet unit without one: its resnet, block_in -> res_out."""
+    if SESSION.kind != "unet":
+        return "mlp_in", "mlp_out"
+    SESSION.module_for(layer, "block_in")
+    sites = SESSION.layers[layer].meta["sites"]
+    if "ff_out" in sites:
+        return "ff_in", "ff_out"
+    if "res_out" in sites:
+        return "block_in", "res_out"
+    raise ValueError(f"unit {layer} has neither an MLP nor a resnet: pick another unit")
+
+
+def picture_prompts(dataset: str, n: int, n_held: int = 4) -> tuple[list[str], list[str]]:
+    """Training prompts and held-out ones. A UNet without a prompt takes empty ones."""
+    from . import datasets as D
+    if SESSION.kind == "unet" and not SESSION.is_text:
+        return [""] * n, [""] * n_held
+    allt = [t for t in D.texts(dataset, n + n_held) if t and t.strip()]
+    if len(allt) < 2:
+        raise ValueError(f"dataset {dataset!r} has only {len(allt)} usable texts: every text is a prompt, give at least 2")
+    if len(allt) < n + n_held:
+        n_held = max(1, min(n_held, len(allt) // 5))
+        n = len(allt) - n_held
+    return allt[:n], allt[n:n + n_held]
+
+
+def collect_pictures(prompts: list[str], sources: list, per_picture: int = 0, ctx=None, **kw):
+    """PA.collect for sources [(layer, site, condition)], once per distinct condition (the same seeds and places).
+    -> (columns, one (rows, d) per source; refs; info; [the pictures of each condition, in order of first use])."""
+    from . import picture_acts as PA
+    conds = list(dict.fromkeys(c for _, _, c in sources))
+    for c in conds:
+        p = parse_condition(c)
+        if p["loras"] or p["model"]:
+            raise ValueError(f"condition {c!r}: on an image model use base, current or stack:<id>")
+    cols, pictures, first = [None] * len(sources), [], None
+    for c in conds:
+        at = [j for j, s in enumerate(sources) if s[2] == c]
+        with condition(c):
+            X, refs, info = PA.collect(prompts, [sources[j][:2] for j in at], per_picture=per_picture, use_stack=True,
+                                       ctx=ctx, apart=True, **kw)
+        if first and info["grid"] != first[1]["grid"]:
+            a, b = first[2], sources[at[0]]
+            raise ValueError(f"the sites differ in grid and cannot be joined: layer {a[0]} {a[1]} has "
+                             f"{first[1]['grid'][0]}x{first[1]['grid'][1]}, layer {b[0]} {b[1]} has {info['grid'][0]}x{info['grid'][1]}")
+        first = first or (refs, info, sources[at[0]])
+        for j, x in zip(at, X):
+            cols[j] = x
+        pictures.append(info["pictures"])
+    return cols, first[0], first[1], pictures
+
+
+def same_width(cols: list, names: list[str]) -> int:
+    if len({c.shape[1] for c in cols}) != 1:
+        raise ValueError("these sites differ in width and cannot share one dictionary: "
+                         + ", ".join(f"{n}: {c.shape[1]}" for n, c in zip(names, cols)))
+    return cols[0].shape[1]
+
+
+def sample_rows(n: int, most: int, seed: int) -> torch.Tensor:
+    return torch.arange(n) if n <= most else torch.randperm(n, generator=torch.Generator().manual_seed(seed))[:most].sort().values
+
+
+def picture_damage(prompts: list[str], gen: dict, cond: str, edits: dict, use_stack: bool = True, seed: int | None = None) -> dict:
+    """{name: how much the pictures of `prompts` change (RMS on 0-1) with that list of edits on top} under a condition."""
+    from . import pictures as R
+    kw = {k: gen.get(k) for k in ("steps", "size", "guidance")}
+    seed = gen.get("seed", 0) if seed is None else seed
+    out = {name: 0.0 for name in edits}
+    with condition(cond):
+        for i, prompt in enumerate(prompts):
+            base = R.render(prompt, seed=seed + i, use_stack=use_stack, **kw).picture
+            for name, extra in edits.items():
+                shot = R.render(prompt, seed=seed + i, use_stack=use_stack, extra=extra, **kw)
+                out[name] += R.change(base, shot.picture) / len(prompts)
+    return out
+
+
+@torch.no_grad()
+def save_codes(folder: Path, encoders: dict, k: int, refs: torch.Tensor, info: dict, pictures: list):
+    """What browsing a dictionary of an image model needs: its sparse code on every place, and the pictures.
+    encoders = {prefix: (encode, X)}; pictures = [the pictures of each condition]."""
+    from PIL import Image
+    t = {"refs": refs.contiguous()}
+    for prefix, (encode, X) in encoders.items():
+        top = [encode(X[i:i + 2048].to(SESSION.device).float()).topk(k, -1) for i in range(0, len(X), 2048)]
+        t[f"{prefix}idx"] = torch.cat([ix.cpu().int() for _, ix in top]).contiguous()
+        t[f"{prefix}val"] = torch.cat([v.cpu().float() for v, _ in top]).contiguous()
+    save_file(t, str(folder / "codes.safetensors"))
+    (folder / "pictures").mkdir(exist_ok=True)
+    for c, pics in enumerate(pictures):
+        for i, img in enumerate(pics):
+            Image.fromarray(img).save(folder / "pictures" / f"{c}_{i}.png")
+    (folder / "pictures.json").write_text(json.dumps({"grid": list(info["grid"]), "prompts": info["prompts"]}))
+
+
+class PictureData:
+    """The stored codes and pictures of a dictionary trained on an image model."""
+
+    def __init__(self, folder: Path):
+        self.folder = Path(folder)
+        self.t = load_file(str(self.folder / "codes.safetensors"))
+        self.meta = json.loads((self.folder / "pictures.json").read_text())
+
+    def acts(self, cond: int = 0) -> dict:
+        """The dict the picture viewer of the SAE tools takes."""
+        r, n = self.t["refs"], len(self.meta["prompts"])
+        return {"meta": self.meta, "text_idx": r[:, 0], "step": r[:, 1], "token_idx": r[:, 2], "folder": self.folder,
+                "pictures": [f"pictures/{cond}_{i}.png" for i in range(n)], "prompts": self.meta["prompts"]}
+
+    def z(self, f: int, prefix: str = "") -> torch.Tensor:
+        return (self.t[f"{prefix}val"] * (self.t[f"{prefix}idx"] == f)).sum(1)
+
+    def where(self, row: int) -> str:
+        pic, step, place = self.t["refs"][row].tolist()
+        r, c = divmod(place, self.meta["grid"][1])
+        return f"picture {pic} step {step} place ({r}, {c}) {self.meta['prompts'][pic]}"

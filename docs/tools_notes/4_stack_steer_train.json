@@ -66,6 +66,11 @@
         "formula": "tap: z_src = SAE_src_encode(x)[feature]. edge: x = x + weight * z_src * d_dst, where d_dst is the target feature's decoder direction",
         "inputs": "sae and feature (source), sae2 and feature2 (target), weight. Layers and site come from the two SAEs."
       },
+      "tc_replace": {
+        "does": "Replaces the point a transcoder predicts with the transcoder's prediction from its input point. The layers and sites are the transcoder's own. On an image model it works on the picture tokens.",
+        "formula": "out = transcoder(in)",
+        "inputs": "transcoder (artifact id), positions"
+      },
       "clt_replace": {
         "does": "Replaces the MLP output of every layer in the CLT's range with the CLT's reconstruction.",
         "formula": "mlp_out = CLT_reconstruction(MLP input), for every layer in the CLT's range",
@@ -373,7 +378,7 @@
     }
   },
   "distil_stack": {
-    "does": "Trains a LoRA so that the model without hooks copies the edit. The teacher is the edited model, with the Stack (or the saved stack chosen by stack) applied by hooks. The student is the base model plus the LoRA. In kl_distil mode the loss is the KL from teacher to student over the whole next-token distribution at each position. In sft mode the student learns the teacher's generated continuations. In dpo mode it prefers the teacher's continuation over the base model's, with the base model as the reference. An anchor term keeps the student close to the base model on unrelated text. With confirm off it runs 3 real steps and reports the time estimate (and GPU memory on CUDA). With confirm on it trains, scores the held-out prompts, saves the LoRA, and runs the safety check on it.",
+    "does": "Trains a LoRA so that the model without hooks copies the edit. The teacher is the edited model, with the Stack (or the saved stack chosen by stack) applied by hooks. The student is the base model plus the LoRA. In kl_distil mode the loss is the KL from teacher to student over the whole next-token distribution at each position. In sft mode the student learns the teacher's generated continuations. In dpo mode it prefers the teacher's continuation over the base model's, with the base model as the reference. An anchor term keeps the student close to the base model on unrelated text. With confirm off it runs 3 real steps and reports the time estimate (and GPU memory on CUDA). With confirm on it trains, scores the held-out prompts, saves the LoRA, and runs the safety check on it. On a text-guided image UNet the LoRA learns the edited model's noise prediction (mean squared error), and there is no safety check; compressed transformers cannot be trained.",
     "returns": {
       "text": "Estimate mode: 'ESTIMATE ONLY', the LoRA parameter count, the modules, seconds per step and the estimated minutes. Full run: the LoRA id and name, KL(edited || base) and KL(edited || LoRA) with the share of the edit reproduced, the anchor KL when there is one, and the safety summary.",
       "plots": "Full run only: training loss per step.",
@@ -389,7 +394,7 @@
     "needs": "At least one item on the Stack, or a saved stack id. No LoRA may be attached."
   },
   "lora_apply": {
-    "does": "Attaches a saved LoRA to the live model, detaches it, switches it on or off, or changes its strength. Every tool that runs the model then uses the attached LoRAs. The apply action attaches the LoRA and switches it on, and it sets the strength only when one is given. With the LoRA off or detached, the model is exactly the base model. The base weights are never changed.",
+    "does": "Attaches a saved LoRA to the live model, detaches it, switches it on or off, or changes its strength. Every tool that runs the model then uses the attached LoRAs. The apply action attaches the LoRA and switches it on, and it sets the strength only when one is given. With the LoRA off or detached, the model is exactly the base model. The base weights are never changed. On text-to-image transformers the LoRA is a hook and the compressed weights stay as they are.",
     "returns": {
       "text": "'active LoRAs: [...]', with '(off)' or the strength shown when they differ from 1, or 'none'.",
       "data": "One dict per attached LoRA: its state and its number of trainable parameters."
@@ -404,7 +409,7 @@
     "needs": "A saved LoRA id, from distil_stack or lora_import."
   },
   "lora_import": {
-    "does": "Imports a Hugging Face PEFT LoRA into the library for the loaded model. It reads adapter_config.json and adapter_model.safetensors from a local folder, or downloads only those two files from a repo. It checks the adapter before importing: it must be a LoRA with bias none, no DoRA, no modules_to_save, only linear modules of the decoder layers, and shapes that fit the loaded model. Pickle .bin adapters are refused. With attach on, the LoRA is also attached and switched on.",
+    "does": "Imports a Hugging Face PEFT LoRA into the library for the loaded model. It reads adapter_config.json and adapter_model.safetensors from a local folder, or downloads only those two files from a repo. It checks the adapter before importing: it must be a LoRA with bias none, no DoRA, no modules_to_save, only linear modules of the decoder layers, and shapes that fit the loaded model. Pickle .bin adapters are refused. With attach on, the LoRA is also attached and switched on. On text-to-image transformers it matches the transformer's linear layers; text encoder keys are not applied.",
     "returns": {
       "text": "One line per adapter: library id, name, 'imported' or 'already imported', rank and module count. Then any warnings, and a hint to switch it on when attach is off.",
       "table": "One row per adapter: id, name, rank, modules, status.",
@@ -420,7 +425,7 @@
     "needs": "Replace the example with a real PEFT adapter folder or Hugging Face repo id for the loaded model. A repo is downloaded only when the tool runs."
   },
   "lora_compare": {
-    "does": "Compares LoRAs, in one of two modes. With stack set to 0 (general mode), each LoRA is read alone at strength 1 with the Stack off. The tool generates answers for the prompts with the plain model and with each LoRA, measures how much next-token predictions change on anchor texts (KL and top-1 agreement), and measures the weight change per layer and per module kind as a share of the touched weights, with cosines between the weight changes. With a saved stack chosen, it scores LoRAs trained to copy that stack. It makes the edited model's continuations on held-out prompts, then for each LoRA measures the share of the edit it reproduces (on corpus texts, teacher-forced, and on the continuations), top-1 agreement, anchor KL and benign-probe KL, and optionally the safety check. In stack mode it refuses to run while any LoRA is attached.",
+    "does": "Compares LoRAs, in one of two modes. With stack set to 0 (general mode), each LoRA is read alone at strength 1 with the Stack off. The tool generates answers for the prompts with the plain model and with each LoRA, measures how much next-token predictions change on anchor texts (KL and top-1 agreement), and measures the weight change per layer and per module kind as a share of the touched weights, with cosines between the weight changes. With a saved stack chosen, it scores LoRAs trained to copy that stack. It makes the edited model's continuations on held-out prompts, then for each LoRA measures the share of the edit it reproduces (on corpus texts, teacher-forced, and on the continuations), top-1 agreement, anchor KL and benign-probe KL, and optionally the safety check. In stack mode it refuses to run while any LoRA is attached. On image models it draws one strip per prompt, the plain model and each LoRA from the same seed.",
     "returns": {
       "text": "General mode: one line per LoRA with its weight change, and with texts also its top-1 agreement and KL, plus the most changed layers. Stack mode: the reproduction summary and how to read it.",
       "plots": "General mode: a heatmap of the weight change per LoRA and layer. With more than one LoRA: a cosine heatmap of the weight changes, and with texts a KL-between-LoRAs heatmap.",

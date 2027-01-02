@@ -825,16 +825,46 @@ def _picture_subtitle(grid) -> str:
     return f"grid {grid[0]}\u00d7{grid[1]} over the whole picture"
 
 
-def _picture_browser(inp: BrowseIn, A: dict, ix: dict, notes: list[str]):
-    """feature_browser for an image model's SAE: the pictures where a feature is strongest, with its map at that step over
-    each, the steps it fires at, and a table."""
+def picture_feature(A: dict, zf: torch.Tensor, f: int, k: int = 5, dedupe: bool = True, scale: str = "") -> tuple[list, list]:
+    """One feature of a dictionary on an image model -> (plots: the pictures where it is strongest with its map over each, the
+    steps it fires at, its activations; examples). zf (rows,): its activation on every row of A."""
     from ..core import visacts as VA
-    d = ix["density"]
     grid = tuple(A["meta"]["grid"])
     pic, step, place = A["text_idx"].long(), A["step"].long(), A["token_idx"].long()
     span = int(step.max()) + 1
     group = pic * span + step                                       # one map = one picture at one step
     files = [(f"#{i} step {s}", A["folder"] / A["pictures"][i]) for i in range(len(A["pictures"])) for s in range(span)]
+    r = (zf > 0).nonzero().squeeze(-1)
+    vals = zf[r]
+    use = torch.ones(len(zf), dtype=torch.bool)
+    if dedupe:                                                      # per picture, only its strongest step
+        best: dict = {}
+        for a, g in zip(vals.tolist(), group[r].tolist()):
+            if a > best.get(g // span, (0, None))[0]:
+                best[g // span] = a, g
+        use = torch.isin(group, torch.tensor([g for _, g in best.values()], dtype=torch.long))
+    # with dedupe a picture is one item, else every (picture, step) is
+    key, names = (pic, files[::span]) if dedupe else (group, files)
+    items = VA.feature_items(zf[use], torch.stack([key[use], place[use]], 1), grid, names, k)
+    examples, plots = [], []
+    for it in items:
+        i = it["image_idx"] if dedupe else it["image_idx"] // span
+        s = int(step[use & (key == it["image_idx"])][0])
+        it["name"] = f"#{i} step {s}"
+        examples.append({"activation": it["act"], "picture": i, "step": s, "r": it["r"], "c": it["c"], "prompt": A["prompts"][i]})
+    if items:
+        plots.append(VA.panel_figure(items, grid, f"feature {f}: strongest {len(items)} pictures (outlined = strongest place, "
+                                     "colour = activation)", sub=_picture_subtitle(grid)))
+    if len(r):
+        plots.append(P.hist(step[r].tolist(), f"feature {f}: denoising steps it fires at (places)", "step", nbins=span))
+        plots.append(P.hist(vals.tolist(), f"feature {f}: activation histogram (nonzero{scale})", "activation", nbins=40))
+    return plots, examples
+
+
+def _picture_browser(inp: BrowseIn, A: dict, ix: dict, notes: list[str]):
+    """feature_browser for an image model's SAE: the pictures where a feature is strongest, with its map at that step over
+    each, the steps it fires at, and a table."""
+    d = ix["density"]
     lines, rows, plots, per = list(notes), [], [], {}
     for f in _chosen(inp, ix):
         lo, hi = ix["bounds"][f].item(), ix["bounds"][f + 1].item()
@@ -843,31 +873,11 @@ def _picture_browser(inp: BrowseIn, A: dict, ix: dict, notes: list[str]):
                      f"| use in steering: sae:{inp.sae}:{f}")
         zf = torch.zeros(ix["N"])
         zf[r] = vals
-        use = torch.ones(ix["N"], dtype=torch.bool)
-        if inp.dedupe:                                              # per picture, only its strongest step
-            best: dict = {}
-            for a, g in zip(vals.tolist(), group[r].tolist()):
-                if a > best.get(g // span, (0, None))[0]:
-                    best[g // span] = a, g
-            use = torch.isin(group, torch.tensor([g for _, g in best.values()], dtype=torch.long))
-        # with dedupe a picture is one item, else every (picture, step) is
-        key, names = (pic, files[::span]) if inp.dedupe else (group, files)
-        items = VA.feature_items(zf[use], torch.stack([key[use], place[use]], 1), grid, names, inp.k)
-        examples = []
-        for n_, it in enumerate(items):
-            i = it["image_idx"] if inp.dedupe else it["image_idx"] // span
-            s = int(step[use & (key == it["image_idx"])][0])
-            prompt = A["prompts"][i]
-            it["name"] = f"#{i} step {s}"
-            lines.append(f"  [{it['act']:7.2f}] picture {i} step {s} place ({it['r']}, {it['c']}) {prompt}")
-            rows.append([f, n_ + 1, round(it["act"], 3), i, s, it["r"], it["c"], prompt])
-            examples.append({"activation": it["act"], "picture": i, "step": s, "r": it["r"], "c": it["c"], "prompt": prompt})
-        if items:
-            plots.append(VA.panel_figure(items, grid, f"feature {f}: strongest {len(items)} pictures (outlined = strongest place, "
-                                         "colour = activation)", sub=_picture_subtitle(grid)))
-        if hi > lo:
-            plots.append(P.hist(step[r].tolist(), f"feature {f}: denoising steps it fires at (places)", "step", nbins=span))
-            plots.append(P.hist(vals.tolist(), f"feature {f}: activation histogram (nonzero, SAE input scale)", "activation", nbins=40))
+        got, examples = picture_feature(A, zf, f, inp.k, inp.dedupe, ", SAE input scale")
+        for n_, e in enumerate(examples):
+            lines.append(f"  [{e['activation']:7.2f}] picture {e['picture']} step {e['step']} place ({e['r']}, {e['c']}) {e['prompt']}")
+            rows.append([f, n_ + 1, round(e["activation"], 3), e["picture"], e["step"], e["r"], e["c"], e["prompt"]])
+        plots += got
         per[f] = {"density": float(d[f]), "examples": examples}
     return {"text": "\n".join(lines), "table": P.table(["feature", "rank", "activation", "picture", "step", "row", "col", "prompt"], rows),
             "plots": plots, "data": per}

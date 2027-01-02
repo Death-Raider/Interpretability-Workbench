@@ -1,4 +1,5 @@
-"""LoRAs for image models: a Stable Diffusion 1.x UNet (UNet2DConditionModel) and its CLIP text encoder.
+"""LoRAs for image models: a Stable Diffusion 1.x UNet (UNet2DConditionModel) and its CLIP text encoder, or a text-to-image
+transformer (core/dit.py: hooks on its compressed Linear layers, whose weights stay as they are).
 
     y = f(x) + strength * (alpha / r) * up(mid(down(x)))       down, (mid,) up: linear maps or convolutions
 
@@ -28,6 +29,9 @@ from . import db
 from . import lora as LR
 from .hooks import STACK
 from .session import SESSION, parse_hf_ref
+from .stream import StreamLinear
+
+LINEAR = (torch.nn.Linear, StreamLinear)
 
 _KEY = re.compile(r"(?P<base>.+?)(?:\.lora_(?P<ab>[AB])(?:\.[^.]+)?\.weight|[._]lora(?:_linear_layer)?\.(?P<old>down|up|mid)\.weight"
                   r"|\.lora_(?P<kohya>down|up|mid)\.weight|\.(?P<alpha>alpha))")
@@ -37,7 +41,7 @@ _TE_PROC = {"to_q": "q_proj", "to_k": "k_proj", "to_v": "v_proj", "to_out": "out
 @dataclass
 class Entry:
     name: str                          # module path inside its model
-    model: str                         # "unet" | "text_encoder"
+    model: str                         # "unet" | "text_encoder" | "transformer"
     module: torch.nn.Module
     down: torch.Tensor                 # float32, CPU: (r, in) or (r, in, kh, kw)
     up: torch.Tensor                   # (out, r) or (out, r, 1, 1)
@@ -54,10 +58,14 @@ class Parsed:
     mismatched: list[dict] = field(default_factory=list)    # {"module", "model", "reason"}
 
 
+def _main(model) -> str:
+    return "transformer" if any(isinstance(m, StreamLinear) for m in model.modules()) else "unet"
+
+
 def _tables(unet, text_encoder) -> dict[str, tuple[dict, dict]]:
     """model -> ({dotted name: (name, module)}, {kohya name: (name, module)})."""
     out = {}
-    for which, model in (("unet", unet), ("text_encoder", text_encoder)):
+    for which, model in ((_main(unet), unet), ("text_encoder", text_encoder)):
         dotted, under = {}, {}
         for name, m in (model.named_modules() if model is not None else ()):
             if not name:
@@ -74,12 +82,13 @@ def _tables(unet, text_encoder) -> dict[str, tuple[dict, dict]]:
 
 def _find(base: str, tables: dict):
     """A file's module name -> (model, name, module), or None."""
-    for prefix, which in (("lora_unet_", "unet"), ("lora_te_", "text_encoder")):
+    main = next(k for k in tables if k != "text_encoder")
+    for prefix, which in (("lora_unet_", main), ("lora_transformer_", main), ("lora_te_", "text_encoder")):
         if base.startswith(prefix):
             hit = tables[which][1].get(base[len(prefix):])
             return (which, *hit) if hit else None
-    base = base.removeprefix("base_model.model.")
-    wanted = ("unet", "text_encoder")
+    base = base.removeprefix("base_model.model.").removeprefix("model.diffusion_model.").removeprefix("diffusion_model.")
+    wanted = (main, "text_encoder")
     for which in wanted:
         if base.startswith(which + "."):
             base, wanted = base[len(which) + 1:], (which,)
@@ -98,7 +107,7 @@ def _find(base: str, tables: dict):
 def _fit(mod, down, up, mid):
     """(down, up) in the shapes the module needs, or a string saying why they do not fit."""
     got = f"down {tuple(down.shape)}, up {tuple(up.shape)}" + ("" if mid is None else f", mid {tuple(mid.shape)}")
-    if isinstance(mod, torch.nn.Linear):
+    if isinstance(mod, LINEAR):
         if down.ndim == 4 and down.shape[2:] == (1, 1):            # saved from a 1x1 convolution
             down = down.flatten(1)
         if up.ndim == 4 and up.shape[2:] == (1, 1):
@@ -188,7 +197,10 @@ def parse(path_or_state_dict, unet, text_encoder=None, config: dict | None = Non
         why = f"; {len(out.mismatched)} module(s) have other shapes, e.g. {out.mismatched[0]['module']}: " \
               f"{out.mismatched[0]['reason']} (made for another model version?)" if out.mismatched else ""
         kind = _foreign(list(sd))
-        raise ValueError(f"nothing in this file matches the loaded Stable Diffusion 1.x model. It looks like {kind}"
+        loaded = "Stable Diffusion 1.x model" if _main(unet) == "unet" else "text-to-image transformer"
+        if loaded.startswith("text") and kind.startswith("a Flux"):
+            kind = "a LoRA of another diffusion transformer"
+        raise ValueError(f"nothing in this file matches the loaded {loaded}. It looks like {kind}"
                          f"{why}. Example keys: {list(sd)[:3]}")
     return out
 
@@ -210,7 +222,7 @@ def summary(parsed: Parsed) -> dict:
         modules.append({"module": e.name, "model": e.model, "rank": e.rank, "scale": e.scale, "norm": n,
                         "relative": n / w if w else None})
     return {"format": parsed.format, "ranks": sorted({e.rank for e in parsed.entries}),
-            "n_unet": sum(e.model == "unet" for e in parsed.entries),
+            "n_unet": sum(e.model != "text_encoder" for e in parsed.entries),
             "n_text_encoder": sum(e.model == "text_encoder" for e in parsed.entries),
             "modules": modules, "unmatched": list(parsed.unmatched), "mismatched": list(parsed.mismatched)}
 
@@ -240,7 +252,7 @@ class Handle:
             if factors[0].device != x.device:
                 factors[:] = [None if t is None else t.to(x.device) for t in factors]
             down, mid, up = factors
-            if isinstance(mod, torch.nn.Linear):
+            if isinstance(mod, LINEAR):
                 d = F.linear(F.linear(x, down), up)
             elif mid is None:                    # down carries the module's stride, padding and dilation
                 d = F.conv2d(mod._conv_forward(x, down, None), up)
@@ -348,9 +360,36 @@ def _blocks(parsed: Parsed) -> list[dict]:
             s = sums.setdefault(unit[id(e.module)], [0.0, 0.0])
             s[0] += m["norm"] ** 2
             s[1] += e.module.weight.detach().float().norm().item() ** 2
-    rows = [{"layer": i, "label": SESSION.layers[i].meta["label"], "relative": math.sqrt(d / w) if w else 0.0}
+    label = lambda i: SESSION.layers[i].meta["label"] if SESSION.kind == "unet" else f"block {i}"
+    rows = [{"layer": i, "label": label(i), "relative": math.sqrt(d / w) if w else 0.0}
             for i, (d, w) in sums.items()]
     return sorted(rows, key=lambda r: -r["relative"])
+
+
+def _encoder():
+    """The text encoder that stays in memory (a transformer's is read and freed, so no LoRA reaches it)."""
+    return SESSION._pipe.text_encoder if SESSION.kind == "unet" else None
+
+
+def _meta() -> dict:
+    return {"image": True, **({"family": SESSION.dit_name} if SESSION.kind == "dit" else {})}
+
+
+def save(parsed: Parsed, name: str, meta: dict) -> int:
+    """A workbench LoRA artifact of these entries."""
+    tensors = {}
+    for e in parsed.entries:
+        base = f"{e.model}.{e.name}"
+        tensors[f"{base}.alpha"] = torch.tensor(e.scale * e.rank, dtype=torch.float64)
+        for part in ("down", "up", "mid"):
+            if (t := getattr(e, part)) is not None:
+                tensors[f"{base}.lora.{part}.weight"] = t.detach().cpu().contiguous().clone()
+    meta = {**_meta(), **meta, "modules": [f"{e.model}.{e.name}" for e in parsed.entries]}
+    aid = db.add_artifact(name, "lora", SESSION.source, meta, "")
+    saved = db.artifact_dir("lora") / f"{aid}.safetensors"
+    save_file(tensors, str(saved))
+    db.q("UPDATE artifacts SET path=? WHERE id=?", (str(saved), aid))
+    return aid
 
 
 def _read(path: Path) -> tuple[Parsed, str]:
@@ -361,7 +400,7 @@ def _read(path: Path) -> tuple[Parsed, str]:
         extra = cfile.read_bytes()
         config = json.loads(extra)
         LR._refuse(config)
-    parsed = parse(path, SESSION.model, SESSION._pipe.text_encoder, config)
+    parsed = parse(path, SESSION.model, _encoder(), config)
     h = hashlib.sha256(extra)
     with open(path, "rb") as fh:
         while chunk := fh.read(1 << 22):
@@ -381,10 +420,10 @@ def import_lora(items: list[tuple[Path, str]], name: str | None = None) -> list[
     out = []
     for parsed, sha, label in read:
         rep = {"format": parsed.format, "ranks": sorted({e.rank for e in parsed.entries}),
-               "n_unet": sum(e.model == "unet" for e in parsed.entries),
+               "n_unet": sum(e.model != "text_encoder" for e in parsed.entries),
                "n_text_encoder": sum(e.model == "text_encoder" for e in parsed.entries),
                "unmatched": list(parsed.unmatched), "mismatched": list(parsed.mismatched), "blocks": _blocks(parsed)}
-        meta = {"mode": "imported", "image": True, "format": parsed.format, "rank": max(rep["ranks"]),
+        meta = {"mode": "imported", **_meta(), "format": parsed.format, "rank": max(rep["ranks"]),
                 "n_unet": rep["n_unet"], "n_text_encoder": rep["n_text_encoder"],
                 "modules": [f"{e.model}.{e.name}" for e in parsed.entries],
                 "layers": sorted(b["layer"] for b in rep["blocks"]), "sha256": sha, "source": label}
@@ -393,21 +432,21 @@ def import_lora(items: list[tuple[Path, str]], name: str | None = None) -> list[
         if not reused:
             short = re.split(r" / |[/\\]", label)[-1].removesuffix(".safetensors")
             title = short if not name else name if len(read) == 1 else f"{name} {short}"
-            tensors = {}
-            for e in parsed.entries:
-                base = f"{e.model}.{e.name}"
-                tensors[f"{base}.alpha"] = torch.tensor(e.scale * e.rank, dtype=torch.float64)
-                for part in ("down", "up", "mid"):
-                    if (t := getattr(e, part)) is not None:
-                        tensors[f"{base}.lora.{part}.weight"] = t.contiguous().clone()
-            aid = db.add_artifact(title, "lora", SESSION.source, meta, "")
-            saved = db.artifact_dir("lora") / f"{aid}.safetensors"
-            save_file(tensors, str(saved))
-            db.q("UPDATE artifacts SET path=? WHERE id=?", (str(saved), aid))
+            aid = save(parsed, title, meta)
         out.append({"id": aid, "reused": reused, **rep})
     return out
 
 
+def read_saved(artifact: dict) -> Parsed:
+    """A saved image LoRA matched to the loaded model; nothing is attached."""
+    meta = artifact["meta"]
+    fits = SESSION.is_text if SESSION.kind == "unet" else meta.get("family") == SESSION.dit_name
+    if not meta.get("image") or not fits:
+        raise ValueError(f"LoRA #{artifact['id']} ({artifact['name']}) was made for {artifact['model']}: it does not fit "
+                         + ("the loaded image UNet" if SESSION.kind == "unet" else f"the loaded {SESSION.dit_name}"))
+    return parse(artifact["path"], SESSION.model, _encoder())
+
+
 def load(artifact: dict) -> Handle:
-    """Attach a saved image LoRA to the loaded text-guided UNet and its text encoder."""
-    return attach(parse(artifact["path"], SESSION.model, SESSION._pipe.text_encoder))
+    """Attach a saved image LoRA to the loaded image model."""
+    return attach(read_saved(artifact))

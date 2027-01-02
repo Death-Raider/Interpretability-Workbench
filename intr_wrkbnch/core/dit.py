@@ -18,6 +18,7 @@ import psutil
 import torch
 
 from . import db, dit_models, h3, ltx, parts, stream
+from . import lora as LR
 from .diffusion import png_bytes, to_uint8
 from .dit_models import MOSS, QWEN
 from .hooks import STACK, Intervention
@@ -540,7 +541,7 @@ def views(step: int) -> dict:
     blocks}. A video asks for it once per latent frame."""
     with SESSION.lock:
         current()
-        key = (VERSION, step, repr(STACK.describe()))
+        key = (VERSION, step, repr(STACK.describe()), LR.state_key())
         if key not in _VIEWS:
             words: dict = {}
             added = maps(step, words)

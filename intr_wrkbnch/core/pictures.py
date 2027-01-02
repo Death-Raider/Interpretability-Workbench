@@ -54,20 +54,22 @@ def render(prompt: str, *, seed: int = 0, steps: int | None = None, size: int | 
 
 
 @torch.no_grad()
-def at_step(run, step: int, pairs: list[tuple[int, str]], use_stack: bool) -> dict:
-    """The model call with the prompt again, as `run` made it at `step`: {(layer, site): tensor} after the edits."""
+def at_step(run, step: int, pairs: list[tuple[int, str]], use_stack: bool, extra: list[Intervention] | None = None,
+            out: bool = False) -> dict:
+    """The model call with the prompt again, as `run` made it at `step`: {(layer, site): tensor} after the edits.
+    out: also "noise", what the model predicts."""
     with SESSION.lock:
         if SESSION.kind == "unet":
             x = run.xs[step].to(SESSION.device, SESSION.dtype)
         else:
             dit._place()
             x = run.xs[step].flatten(1).T[None].to(SESSION.device, dit.family().latent_dtype(SESSION.dtype))
-        with STACK.run(use_stack=use_stack, step=step, capture=pairs) as cap:
+        with STACK.run(use_stack=use_stack, extra=extra, step=step, capture=pairs) as cap:
             if SESSION.kind == "unet":
-                D.call(run, x, run.timesteps[step])
+                v = D.call(run, x, run.timesteps[step])
             else:
-                dit._call(x, torch.tensor(run.timesteps[step], dtype=torch.float32), run.emb, run.grid)
-        return {p: cap[p][0] for p in pairs}
+                v = dit._call(x, torch.tensor(run.timesteps[step], dtype=torch.float32), run.emb, run.grid)
+        return {**{p: cap[p][0] for p in pairs}, **({"noise": v.float().cpu()} if out else {})}
 
 
 def change(a: np.ndarray, b: np.ndarray) -> float:

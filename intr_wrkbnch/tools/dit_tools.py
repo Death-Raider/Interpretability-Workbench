@@ -167,7 +167,7 @@ def text_to_image(inp: TextToImageIn, ctx):
         if edits:
             text += f" The Stack's {edits} edit(s) are on; compare_stack is off, so there is no plain picture."
         else:
-            on = [k for k, _ in LR.effective_key()] if _unet() else []
+            on = [k for k, _ in LR.effective_key()]
             text += f" No active Stack item; LoRA(s) {on} on." if on else " No active Stack item: this is the plain model."
     else:
         plain = _decode(plain_latent, use_stack=False)

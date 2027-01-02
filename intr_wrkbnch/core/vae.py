@@ -22,7 +22,8 @@ ACTIVE_VAR = 0.01         # a latent unit is in use when Var(mu_i) over validati
 # measured results (the rest of cfg.json are facts about the VAE); they travel with a download
 METRICS = ("val_explained_variance", "kl_nats", "active_units", "n_val", "heldout_explained_variance", "pca_explained_variance",
            "zero_explained_variance", "kl_replace", "kl_pca", "kl_zero", "rel_err_replace", "rel_err_pca", "rel_err_zero",
-           "left_alone", "collapsed", "verdict", "n_heldout")
+           "left_alone", "collapsed", "verdict", "n_heldout", "change_replace", "change_pca", "change_zero",
+           "noise_err_replace", "noise_err_pca", "noise_err_zero")
 
 
 class VAE(torch.nn.Module):

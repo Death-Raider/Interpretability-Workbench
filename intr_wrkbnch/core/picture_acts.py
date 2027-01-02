@@ -73,12 +73,13 @@ def _grid(h: torch.Tensor, layer: int, grid: tuple | None) -> tuple[torch.Tensor
 
 
 def collect(prompts, pairs, *, steps=None, size=None, guidance=None, seed=0, record=None, per_picture=0, use_stack=False,
-            ctx=None):
+            ctx=None, apart=False):
     """Make one picture per prompt (prompt i with seed + i) and keep what `pairs` = [(layer, site)] hold at the recorded steps.
 
     -> (X, refs, info). X (rows, len(pairs), d) float16 CPU; refs (rows, 3) int32 = picture, step, flat place.
     info = {grid (h, w), pictures [uint8 H x W x 3], prompts, seeds, timesteps, recorded [steps]}.
-    per_picture: random places kept per picture and step, 0 = all. A UNet without a prompt takes empty prompts."""
+    per_picture: random places kept per picture and step, 0 = all. A UNet without a prompt takes empty prompts.
+    apart: X is a list of (rows, d) tensors, one per pair, whose widths may differ (the grid may not)."""
     require()
     prompts = [str(p) for p in prompts]
     if not prompts:
@@ -98,13 +99,14 @@ def collect(prompts, pairs, *, steps=None, size=None, guidance=None, seed=0, rec
                 nonlocal grid
                 got = [_grid(cap[p][-1], p[0], tokens) for p in pairs]
                 grids, widths = {g for _, g in got}, {a.shape[1] for a, _ in got}
-                if len(grids) != 1 or len(widths) != 1 or (grid and grid not in grids):
-                    raise ValueError(f"the sites differ in grid {sorted(grids)} or width {sorted(widths)}: pick sites of one shape")
+                if len(grids) != 1 or (len(widths) != 1 and not apart) or (grid and grid not in grids):
+                    each = "; ".join(f"layer {l} {s}: grid {g[0]}x{g[1]}, width {a.shape[1]}" for (l, s), (a, g) in zip(pairs, got))
+                    raise ValueError(f"the sites differ in grid or width and cannot be joined ({each}): pick sites of one shape")
                 grid = grids.pop()
                 n = math.prod(grid)
                 sel = torch.arange(n) if not per_picture or per_picture >= n else \
                     torch.randperm(n, generator=gen)[:per_picture].sort().values
-                rows.append(torch.stack([a[sel].clamp(-65000, 65000).half() for a, _ in got], 1))
+                rows.append([a[sel].clamp(-65000, 65000).half() for a, _ in got])
                 refs.append(torch.stack([torch.full_like(sel, i), torch.full_like(sel, step), sel], 1).int())
 
             s, side = int(seed) + i, int(size or 256)
@@ -124,4 +126,5 @@ def collect(prompts, pairs, *, steps=None, size=None, guidance=None, seed=0, rec
             timesteps = run.timesteps
     info = {"grid": grid, "pictures": pictures, "prompts": prompts, "seeds": seeds, "timesteps": list(timesteps),
             "recorded": keep}
-    return torch.cat(rows), torch.cat(refs), info
+    X = [torch.cat(c) for c in zip(*rows)]
+    return (X if apart else torch.stack(X, 1)), torch.cat(refs), info

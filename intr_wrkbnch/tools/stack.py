@@ -15,7 +15,7 @@ from ..core import picture_acts as PA
 from ..core.clt import load_clt
 from ..core.experts import check_dims, expert_unit
 from ..core.gen import forward
-from ..core.hooks import DIT_KINDS, Intervention, NO_TEXT_POSITIONS
+from ..core.hooks import DIT_KINDS, Intervention, NO_TEXT_POSITIONS, tc_sites
 from ..core.registry import tool
 from ..core.sae import load_artifact
 from ..core.session import SESSION, TEXT_SITES, UNET_SITES
@@ -101,7 +101,7 @@ PART_HELP = ("model: the UNet or transformer. text: the layers of the text encod
 class AddIn(BaseModel):
     # show_if: the form shows a field only when these inputs match (list = any of; "x*" = prefix); the rest fold away
     kind: Literal["add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "patch", "sae_clamp",
-                  "ablate_heads", "sae_edge", "clt_replace", "clt_clamp", "expert_scale"] = Field("add", json_schema_extra={"option_help": {
+                  "ablate_heads", "sae_edge", "clt_replace", "clt_clamp", "expert_scale", "tc_replace"] = Field("add", json_schema_extra={"option_help": {
         "add": "adds coef x a direction to the activations. Fill: direction (+ coef).",
         "set_proj": "sets the activations' projection on a direction to a target. Fill: direction + value.",
         "ablate_dir": "removes the component along a direction. Fill: direction.",
@@ -114,6 +114,7 @@ class AddIn(BaseModel):
         "sae_edge": "adds weight x a source SAE feature into a target SAE feature. Fill: sae/feature (source), sae2/feature2 (target), weight. Layers come from the SAEs.",
         "clt_replace": "replaces every MLP output in the CLT's range by its reconstruction. Fill: clt.",
         "clt_clamp": "sets one CLT feature at the source layer. Fill: clt + feature + value, layers = source layer.",
+        "tc_replace": "replaces what a transcoder predicts (that MLP's output) by the transcoder. Fill: transcoder; its own layers are used.",
         "expert_scale": "mixture of experts: multiplies hidden neurons of one expert of one layer. Fill: layers (one), expert, factor (+ dims = neurons), or factors."}})
     part: Literal["model", "text", "vae"] = Field("model", description=PART_HELP)
     layers: str = Field("14", description="'14' | '20-27' | '3,10' | 'all'",
@@ -150,6 +151,8 @@ class AddIn(BaseModel):
                                     "range := its reconstruction. clt_clamp: 'layers' = the source layer, 'feature' set to 'value' "
                                     "(its writes to every later layer change by (value - z) * decoder)",
                      json_schema_extra={"choices": "artifacts:clt", "show_if": {"kind": ["clt_replace", "clt_clamp"]}})
+    transcoder: int = Field(0, description="transcoder artifact id: its output point := the transcoder of its input point",
+                            json_schema_extra={"choices": "artifacts:transcoder", "show_if": {"kind": ["tc_replace"]}})
     steps: str = Field("", description="denoising steps it applies to, e.g. 0-4 or 3,7 (blank = every step)",
                        json_schema_extra={"only_kind": "unet"})
     label: str = ""
@@ -315,6 +318,56 @@ def _unet_add(inp: AddIn, ctx) -> dict:
     return {"text": f"added {len(added)} intervention(s)", "data": added}
 
 
+CODER_KINDS = ("tc_replace", "clt_replace", "clt_clamp")
+
+
+def _coder_add(inp: AddIn, ctx) -> dict:
+    """stack_add of a trained transcoder or CLT, on every kind of model. On an image transformer `all` means the picture
+    tokens, which is what an image model's dictionary learned from."""
+    SESSION.require()
+    image = SESSION.has_units or SESSION.kind == "dit"
+    if image:
+        PA.require()
+    steps = parse_steps(inp.steps) if image else None
+    if inp.steps.strip() and not image:
+        raise ValueError("steps only applies to image UNets (denoising steps)")
+    pos = parse_positions(inp.positions)
+    if image and isinstance(pos, str) and pos != "all" and not (SESSION.kind == "dit" and pos in ("text", "image")):
+        raise ValueError(f"positions {pos!r} is for language models: on an image model use all or numbers")
+    if SESSION.kind == "dit" and pos == "all":
+        pos = "image"
+
+    def fits(layer, site, width, what):
+        have = SESSION.site_dim(PA.check_point(layer, site)[1], layer)
+        if have != width:
+            raise ValueError(f"{what} has {width} numbers at layer {layer} {site}, the loaded model {have}: trained on another model")
+
+    if inp.kind == "tc_replace":
+        tc = load_artifact(inp.transcoder, types=("transcoder",))
+        li, si, lo, so = tc_sites(tc)
+        if image:
+            fits(li, si, tc.cfg["d_in"], f"transcoder {inp.transcoder}")
+            fits(lo, so, tc.W_dec.shape[1], f"transcoder {inp.transcoder}")
+        iv = ctx.stack.add(Intervention(inp.kind, lo, so, pos, {"tc": tc}, inp.label or f"tc_replace tc{inp.transcoder} L{lo}", steps=steps))
+        return {"text": f"added tc_replace (transcoder {inp.transcoder}: layer {li} {si} -> layer {lo} {so})", "data": [iv.describe()]}
+    clt = load_clt(inp.clt)
+    if image:
+        for l in clt.layers:
+            fits(l, clt.sites(l)[0], clt.cfg["d"], f"CLT {inp.clt}")
+    p, at = {"clt": clt}, clt.layers[0]
+    if inp.kind == "clt_clamp":
+        at = parse_layers(inp.layers)[0]
+        clt._i(at)
+        if image and not 0 <= inp.feature < clt.cfg["d_sae"]:
+            raise ValueError(f"feature {inp.feature} out of range 0..{clt.cfg['d_sae'] - 1}")
+        p |= {"feature": inp.feature, "value": parse_curve(inp.value, 1)[0] if image else
+              parse_curve(inp.value, len(parse_layers(inp.layers)))[0], "source_layer": at}
+    iv = ctx.stack.add(Intervention(inp.kind, at, clt.sites(at)[1], pos, p,
+                                    inp.label or (f"{inp.kind} clt{inp.clt}" + (f" L{at}:{inp.feature}" if p.get("feature") is not None else "")),
+                                    steps=steps))
+    return {"text": f"added {inp.kind} (CLT {inp.clt}, layers {clt.layers[0]}-{clt.layers[-1]})", "data": [iv.describe()]}
+
+
 def _part_add(inp: AddIn, ctx) -> dict:
     """stack_add on the text encoder or the VAE: every layer is checked before the first item is added."""
     SESSION.require()
@@ -352,6 +405,8 @@ def _part_add(inp: AddIn, ctx) -> dict:
 def stack_add(inp: AddIn, ctx):
     if inp.part != "model":
         return _part_add(inp, ctx)
+    if inp.kind in CODER_KINDS:
+        return _coder_add(inp, ctx)
     if SESSION.has_units:
         return _unet_add(inp, ctx)
     dit = SESSION.kind == "dit"
@@ -389,16 +444,6 @@ def stack_add(inp: AddIn, ctx):
         edge = ctx.stack.add(Intervention("sae_edge", ld, sd, pos, {"sae": dst, "feature": inp.feature2, "buf": buf,
                                                                    "weight": inp.weight}, lab))
         return {"text": "added edge edit (tap + edge)", "data": [tap.describe(), edge.describe()]}
-    if inp.kind in ("clt_replace", "clt_clamp"):
-        clt = load_clt(inp.clt)
-        p = {"clt": clt}
-        if inp.kind == "clt_clamp":
-            src = layers[0]
-            clt._i(src)
-            p |= {"feature": inp.feature, "value": values[0], "source_layer": src}
-        iv = ctx.stack.add(Intervention(inp.kind, layers[0] if inp.kind == "clt_clamp" else clt.layers[0], "mlp_out", pos, p,
-                                        inp.label or (f"{inp.kind} clt{inp.clt}" + (f" L{layers[0]}:{inp.feature}" if p.get("feature") is not None else ""))))
-        return {"text": f"added {inp.kind} (CLT {inp.clt}, layers {clt.layers[0]}-{clt.layers[-1]})", "data": [iv.describe()]}
     vec = resolve_direction(inp.direction, inp.pasted) if inp.kind in ("add", "set_proj", "ablate_dir") else None
     if dit and vec is not None and inp.direction.strip().startswith("sae:"):
         for L in layers:

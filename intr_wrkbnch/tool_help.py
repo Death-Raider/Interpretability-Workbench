@@ -529,6 +529,7 @@ HELP["stack_add"] = r"""
 - `sae_clamp`: `sae`, `feature`, `value`. On an image UNet or image transformer `layers` and `site` must be the SAE's own; `positions` and `steps` apply. On an image transformer `all` means the picture tokens.
 - `expert_scale` (mixture of experts): `layers` (exactly one), `expert`, `factor` (or `factors`) and `dims` = that expert's own hidden neurons (blank = all). It changes only the tokens the router sends to that expert, the same as multiplying those columns of the expert's `down_proj`, without touching the weights. `site` is not used.
 - `sae_edge`: source `sae`/`feature` -> target `sae2`/`feature2` with `weight`: target feature += weight x source activation (negative cuts). Prefer `graph_edit`, which also shows before/after.
+- `tc_replace`: `transcoder` (a transcoder artifact): the point it predicts is replaced by what it predicts from its input. Its own layers and sites are used. On an image transformer `all` means the picture tokens, for this and for the two CLT kinds.
 - `clt_replace`: `clt` (a cross-layer transcoder artifact): the MLP output of every layer in its range is replaced by the CLT's reconstruction (a "replacement model"). `clt_clamp`: `clt`, `layers` = the feature's source layer, `feature`, `value`: sets that feature to `value`; its contribution changes at every layer from the source layer onwards (clamping to its own value changes nothing).
 
 **How to read the output.** A list of the interventions that were added (id, kind, layer, site). Viewing, disabling and removing is in the stack panel (`/api/stack`).
@@ -1284,6 +1285,8 @@ HELP["sae_feature_report"] = r"""
 - For an SAE on `resid_post` the router shown is the next layer's, the first one that sees the feature. With an untrained router the expert column carries no information, and the report says so.
 
 **Next step.** `edit_scan` with `sae:<id>:8`, or `stack_add` with `sae_clamp`.
+
+**On image models** (UNets and text-to-image transformers). The same report as `transcoder_features` on an image model: strongest pictures with maps, steps, explained variance lost and picture change. No words.
 """
 
 HELP["clt_feature_report"] = r"""
@@ -1294,6 +1297,8 @@ HELP["clt_feature_report"] = r"""
 - `features`: `top`, `separating`, or ids.
 
 **Next step.** `edit_scan` with `clt:<id>:4`, or `clt_graph` to see which later features they feed.
+
+**On image models** (UNets and text-to-image transformers). The same report as `transcoder_features` on an image model: strongest pictures with maps, steps, explained variance lost and picture change. No words.
 """
 
 HELP["distil_stack"] = r"""
@@ -1322,6 +1327,8 @@ HELP["distil_stack"] = r"""
 **Pitfalls.** All LoRAs must be detached first. SFT and DPO train on one hard token or a preference, so they can drift far from the edited model even when top-1 agreement looks fine.
 
 **Next step.** `lora_apply`, then `lora_compare`, `safety_eval`, `circuit_diff`.
+
+**On a text-guided image UNet.** The LoRA learns to predict, without the Stack, what the model predicts with it (mean squared error at random steps), on `n_train` prompts (16 unless set). `steps` are training steps and `denoise_steps` the pictures' steps. `mode`, `chat`, `modules` and the token settings do nothing, and there is no safety check. Compressed transformers cannot be trained here.
 """
 
 HELP["lora_apply"] = r"""
@@ -1338,6 +1345,8 @@ HELP["lora_apply"] = r"""
 **How to read the output.** The attached LoRA ids, with "(off)" or the strength where it is not 1. Off or removed gives exactly the base model. `distil_stack`, and `lora_compare` with a stack picked, refuse to run while any LoRA is attached. `generate` still shows a "base" row with LoRAs off. In a tool's condition field, `lora:<id>` always means strength 1.
 
 **Next step.** `generate`, `safety_eval`.
+
+**Text-to-image transformers.** The LoRA is a hook on the block's linear layers, so the compressed weights stay as they are.
 """
 
 HELP["lora_import"] = r"""
@@ -1355,6 +1364,8 @@ HELP["lora_import"] = r"""
 **Refused (with the reason).** Not LoRA, DoRA, bias terms, `modules_to_save`, embedding LoRA, `adapter_model.bin`, anything outside the decoder layers (vision encoder, output head), wrong shapes. Nothing is ever imported in part.
 
 **Next step.** `lora_apply`, then `generate` or `circuit_diff` with `base` against `lora:<id>`.
+
+**Text-to-image transformers** (Qwen-Image 2.1, MOSS-Image). LoRA files in PEFT, diffusers or kohya naming; only the transformer's linear layers are matched, not the text encoder.
 """
 
 HELP["lora_compare"] = r"""
@@ -1390,6 +1401,8 @@ HELP["lora_compare"] = r"""
 **Pitfall.** With a stack, a LoRA trained on prompts that overlap the held-out set contaminates the numbers (the old SFT #33 reported 91 percent agreement for this reason).
 
 **Next step.** `weight_compare` between the LoRAs, `circuit_diff`.
+
+**On pictures.** One strip per prompt: the plain model and each LoRA from the same seed, with how much each changed the picture. With a stack picked its picture is added and each LoRA's distance to it. `chat`, the datasets and the token settings do nothing.
 """
 
 # =====================================================================================
@@ -1421,6 +1434,8 @@ HELP["train_transcoder"] = r"""
 **Pitfalls.** A transcoder fitted on the base model may not describe an edited model; train it under the condition you will analyse. In graphs, an edit on a transcoder target writes into its **output** point. For a span transcoder the "replaced" model swaps only the output at `(out_layer, out_site)`; the "zeroed" reference zeroes that same output. With `skip`, a low features-only variance is normal: the skip term carries the linear part.
 
 **Next step.** `feature_graph` with the transcoder as `src_sae` or `dst_sae`; node labels in `graph_view` show each feature's promoted tokens.
+
+**On image models** (UNets and text-to-image transformers). Each text of the dataset is a prompt and makes one picture (`n_texts` pictures, 64 unless set). A token is one place of the picture at one denoising step. With the default sites an image transformer uses `mlp_in` to `mlp_out`; a UNet unit uses `ff_in` to `ff_out` where it has an MLP, else `block_in` to `res_out`. The two points need the same grid. The replacement test is the change of held-out pictures, with the point replaced and with it zeroed, never a KL. `denoise_steps`, `size`, `guidance` and `record` set how the pictures are made.
 """
 
 HELP["train_clt"] = r"""
@@ -1442,6 +1457,8 @@ HELP["train_clt"] = r"""
 **Pitfalls.** Short runs (tens of steps, tiny data) only prove the pipeline: expect explained variance near 0. A CLT trained on the base model may not describe an edited model; pass the `condition` you will analyse.
 
 **Next step.** `clt_features`, `clt_graph`; `stack_add` with `clt_replace` / `clt_clamp`.
+
+**On image models** (UNets and text-to-image transformers). Each text is a prompt (`n_texts` pictures, 64 unless set). A token is one place of the picture at one denoising step. Every layer of the range needs the same grid and width: any range on an image transformer, neighbouring units of one resolution on a UNet. On a UNet each layer uses its MLP, or `block_in` to `res_out` where it has none.
 """
 
 HELP["clt_features"] = r"""
@@ -1454,6 +1471,8 @@ HELP["clt_features"] = r"""
 **How to read the output.** Columns `writes L<t>` = the share of the feature's decoder norm that goes to the MLP output of layer `t` (the shares of one feature sum to 1 over `t` from its own layer on; blank = not applicable). A feature with most of its share on its own layer behaves like an ordinary transcoder feature; one with a large share on later layers carries information forward, skipping the layers in between. Contexts show the firing token in `[[ ]]`.
 
 **Next step.** `clt_graph` for the edges between layers; `stack_add clt_clamp` to switch a feature off or on.
+
+**On image models** (UNets and text-to-image transformers). It shows the strongest pictures with the feature's map over each and the steps it fires at. There are no output words. Pictures are drawn for the first 8 features.
 """
 
 HELP["clt_graph"] = r"""
@@ -1489,6 +1508,8 @@ HELP["train_crosscoder"] = r"""
 **Pitfalls.** The split into A-only / B-only is a learned decomposition, not ground truth; check contexts. Not measured in the report: no reference numbers on Qwen3-0.6B.
 
 **Next step.** `crosscoder_features` to browse more features.
+
+**On image models** (UNets and text-to-image transformers). Each text is a prompt (`n_texts` pictures, 64 unless set). A token is one place of the picture at one denoising step. Sources need the same grid and the same width: several layers, or one layer under `base` and `current` or `stack:<id>`. `lora:` and `model:` conditions do not work on pictures. Tables name a picture, step and place instead of a text context.
 """
 
 HELP["crosscoder_features"] = r"""
@@ -1505,6 +1526,8 @@ HELP["crosscoder_features"] = r"""
 **How to read the output.** Table columns: feature, rel_norm (B) (or per-source rel_norms with more than 2 sources), frequency, mean activation when active, one **cosine** column per steering vector used by the stacks in the sources, and up to three top contexts with the firing token in `[[ ]]`. B-only features are ranked by decoder size in B times frequency. The text summarises mean and max cosine over the listed features.
 
 **Next step.** Read the contexts to name a feature. To test a suspicion, rebuild the direction with `make_direction` and compare with `compare_to`, or check the circuit with `circuit_graph` / `circuit_diff`.
+
+**On image models** (UNets and text-to-image transformers). It shows the strongest pictures with the feature's map over each and the steps it fires at. There are no output words. Pictures are drawn for the first 8 features, from the condition where the feature is strongest. Datasets for `contrast` are prompts, averaged over every place; `last_n` does not apply.
 """
 
 # =====================================================================================
@@ -1652,6 +1675,8 @@ HELP["transcoder_features"] = r"""
 **Pitfalls.** Under about 10,000 tokens everything is rough, and the tool says so. Ablation is measured only on the top texts per feature, not on all data. A transcoder trained for one model only makes sense on that model.
 
 **Next step.** `feature_graph` with the same transcoder and feature ids, then `graph_edit` to ablate one for real.
+
+**On image models** (UNets and text-to-image transformers). Each text is a prompt (`max_texts` pictures, 16 unless set). It shows the strongest pictures with the feature's map over each and the steps it fires at. There are no output words. The table gives the explained variance lost without the feature and how much the picture changes when it is set to 0. There are no top tokens, no KL, no routing and no `separating`.
 """
 
 
@@ -2181,6 +2206,8 @@ HELP["train_vae"] = r"""
 - Position 0 and tokens with very large norms are left as they are; the share is stated.
 
 **Next step.** `vae_size_sweep` for the curve over sizes, `vae_trajectory`, or `stack_vae`.
+
+**On pictures** (image UNet, text-to-image model). A token is one place of the picture at one denoising step. On a transformer the dataset's texts are the prompts (at most 256, 256 px, picture tokens only) and any block site works; on a UNet only `block_out`. Damage is a change of the picture, never a KL over words: on a transformer the RMS change of the picture and the error of the predicted noise on 2 held-out prompts.
 """
 
 HELP["vae_size_sweep"] = r"""
@@ -2196,6 +2223,8 @@ HELP["vae_size_sweep"] = r"""
 **How to read the output.** Where the PCA line is on or above the VAE line, the VAE adds nothing there; the text names those sizes. Where both are flat, more numbers buy little.
 
 **Next step.** `train_vae` (or `keep`) at the size you pick.
+
+**On pictures.** As `train_vae`: damage is the change of the picture; each size is one more run per held-out picture.
 """
 
 HELP["vae_trajectory"] = r"""
@@ -2214,6 +2243,8 @@ HELP["vae_trajectory"] = r"""
 - Position 0 is left out. Vision VAEs are not supported yet.
 
 **Next step.** `stack_add` to edit the model and run it again with `compare_stack`.
+
+**On pictures.** A path runs over the denoising steps: one place (`place` = row,column) or the mean of the picture, for every prompt and seed in `seeds`. It reports the first step at which each path is a quarter of a random distance from path 1, in the latent and in the raw activations. `new_tokens` does nothing. A UNet without a prompt uses only the seeds.
 """
 
 HELP["stack_vae"] = r"""
@@ -2228,6 +2259,8 @@ HELP["stack_vae"] = r"""
 **Pitfall.** A VAE fits the model and layer it was trained on. On another model of the same shape, such as a fine-tuned version, it still runs and the result says so; expect a worse fit.
 
 **Next step.** `generate`, `logit_lens`, `edit_effect`.
+
+**On pictures.** On a text-to-image transformer `all` means the picture tokens, which is what the VAE learnt.
 """
 
 HELP["load_vae"] = r"""
@@ -2264,6 +2297,8 @@ HELP["vae_steer"] = r"""
 - One direction and a few texts: treat small gaps as noise.
 
 **Next step.** `compare_coders`, or `generate` with the edit on the Stack.
+
+**On pictures.** The two sides are prompts. `pictures` of the neutral texts are drawn; damage is the change of the picture, the effect is always the projection at a later layer. `target`, `foil` and `max_new_tokens` do nothing. Needs a model with a prompt.
 """
 
 HELP["latent_map"] = r"""
@@ -2285,6 +2320,8 @@ HELP["latent_map"] = r"""
 - One prompt and two directions: do not read it as a general result.
 
 **Next step.** `latent_pick`, or Add to Stack from the pad.
+
+**On pictures.** Every cell is a whole picture; the background is how much it differs from the unedited one. The grid is 5 by 5 unless you set it, with few steps (8, transformers 6) at 256 px or smaller. The log states the time estimate after the first cell. `target` and `foil` do nothing. Needs a model with a prompt.
 """
 
 HELP["latent_pick"] = r"""
@@ -2301,6 +2338,8 @@ HELP["latent_pick"] = r"""
 - The continuation with the edit and without it. Both are greedy.
 
 **Next step.** `generate` with the edit on the Stack.
+
+**On pictures.** `generate` draws the picture at that spot next to the unedited one, with the map's seed and settings.
 """
 
 HELP["compare_coders"] = r"""
@@ -2320,4 +2359,6 @@ HELP["compare_coders"] = r"""
 - Text layers only.
 
 **Next step.** `feature_browser` on the SAE, or `vae_steer` with the VAE.
+
+**On pictures.** PCA is fitted on `pictures` prompts of the dataset; every method is judged by the same change of the picture and of the predicted noise on 2 held-out prompts, not by a KL.
 """

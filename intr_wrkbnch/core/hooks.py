@@ -86,10 +86,12 @@ _ids = itertools.count(1)
 TC_KINDS = ("tc_replace", "tc_clamp", "tc_tap", "tc_edge", "vae_replace", "vae_steer")
 CLT_KINDS = ("clt_replace", "clt_clamp")
 UNET_KINDS = ("add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "patch", "set_vec", "ablate_heads",
-              "weight_edit", "weight_mask", "bypass", "vae_replace", "sae_clamp")
+              "weight_edit", "weight_mask", "bypass", "vae_replace", "vae_steer", "sae_clamp",
+    "tc_replace", "tc_clamp", "clt_replace", "clt_clamp")
 # text-to-image transformers (docs/PLAN_1.4.md)
 DIT_KINDS = ("add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "set_vec", "ablate_heads", "weight_edit",
-             "weight_mask", "bypass", "sae_clamp")
+             "weight_mask", "bypass", "sae_clamp", "vae_replace", "vae_steer",
+    "tc_replace", "tc_clamp", "clt_replace", "clt_clamp")
 # where each site sits inside a layer (mlp_in = between attn_out and mlp_out)
 SITE_ORDER = {"resid_pre": 0, "attn_out": 2, "cross_out": 2.5, "mlp_in": 3, "mlp_out": 4, "resid_post": 5}
 
@@ -438,15 +440,25 @@ class HookManager:
         clt = iv.params["clt"]
         cell: dict = {"x": {}, "z": {}}
         handles = []
+
+        def flat(t):                                      # a UNet feature map: every pixel is a "token"
+            return t.flatten(2).transpose(1, 2) if t.dim() == 4 else t
+
         for L in clt.layers:
             def grab(h, L=L):
-                cell["x"][L] = h.detach()
+                cell["x"][L] = flat(h.detach())
                 return None
 
             def edit(h, L=L):
-                x = cell["x"].get(L)
-                return None if x is None or x.shape[:2] != h.shape[:2] else self._apply_clt(iv, cell, L, x, h)
-            handles += [self._register(L, "mlp_in", grab), self._register(L, "mlp_out", edit)]
+                x, y = cell["x"].get(L), flat(h)
+                if x is None or x.shape[:2] != y.shape[:2]:
+                    return None
+                new = self._apply_clt(iv, cell, L, x, y)
+                if new is y:
+                    return None
+                return new if h.dim() != 4 else h.clone().copy_(new.transpose(1, 2).reshape(h.shape))
+            si, so = clt.sites(L)
+            handles += [self._register(L, si, grab), self._register(L, so, edit)]
         return handles
 
     def _apply_clt(self, iv: Intervention, cell: dict, L: int, x: torch.Tensor, h: torch.Tensor) -> torch.Tensor:
@@ -515,7 +527,7 @@ class HookManager:
             fn = self._without_hidden(fn)
         if self.s.has_units:
             fn = self._one_frame(fn)
-        if site in ("block_in", "res_neurons", "skip_in", "resid_pre", "attn_heads", "mlp_neurons", "mlp_in", "vis_resid_pre", "vis_mlp_in", "vis_mlp_neurons", "vis_attn_heads"):
+        if site in ("block_in", "res_neurons", "skip_in", "ff_in", "resid_pre", "attn_heads", "mlp_neurons", "mlp_in", "vis_resid_pre", "vis_mlp_in", "vis_mlp_neurons", "vis_attn_heads"):
             return mod.register_forward_pre_hook(self._pre_hook(fn), with_kwargs=True)
         return self._output_hook(mod, self._post_hook(fn))
 

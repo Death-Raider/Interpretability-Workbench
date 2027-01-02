@@ -16,6 +16,7 @@ not saved: a full-size copy is ~650 MB).
 from __future__ import annotations
 
 import json
+import math
 import random
 import time
 from contextlib import contextmanager
@@ -30,15 +31,20 @@ from ..core import datasets as D
 from ..core import db
 from ..core import image_lora as IL
 from ..core import lora as LR
+from ..core import picture_acts as PA
+from ..core import pictures as PI
 from ..core import plots as P
 from ..core.conditions import condition
 from ..core.gen import generate
 from ..core.hooks import STACK, Intervention
 from ..core.registry import check_cancel, tool
 from ..core.session import SESSION
+from .sae_tools import LM, PICTURE
 from .stack import parse_layers
 
 G = "Train"
+KINDS = ("lm", "unet", "dit")
+DISTIL_PROMPTS = 16             # prompts distil_stack draws on an image UNet when n_train is not touched
 
 
 @contextmanager
@@ -192,30 +198,35 @@ class DistilIn(BaseModel):
                        json_schema_extra={"optional": True, "choices": "artifacts:stack"})
     mode: Literal["kl_distil", "sft", "dpo"] = Field("kl_distil", description="kl_distil = match the edited model's full "
                                               "distributions; sft = ordinary fine-tuning on its generated text; "
-                                              "dpo = prefer the edited model's generation over the base model's")
+                                              "dpo = prefer the edited model's generation over the base model's",
+                                              json_schema_extra=LM)
     train_dataset: str = Field("corpus_mix", description="prompts where the edit should hold",
                                json_schema_extra={"choices": "datasets"})
     anchor_dataset: str = Field("alpaca_small", description="unrelated prompts kept close to the base model",
                                 json_schema_extra={"choices": "datasets"})
     anchor_weight: float = 1.0
     chat: bool = Field(False, description="wrap training and anchor prompts in the chat template, as the model is used in "
-                                          "chat (raise max_length to about 160 so the template is not cut off)")
+                                          "chat (raise max_length to about 160 so the template is not cut off)",
+                       json_schema_extra=LM)
     n_train: int = 400
     layers: str = Field("auto", description="LoRA layers: auto = from the first edited layer to the last layer | '10-20'")
-    modules: str = Field("o,gate,up,down", description="any of q,k,v,o,gate,up,down")
+    modules: str = Field("o,gate,up,down", description="any of q,k,v,o,gate,up,down", json_schema_extra=LM)
     rank: int = Field(1, description="1-2 is enough: the overnight sweep found rank 1 reproduces the edit as well as rank 8, with less drift")
     alpha: float = Field(2.0, description="LoRA scale; keep alpha = 2 x rank")
     steps: int = 200
     lr: float = 1e-3
     batch: int = 4
-    max_length: int = 48
-    sft_new_tokens: int = Field(24, description="sft/dpo: tokens generated per prompt", json_schema_extra={"show_if": {"mode": ["sft", "dpo"]}})
-    dpo_beta: float = Field(0.1, description="dpo: strength of the KL-to-reference (base model) constraint", json_schema_extra={"show_if": {"mode": ["dpo"]}})
-    dpo_nll: float = Field(0.0, description="dpo: + this x per-token NLL of the chosen continuation (DPO+NLL / RPO)", json_schema_extra={"show_if": {"mode": ["dpo"]}})
-    gen_sample: bool = Field(False, description="sft/dpo: sample continuations (temperature gen_temp) instead of greedy", json_schema_extra={"show_if": {"mode": ["sft", "dpo"]}})
-    gen_temp: float = Field(0.8, json_schema_extra={"show_if": {"mode": ["sft", "dpo"], "gen_sample": [True]}})
+    max_length: int = Field(48, json_schema_extra=LM)
+    sft_new_tokens: int = Field(24, description="sft/dpo: tokens generated per prompt", json_schema_extra={"show_if": {"mode": ["sft", "dpo"]}, **LM})
+    dpo_beta: float = Field(0.1, description="dpo: strength of the KL-to-reference (base model) constraint", json_schema_extra={"show_if": {"mode": ["dpo"]}, **LM})
+    dpo_nll: float = Field(0.0, description="dpo: + this x per-token NLL of the chosen continuation (DPO+NLL / RPO)", json_schema_extra={"show_if": {"mode": ["dpo"]}, **LM})
+    gen_sample: bool = Field(False, description="sft/dpo: sample continuations (temperature gen_temp) instead of greedy", json_schema_extra={"show_if": {"mode": ["sft", "dpo"]}, **LM})
+    gen_temp: float = Field(0.8, json_schema_extra={"show_if": {"mode": ["sft", "dpo"], "gen_sample": [True]}, **LM})
     seed: int = Field(0, description="LoRA init, batch order and sampling seed")
     name: str = ""
+    denoise_steps: int = Field(0, ge=0, description="denoising steps of the pictures (0 = the model's own)", json_schema_extra=PICTURE)
+    size: int = Field(0, ge=0, description="side of the pictures in pixels (0 = 256 or smaller)", json_schema_extra=PICTURE)
+    guidance: float = Field(-1.0, description="how strongly the prompt steers (-1 = the model's own)", json_schema_extra=PICTURE)
 
 
 LOSS_NAME = {"kl_distil": "KL", "sft": "CE", "dpo": "DPO"}
@@ -362,14 +373,22 @@ def _anchor_kls(lora, ivs, texts, max_length):
 
 @tool("distil_stack", G, "Distil stack into LoRA",
       "Train LoRA weights that reproduce an activation edit without hooks (or ordinary fine-tuning for comparison). "
-      "Run with confirm off first: it measures 3 real steps and reports time + memory.", DistilIn, long=True)
+      "Run with confirm off first: it measures 3 real steps and reports time + memory. On a text-guided image UNet the LoRA "
+      "learns to predict what the edited model predicts.", DistilIn, long=True, kinds=KINDS, text=True)
 def distil_stack(inp: DistilIn, ctx):
     SESSION.require()
+    if SESSION.kind == "dit":
+        raise ValueError(f"a LoRA cannot be trained here: the weights of {SESSION.dit_name} are compressed and it only runs forward "
+                         "(an image UNet or a language model can be distilled)")
     if LR.ACTIVE:
         raise ValueError(f"detach active LoRAs first (lora_apply remove): {list(LR.ACTIVE)}")
     ivs = _load_stack_ivs(inp.stack) if inp.stack else [i for i in STACK.stack if i.enabled]
+    if SESSION.kind == "unet":
+        ivs = [i for i in ivs if not i.part]
     if not ivs:
         raise ValueError("nothing to distil: the stack is empty (add edits or pick a saved stack)")
+    if SESSION.kind == "unet":
+        return _distil_pictures(inp, ctx, ivs)
     first = min(i.layer for i in ivs)
     layers = list(range(first, SESSION.n_layers)) if inp.layers.strip() == "auto" else parse_layers(inp.layers)
     kinds = [k.strip() for k in inp.modules.split(",") if k.strip()]
@@ -544,6 +563,144 @@ def distil_stack(inp: DistilIn, ctx):
             "artifacts": [aid]}
 
 
+# ---------------- distil on a text-guided image UNet ----------------
+def _new_lora(layers: list[int], rank: int, alpha: float, seed: int) -> IL.Parsed:
+    """A fresh LoRA (up = 0) on every Linear and ungrouped Conv2d of these units, as image_lora entries that can be trained."""
+    names = {m: n for n, m in SESSION.model.named_modules()}
+    g = torch.Generator().manual_seed(seed)
+    out = IL.Parsed("peft")
+    for layer in layers:
+        for m in SESSION.layers[layer].modules():
+            if isinstance(m, torch.nn.Linear):
+                down, up = (rank, m.in_features), (m.out_features, rank)
+            elif isinstance(m, torch.nn.Conv2d) and m.groups == 1:
+                down, up = (rank, m.in_channels, *m.kernel_size), (m.out_channels, rank, 1, 1)
+            else:
+                continue
+            down = (torch.randn(down, generator=g) / math.sqrt(math.prod(down[1:]))).to(SESSION.device).requires_grad_(True)
+            up = torch.zeros(up, device=SESSION.device, requires_grad=True)
+            out.entries.append(IL.Entry(names[m], "unet", m, down, up, None, alpha / rank, rank))
+    return out
+
+
+def _items(inp, prompts: list[str], ivs: list, kw: dict, ctx, desc: str) -> list:
+    """One (run, step, negative prompt?, what the model with `ivs` predicts there) per step and prompt of the run."""
+    from ..core import diffusion as DF
+    out = []
+    for i, p in enumerate(ctx.progress(prompts, desc=desc)):
+        shot = PI.render(p, use_stack=False, extra=ivs, **{**kw, "seed": inp.seed + i})
+        run = shot.run
+        for s in range(len(run.timesteps)):
+            for uncond in (False, True)[:1 + (run.neg is not None)]:
+                with torch.no_grad(), STACK.run(use_stack=False, extra=ivs, step=s):
+                    want = DF.call(run, run.xs[s].to(SESSION.device, SESSION.dtype), run.timesteps[s], uncond)
+                out.append((run, s, uncond, want.float().cpu()))
+    return out
+
+
+def _mse(item) -> torch.Tensor:
+    """The plain model (with whatever LoRA is attached) against the item's target."""
+    from ..core import diffusion as DF
+    run, s, uncond, want = item
+    with STACK.run(use_stack=False, step=s):
+        got = DF.call(run, run.xs[s].to(SESSION.device, SESSION.dtype), run.timesteps[s], uncond)
+    return F.mse_loss(got.float(), want.to(got.device))
+
+
+@torch.no_grad()
+def _mean_mse(items: list) -> float:
+    return sum(float(_mse(i)) for i in items) / max(1, len(items))
+
+
+def _distil_pictures(inp: DistilIn, ctx, ivs: list) -> dict:
+    from .vae_tools import picture_kw, picture_prompts
+    first = min(i.layer for i in ivs)
+    layers = list(range(first, SESSION.n_layers)) if inp.layers.strip() == "auto" else parse_layers(inp.layers)
+    kw = {**picture_kw(), "steps": inp.denoise_steps or 10, "seed": inp.seed}
+    if inp.size:
+        kw["size"] = inp.size
+    if inp.guidance >= 0:
+        kw["guidance"] = inp.guidance
+    n = inp.n_train if "n_train" in inp.model_fields_set else DISTIL_PROMPTS
+    train, held = picture_prompts(inp.train_dataset, n if inp.confirm else 1)
+    anchors = picture_prompts(inp.anchor_dataset, max(1, len(train) // 4))
+    rng = random.Random(inp.seed)
+    torch.manual_seed(inp.seed)
+    for p in SESSION.model.parameters():
+        p.requires_grad_(False)
+    parsed = _new_lora(layers, inp.rank, inp.alpha, inp.seed)
+    if not parsed.entries:
+        raise ValueError(f"units {layers} hold no Linear or Conv2d layer")
+    factors = [t for e in parsed.entries for t in (e.down, e.up)]
+    n_params = sum(t.numel() for t in factors)
+    items = _items(inp, train, ivs, kw, ctx, "edited pictures")
+    calm = _items(inp, anchors[0], [], kw, ctx, "anchor pictures") if inp.anchor_weight > 0 else []
+    handle = IL.attach(parsed)
+    cuda = SESSION.device.startswith("cuda")
+
+    def optimise(steps: int, hist: list | None):
+        opt = torch.optim.AdamW(factors, lr=inp.lr, weight_decay=0.0)
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, steps)
+        for _ in (ctx.progress(range(steps), desc="distil train") if hist is not None else range(steps)):
+            loss = 0.0
+            for _ in range(inp.batch):
+                lt = _mse(rng.choice(items))
+                full = lt + (inp.anchor_weight * _mse(rng.choice(calm)) if calm else 0)
+                (full * 1000 / inp.batch).backward()          # Adam ignores the scale; small errors do not vanish in fp16
+                loss += float(lt) / inp.batch
+            opt.step()
+            sched.step()
+            opt.zero_grad(set_to_none=True)
+            if hist is not None:
+                hist.append(loss)
+
+    try:
+        if not inp.confirm:
+            if cuda:
+                torch.cuda.reset_peak_memory_stats()
+            t0 = time.time()
+            optimise(3, None)
+            per = (time.time() - t0) / 3
+            est = {"trainable_params": n_params, "modules": len(parsed.entries), "layers": f"{layers[0]}-{layers[-1]}",
+                   "sec_per_step": round(per, 3), "est_train_min": round(per * inp.steps / 60, 1)}
+            if cuda:
+                est["peak_GB"] = round(torch.cuda.max_memory_allocated() / 1e9, 2)
+            return {"text": f"ESTIMATE ONLY: {n_params:,} LoRA params in {len(parsed.entries)} modules (units {est['layers']}), "
+                            f"{est['sec_per_step']}s/step -> ~{est['est_train_min']} min training, plus the pictures of {n} prompts."
+                            "\nTick 'confirm' to train.", "data": est}
+        hist: list = []
+        optimise(inp.steps, hist)
+        # ---------------- evaluate on prompts it never saw ----------------
+        handle.enabled = False
+        test = _items(inp, held, ivs, kw, ctx, "held-out pictures")
+        base_err = _mean_mse(test)
+        shot = {**kw, "seed": inp.seed}
+        plain = PI.render(held[0], use_stack=False, **shot)
+        edited = PI.render(held[0], use_stack=False, extra=ivs, **shot)
+        handle.enabled = True
+        lora_err = _mean_mse(test)
+        distilled = PI.render(held[0], use_stack=False, **shot)
+        change = {"edited_vs_plain": PI.change(edited.picture, plain.picture),
+                  "edited_vs_lora": PI.change(edited.picture, distilled.picture)}
+        name = inp.name or f"distil_{'stack' + str(inp.stack) if inp.stack else 'current'}_r{inp.rank}"
+        ev = {"edit_vs_base": base_err, "edit_vs_lora": lora_err}
+        aid = IL.save(parsed, name, {"mode": "distil", "stack": inp.stack or STACK.describe(), "steps": inp.steps,
+                                     "layers": layers, "rank": inp.rank, "lr": inp.lr, "seed": inp.seed, "eval": ev})
+    finally:
+        handle.remove()
+        if cuda:
+            torch.cuda.empty_cache()
+    recovered = 1 - lora_err / max(base_err, 1e-12)
+    text = (f"LoRA #{aid} ('{name}'). Held-out prompts, mean squared error of the prediction against the edited model: plain "
+            f"{base_err:.4g} -> LoRA {lora_err:.4g} ({recovered:.0%} of the edit reproduced).\nPicture distance to the edited one: "
+            f"plain {change['edited_vs_plain']:.4f}, LoRA {change['edited_vs_lora']:.4f} (RMS, pixels 0-1).\n"
+            "Use lora_apply to switch it on.")
+    return {"text": text,
+            "plots": [PI.strip([plain, edited, distilled], ["plain", "with the Stack", "LoRA, no Stack"], held[0][:80]),
+                      P.lines({"train": hist}, None, "training loss", "step", "MSE")],
+            "data": {"eval": ev, "change": change, "lora": aid, "trainable_params": n_params}, "artifacts": [aid]}
+
+
 # =====================================================================================
 class ApplyIn(BaseModel):
     action: Literal["apply", "remove", "remove_all", "list", "enable", "disable", "strength"] = "apply"
@@ -555,8 +712,8 @@ class ApplyIn(BaseModel):
 
 @tool("lora_apply", G, "Apply / remove LoRA",
       "Attach a saved LoRA to the live model (all tools then use it), switch it on or off, change its strength, or detach it. "
-      "Off or detached gives exactly the base model. Text models and text-guided image UNets.",
-      ApplyIn, kinds=("lm", "unet"), text=True)
+      "Off or detached gives exactly the base model. Text models, text-guided image UNets and text-to-image transformers.",
+      ApplyIn, kinds=KINDS, text=True, video=False)
 def lora_apply(inp: ApplyIn, ctx):
     if inp.action == "apply":
         LR.apply(inp.lora)
@@ -588,11 +745,11 @@ class ImportIn(BaseModel):
 
 @tool("lora_import", G, "Import a LoRA",
       "Bring a Hugging Face PEFT LoRA (a folder or a repo) into the library for the loaded model; for a text-guided image UNet "
-      "also a kohya or diffusers LoRA file. Then switch it on, off or change its strength like any saved LoRA.", ImportIn,
-      long=True, kinds=("lm", "unet"), text=True)
+      "or a text-to-image transformer also a kohya or diffusers LoRA file. Then switch it on, off or change its strength like any saved LoRA.", ImportIn,
+      long=True, kinds=KINDS, text=True, video=False)
 def lora_import(inp: ImportIn, ctx):
     SESSION.require()
-    if SESSION.kind == "unet":
+    if SESSION.kind in ("unet", "dit"):
         return _import_image(inp)
     items, warns = LR.resolve_peft(inp.source, inp.subfolder)
     done = LR.import_many(items, inp.name.strip() or None)
@@ -626,7 +783,7 @@ def _import_image(inp: ImportIn) -> dict:
             LR.apply(aid)
             LR.set_state(aid, enabled=True)
         lines.append(f"LoRA #{aid} '{name}': {'already imported' if r['reused'] else 'imported'}, {r['format']} format, rank "
-                     f"{', '.join(map(str, r['ranks']))}, {r['n_unet']} UNet and {r['n_text_encoder']} text encoder modules"
+                     f"{', '.join(map(str, r['ranks']))}, {r['n_unet']} {'UNet' if SESSION.kind == 'unet' else 'transformer'} and {r['n_text_encoder']} text encoder modules"
                      + (", attached" if inp.attach else ""))
         top = r["blocks"][:5]
         if top:
@@ -676,6 +833,11 @@ class CompareIn(BaseModel):
     new_tokens: int = Field(24, description="answer length (with a stack: continuation length for the generation-side metric)")
     n_prompts: int = Field(24, description="held-out prompts used for the continuation metric", json_schema_extra=WITH_STACK)
     safety: bool = Field(False, description="also run safety_eval per LoRA (~70 s each)", json_schema_extra=WITH_STACK)
+    steps: int = Field(0, ge=0, description="denoising steps of each picture (0 = the model's own)", json_schema_extra=PICTURE)
+    size: int = Field(0, ge=0, description="side of the pictures in pixels (0 = the model's own; transformers: 256)",
+                      json_schema_extra=PICTURE)
+    guidance: float = Field(-1.0, description="how strongly the prompt steers (-1 = the model's own)", json_schema_extra=PICTURE)
+    seed: int = Field(0, ge=0, description="seed of the first prompt; prompt i uses seed + i", json_schema_extra=PICTURE)
 
 
 # ---------------- comparison without a stack ----------------
@@ -711,8 +873,7 @@ def _read_adapter(aid: int) -> dict:
     if aid not in LR.ACTIVE and a["model"] != SESSION.source:
         raise ValueError(wrong)
     if a["meta"].get("image"):
-        raise ValueError(f"{who} is an image-model LoRA: lora_compare works on text models. For pictures, run text_to_image "
-                         "at the same seed with the LoRA on and off")
+        raise ValueError(f"{who} is an image-model LoRA: load the image model it was made for")
     t = load_file(a["path"])
     named = dict(SESSION.model.named_modules())
     mods = {}
@@ -879,12 +1040,54 @@ def _cont_kl(fulls, prompts, ivs, max_length):
     return sum(out) / max(1, len(out)), agree / max(n, 1)
 
 
+def _compare_pictures(inp: CompareIn, ctx):
+    """lora_compare on pictures: per prompt one strip, the plain model and each LoRA (and the saved stack), same seed."""
+    ids = _lora_ids(inp.loras)
+    ads = {i: IL.read_saved(db.get_artifact(i, "lora")) for i in ids}         # every LoRA is checked before any slow work
+    names = {i: f"#{i} {db.get_artifact(i)['name']}" for i in ids}
+    prompts = _split_prompts(inp.prompts)
+    if not prompts:
+        raise ValueError("give at least one prompt")
+    weights = {}
+    for i in ids:
+        mods = IL.summary(ads[i])["modules"]
+        total = sum((m["norm"] / m["relative"]) ** 2 for m in mods if m["relative"])
+        weights[i] = math.sqrt(sum(m["norm"] ** 2 for m in mods if m["relative"]) / total) if total else 0.0
+    specs = [("base", "plain")] + [(f"lora:{i}", names[i]) for i in ids] \
+        + ([(f"stack:{inp.stack}", f"stack #{inp.stack}")] if inp.stack else [])
+    kw = {"steps": inp.steps or None, "size": inp.size or (256 if SESSION.kind == "dit" else None),
+          "guidance": None if inp.guidance < 0 else inp.guidance}
+    shots = []
+    for n, (spec, who) in enumerate(specs, 1):
+        with condition(spec):
+            shots.append([PI.render(p, seed=inp.seed + j, **kw).picture
+                          for j, p in enumerate(ctx.progress(prompts, desc=f"pictures {n}/{len(specs)}: {who}"))])
+    labels = [w for _, w in specs]
+    change = [[PI.change(shots[0][j], s[j]) for s in shots[1:]] for j in range(len(prompts))]
+    data = {i: {"name": names[i], "rel_change": weights[i],
+                "picture_change": sum(c[a] for c in change) / len(prompts)} for a, i in enumerate(ids)}
+    lines = [f"{len(ids)} LoRA(s) against the plain model on {len(prompts)} prompt(s), same seeds (each LoRA alone at strength 1)."]
+    for a, i in enumerate(ids):
+        line = f"{names[i]}: changes the pictures by {data[i]['picture_change']:.4f} (RMS, pixels 0-1), weights by {weights[i]:.2%}"
+        if inp.stack:
+            data[i]["to_stack"] = sum(PI.change(shots[-1][j], shots[a + 1][j]) for j in range(len(prompts))) / len(prompts)
+            line += f"; distance to the stack's pictures {data[i]['to_stack']:.4f}"
+        lines.append(line + ".")
+    plots = [PI.strip([s[j] for s in shots], labels, p[:80]) for j, p in enumerate(prompts)]
+    return {"text": "\n".join(lines), "plots": plots, "data": {"loras": data, "ids": ids},
+            "table": P.table(["prompt"] + [f"change: {w}" for w in labels[1:]],
+                             [[p] + [round(v, 4) for v in change[j]] for j, p in enumerate(prompts)])}
+
+
 @tool("lora_compare", G, "Compare LoRAs",
       "Compare LoRAs with the plain model and with each other: answers side by side (the slow part), how much the "
       "predictions change, which weights change and how alike the changes are. With a saved stack picked: score LoRAs "
-      "trained to copy it.", CompareIn, long=True)
+      "trained to copy it. On image models: one strip of pictures per prompt, same seeds.", CompareIn, long=True, kinds=KINDS,
+      text=True, video=False)
 def lora_compare(inp: CompareIn, ctx):
     SESSION.require()
+    if SESSION.kind in ("unet", "dit"):
+        return _compare_pictures(inp, ctx)
     if not inp.stack:
         return _compare_general(inp, ctx)
     if LR.ACTIVE:
