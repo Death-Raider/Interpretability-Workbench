@@ -74,3 +74,24 @@ VAE and LoRA
 
 Done when: on `segmind/tiny-sd` each tool runs in under 5 minutes, putting a trained coder in the model changes the picture less than zeroing that point does, and a distilled LoRA gives a picture closer to the edited one than the plain one is.
 On MOSS-Image at 256 px: a VAE or transcoder on one block trains and its replacement runs.
+
+## 2.0.3 in detail (circuits and views)
+
+One measure for every scan, in `core/pictures.py`: **the change of the prediction**. Run the model once to the end, keep its latent at the recorded steps (4 spread over the run unless set), then repeat only those
+single calls with the change in place: `sum |new - old|² / sum |old|²` over the prediction, optionally over one `region` of the picture (rows and columns of the grid). One call per step instead of a whole run, so a scan of a UNet
+takes a minute and a scan of a DiT a few. The strongest results are then shown as finished pictures (`pictures.render`), at most 4. Ablation means zero, as in `block_scan`. Nothing changes on a language model.
+
+Circuits
+- `activation_patching`: two prompts, same seed, same latents. Copy layer L's output at the recorded steps from the run with prompt A into the run with prompt B, and read how far the prediction moves from B towards A:
+  `1 - |patched - A|² / |B - A|²`. Heatmap layer × step; with a `region`, only those places are copied. Then the finished picture with the best layer patched at all steps.
+- `attribution_patching`, `neuron_attribution`: gradients of the same measure, on UNets. On compressed transformers: one sentence that says gradients are not available there and names the tool that answers the question by switching off parts.
+- `head_ablation_scan`: layer × head, attention over the picture or to the prompt (`attn_heads`; on a UNet the sites it has). `stack_head_curve`: the change as heads are switched off one after the other.
+- `circuit_graph`, `circuit_diff`: nodes = attention and MLP (or resnet) of each layer, strength by switching off; edges as on text where gradients exist, else left out with a note.
+- `feature_graph`, `clt_graph`, `graph_edit`: features of image SAEs, transcoders and CLTs at one place and step; the target is the prediction in a region, not a word. UNets, and DiTs where no gradient is needed.
+
+Views
+- `attention`: from one place of the picture, where the picture looks (a map), per head; the words are already in `word_maps`.
+- `layer_stats`: size per layer and step. `activation_pca_3d`: places as points, coloured as the finished picture is at that place. `layer_trajectory_3d`, `save_trajectories`: one place through the layers, or through the steps (`along` = layers | steps).
+  On a UNet, layers of different width or grid cannot share one space: say so and use the layers that can.
+
+Done when: on `segmind/tiny-sd`, patching "a cat" into "a dog" moves the picture towards the cat at some layers and not at others, each scan takes under 3 minutes, and the scan's top layer really changes the picture most of the four shown.
