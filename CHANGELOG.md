@@ -4,6 +4,21 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.5.0] - 2027-01-02
+
+Run a text-to-video transformer, LTX 2.5, and look inside it step by step and frame by frame. Other models behave as before. See `docs/TEXT_TO_VIDEO.md`.
+
+### Added
+
+- `load_model` with `run` loads an LTX 2.5 file and finds its text encoder and video VAE. It fits in 4 GB of GPU memory and 32 GB of RAM.
+- New tools: `text_to_video`, `frame_maps`. `dit_step_lens`, `word_maps` and `dit_block_scan` work on videos too.
+- A frame slider with a play button, maps that follow the frame, and a button that saves the clip.
+- A new place for Stack edits on video models: `cross_out`, what the prompt adds.
+
+### Not yet
+
+- Starting from a picture, sound, and the upscaler.
+
 ## [1.4.1] - 2027-01-02
 
 MOSS-Image runs next to Qwen-Image 2.1, with the same view, tools and Stack edits.
@@ -232,7 +247,8 @@ First release, on PyPI as `interpretability-workbench`.
 - Verification against TransformerLens on Qwen3-0.6B: 48 of 48 comparisons within tolerance ([docs/VERIFICATION.md](docs/VERIFICATION.md)).
 - The in-app Learning tab with lessons, and guides for every tool.
 
-[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.3.2...v1.4.0
 [1.3.2]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.3.1...v1.3.2
