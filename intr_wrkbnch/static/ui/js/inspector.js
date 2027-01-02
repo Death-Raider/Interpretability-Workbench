@@ -412,7 +412,7 @@ function weightsOrOutput(w, m, full, L, outSite) {
     const parts = (m.children || []).filter(c => c.params?.weight?.length === 2);
     if (parts.length) {
       const sec = section(w, 'Weight matrices');
-      sec.innerHTML += `<div class="ov-seg wm-pick" role="group" aria-label="Which weight matrix">${parts.map((c, i) => `<button type="button" data-i="${i}">${esc(c.name.split('.').pop())}</button>`).join('')}</div><p class="faint">pick the matrix to look at</p><div></div>`;
+      sec.innerHTML += `<div class="ov-seg wm-pick" role="group" aria-label="Which weight matrix">${parts.map((c, i) => `<button type="button" data-i="${i}">${esc(c.name.slice(c.name.indexOf('.') + 1))}</button>`).join('')}</div><p class="faint">pick the matrix to look at</p><div></div>`;
       const btns = [...sec.querySelectorAll('.wm-pick button')], box = sec.lastElementChild;
       const pick = i => { btns.forEach((b, k) => { b.classList.toggle('on', k === i); b.setAttribute('aria-pressed', String(k === i)); }); box.replaceChildren(weightView(`${isDit(st().structure) ? `model.layers.${L}.${parts[i].name}` : parts[i].name.startsWith(`${m.name}.`) && full.endsWith(m.name) ? full.slice(0, -m.name.length) + parts[i].name : `${full}.${parts[i].name}`}.weight`, parts[i].params.weight, w)); };
       btns.forEach((b, i) => { b.onclick = () => pick(i); }); pick(0); tensorSecs.push(sec);
@@ -434,14 +434,21 @@ function weightsOrOutput(w, m, full, L, outSite) {
 
 /** "Switch this MLP off" by the facts: the same prefilled Stack form as under Actions; once it is on the Stack, the way back. */
 function offSwitch(w, sec, L, part) {
-  const what = part === 'mlp' ? 'MLP' : 'attention', row = el('div', 'insp-actions'), pane = el('div', 'insp-pane');
-  sec.append(row, pane);
+  const what = part === 'mlp' ? 'MLP' : 'attention', row = el('div', 'insp-actions');
+  sec.append(row);
+  let busy = false;
+  const mine = i => i.kind === 'bypass' && +i.layer === L && i.params?.part === part;
+  const switchOff = async () => {                     // at once: a switched-off edit of this part is turned on again, else a new one is added
+    busy = true; draw();
+    try { const old = st().stack.find(mine); if (old) await toggleEdit(old.id); else await runTool('stack_bypass', {layers: String(L), part}); await poll(); }
+    catch (e) { toast(e.message, 'err'); }
+    busy = false; if (row.isConnected) draw();
+  };
   const draw = () => {
-    const iv = st().stack.find(i => i.kind === 'bypass' && i.enabled && +i.layer === L && i.params?.part === part);
-    const b = el('button', iv ? '' : 'primary', iv ? 'Switch it on again' : `Switch this ${what} off`); b.type = 'button';
-    b.onclick = iv ? () => toggleEdit(iv.id).catch(e => toast(e.message, 'err')) : () => openAction(w, pane, {tool: 'stack_bypass', inputs: {layers: String(L), part}});
-    row.replaceChildren(...(iv ? [el('span', '', `This ${what} is switched off (edit #${iv.id} on the Stack).`)] : []), b);
-    if (iv) pane.replaceChildren();
+    const iv = st().stack.find(i => i.enabled && mine(i));
+    const b = el('button', iv ? '' : 'primary', busy ? 'switching off…' : iv ? 'Switch it on again' : `Switch this ${what} off`); b.type = 'button'; b.disabled = busy;
+    b.onclick = iv ? () => toggleEdit(iv.id).then(poll).catch(e => toast(e.message, 'err')) : switchOff;
+    row.replaceChildren(...(iv && !busy ? [el('span', '', `This ${what} is switched off (edit #${iv.id} on the Stack).`)] : []), b);
   };
   draw();
   const off = store.on('stack', () => { if (!row.isConnected) return off(); draw(); });

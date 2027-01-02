@@ -106,6 +106,12 @@ function createView(el) {
   const lastT = () => (run?.frames ?? 1) - 1;
   const nSteps = () => run?.steps ?? 0, done = () => step >= nSteps(), mapStep = () => Math.max(0, Math.min(step, nSteps() - 1));
   const edited = () => !!(Array.isArray(run?.edits) ? run.edits.length : run?.edits);
+  let wasGone = false;                  // the Stack no longer holds the edits this run was compared with
+  const gone = () => {
+    if (!edited() || !Array.isArray(run.edits)) return false;
+    const on = st.stack.filter(i => i.enabled), ids = a => a.filter(i => i.part !== 'vae').map(i => i.id).sort().join();
+    return !run.edits.some(e => on.some(i => i.id === e.id)) || ids(run.edits) !== ids(on);
+  };
 
   // the two pictures, drawn once on canvases: the 3D billboards and the phone card both show them
   const now = canvas(PX, PX), ahead = canvas(PX, PX);
@@ -151,6 +157,7 @@ function createView(el) {
         <input type="range" class="dt-slider" min="0" max="0" aria-label="Step">
         <span class="dt-read num" aria-live="polite"></span>
         <span class="ov-seg dt-which" role="group" aria-label="Finished picture" hidden><button type="button" data-w="x">with edits</button><button type="button" data-w="plain">plain</button><button type="button" data-w="diff" title="Where the two differ, 4 times stronger">difference</button></span>
+        <span class="dt-gone faint" hidden>The edit this was compared with is gone: plain picture.</span>
       </div>
       ${video ? `<div class="dt-row dt-frames" hidden>
         <span class="dt-lab" aria-hidden="true">frame</span>
@@ -168,7 +175,7 @@ function createView(el) {
   all.addEventListener('click', () => { all.setAttribute('aria-pressed', String(words.classList.toggle('all'))); scene3d?.requestRender(); });
   el.append(root, words); el.classList.add('dit-on');
   const form = root.querySelector('form'), card = root.querySelector('.dt-card'), go = root.querySelector('.dt-go'), est = root.querySelector('.dt-est');
-  const jobEl = root.querySelector('.dt-job'), stepsRow = root.querySelector('.dt-steps'), slider = root.querySelector('.dt-slider'), read = root.querySelector('.dt-read'), seg = root.querySelector('.dt-which');
+  const jobEl = root.querySelector('.dt-job'), stepsRow = root.querySelector('.dt-steps'), slider = root.querySelector('.dt-slider'), read = root.querySelector('.dt-read'), seg = root.querySelector('.dt-which'), goneNote = root.querySelector('.dt-gone');
   const more = root.querySelector('.dt-more'), framesRow = root.querySelector('.dt-frames'), fslider = root.querySelector('.dt-fslider'), fread = root.querySelector('.dt-fread'), save = root.querySelector('.dt-save');
   save?.addEventListener('click', () => saveClip());
   const keys = [...Object.keys(DEFAULTS), 'frames'].filter(k => form.elements[k]);
@@ -451,7 +458,11 @@ function createView(el) {
     read.textContent = done() ? 'finished' : `step ${step + 1} of ${nSteps()}`;
     slider.setAttribute('aria-valuetext', read.textContent);
     const p = root.querySelector('[data-b=play]'); p.textContent = playTimer ? '⏸' : '▶';
-    seg.hidden = !edited();
+    const g = gone();
+    if (g) which = 'plain'; else if (wasGone) which = 'x';
+    if (g !== wasGone) { wasGone = g; queueMicrotask(() => { showStep(); parts?.reload(); }); }
+    seg.hidden = !edited() || g;
+    goneNote.hidden = !g;
     seg.querySelectorAll('button').forEach(b => { const onIt = done() && b.dataset.w === which; b.classList.toggle('on', onIt); b.setAttribute('aria-pressed', String(onIt)); });
     frameRead(); named();
   }

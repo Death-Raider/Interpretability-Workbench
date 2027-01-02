@@ -266,7 +266,7 @@ export function initScene(el) {
   // earlier (a timer, a tool result arriving) is dropped if the user has touched the camera since
   const userCam = () => { tween = null; camTouch = performance.now(); };
   const autoFly = fn => { if (performance.now() - camTouch > 2500) fn(); };
-  canvas.addEventListener('pointerdown', userCam, {capture: true});
+  canvas.addEventListener('pointerdown', () => { if (performance.now() - enteredAt > 450) userCam(); }, {capture: true});      // not the second press of a double-click into a layer: it would stop the flight half way
   el.sceneDebug = () => ({cam: camera.position.toArray(), target: controls.target.toArray(), frontZ, ghostZ, view: {...st.view}, bay: bay && {L: bay.L, mod: bay.mod, s: bay.s, W: bay.W, extra: bay.extra}, split: SPLIT.value.toArray(), open: OPEN.value,
     wide: world.children.map((o, i) => { const b = new THREE.Box3().setFromObject(o), z = b.getSize(new THREE.Vector3()); return {i, t: o.type, vis: o.visible, trough: o === trough, x0: +b.min.x.toFixed(1), x1: +b.max.x.toFixed(1), y: +((b.min.y + b.max.y) / 2).toFixed(1), z: +((b.min.z + b.max.z) / 2).toFixed(1), w: +z.x.toFixed(1), h: +z.y.toFixed(1), d: +z.z.toFixed(1), oid: o.userData?.oid}; }).filter(o => o.w > 30)});
 
@@ -1861,7 +1861,7 @@ export function initScene(el) {
     const a = artById(ov.id); return a ? `${a.type === 'trajectory' ? 'saved set' : a.type} #${a.id} · ${a.name}` : `artifact #${ov.id}`;
   };
   function renderOver() {
-    const list = st.overlays, runs = list.filter(o => o.kind === 'run' && runCache[o.id]?.tool);
+    const list = st.overlays.filter(o => !(o.kind === 'run' && otherModel(runCache[o.id]) && !lastItems.some(i => i.ov === o))), runs = list.filter(o => o.kind === 'run' && runCache[o.id]?.tool);
     overEl.hidden = !list.length;
     if (!list.length) { overEl.textContent = ''; return; }
     overEl.innerHTML = `<div class="so-h"><b class="hint" title="Results drawn as lines over the 3D model; hide or remove each one here">Above the model</b>${runs.length > 1 ? '<button data-act="saveall" title="Copy all run lines into one saved trajectory set">save all as set</button>' : ''}</div>` +
@@ -2471,6 +2471,7 @@ export function initScene(el) {
     if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return;
     if (visOpenK != null && performance.now() - visOpenAt < 450) return;       // the second press of a double-click: the row has just slid apart, so another block is under the pointer now
     if (st.view.level === 'component' && performance.now() - compOpenAt < 450) return;
+    if (performance.now() - enteredAt < 450) return;                                          // the same, after model view -> layer view
     const o = hit(e), u = o?.userData;
     if (u?.imgPlane || u?.heat) {
       const far = imgBox && camera.position.distanceTo(imgBox.getCenter(new THREE.Vector3())) > 45;       // the picture clicked from afar: fly to its close-up (close by, a click on the heatmap copies the token)
@@ -2485,13 +2486,16 @@ export function initScene(el) {
     if (u?.gnode || u?.gedge) return graphClick(u);          // graph: trace paths instead of opening the inspector
     if (!o && (gsel || focusSel != null)) { gsel = null; focusSel = null; return build(); }          // empty space clears a graph highlight
     if (u?.rot) store.set('rotSel', u.rot);
+    if (u?.oid && st.view.level === 'model' && slabs.includes(o)) return enterLayer(parseId(u.oid).layer);
     if (u?.oid) { holdTrace(layerOfOid(u.oid)); pickedInScene = true; st.headHint = u.head != null ? {layer: +u.oid.split(':')[1], head: u.head} : null; st.expertHint = u.expert ?? null; store.select(u.oid); pickedInScene = false;
       const pp = parseId(u.oid);                                      // click a plate in model view: open that layer; click a component in layer view: open its flow
-      if (pp?.kind === 'resid' && st.view.level === 'model') setView({level: 'layer', first: Math.max(0, pp.layer - 1)});
-      else if (pp?.kind === 'mod' && st.view.level === 'layer' && (noRun() ? !pp.path.includes('.') && (isFile() || /attn|mlp/.test(pp.path)) : /self_attn|mlp|^per_layer_input$/.test(pp.path))) { compOpenAt = performance.now(); setLevel('component'); }
+      if (pp?.kind === 'mod' && st.view.level === 'layer' && (noRun() ? !pp.path.includes('.') && (isFile() || /attn|mlp/.test(pp.path)) : /self_attn|mlp|^per_layer_input$/.test(pp.path))) { compOpenAt = performance.now(); setLevel('component'); }
       else if (pp?.kind === 'vis') { visClick(pp); visPanelFocus(pp.vl); }                      // a vision block opens like a language-model layer: abstract parts first, then attention / MLP into theirs (again: folds back)
     }   // clicked in 3D: it is already in view, keep the camera
   });
+  let enteredAt = -1e9;                  // model view -> the detailed blocks; the second click of a double-click must not then pick whatever flew under the pointer
+  function enterLayer(L) { holdTrace(L); enteredAt = performance.now(); setView({level: 'layer', first: Math.max(0, L - 1)}); }
+  const justEntered = e => e.detail > 1 && performance.now() - enteredAt < 700;
   canvas.addEventListener('pointermove', e => {
     if (e.buttons) { tip.hidden = true; return; }
     const o = hit(e);
@@ -2511,13 +2515,14 @@ export function initScene(el) {
   let tipT = 0;                                        // a tooltip never outlives its pointer: it also goes after 6 s without a move
   canvas.addEventListener('pointerleave', () => { tip.hidden = true; clearTimeout(tipT); heatHover(null); });
   canvas.addEventListener('dblclick', e => {
+    if (performance.now() - enteredAt < 700) return;
     if (st.view.level === 'component' && performance.now() - compOpenAt < 900) return frameView(DIRC.clone());      // the second press stopped the flight the first one started
     const p = parseId(hit(e)?.userData.oid);
     if (p?.kind === 'mod' && !e.altKey) { store.select(`mod:${p.layer}:${p.path}`); setLevel('component'); }
     else if (visOpenK != null && visOpenBox && performance.now() - visOpenAt < 900) frameBox(visOpenBox, DIRC.clone());
     else recentre(hitPoint(e));                // anything else (sphere, line, empty floor): orbit around that point
   });
-  labelsEl.addEventListener('click', e => { if (e.target.closest('[data-load]')) return store.emit('openTool', {name: 'load_model', inputs: {}}); const n = e.target.closest('[data-oid]'); if (n) { holdTrace(layerOfOid(n.dataset.oid)); st.headHint = n.dataset.head != null ? {layer: +n.dataset.oid.split(':')[1], head: +n.dataset.head} : null; st.expertHint = n.dataset.expert != null ? +n.dataset.expert : null; const vp = parseId(n.dataset.oid); if (vp?.kind === 'vis') { pickedInScene = true; store.select(n.dataset.oid); pickedInScene = false; visClick(vp); visPanelFocus(vp.vl); } else store.select(n.dataset.oid); if (n.dataset.close) setLevel('layer'); } });
+  labelsEl.addEventListener('click', e => { if (e.target.closest('[data-load]')) return store.emit('openTool', {name: 'load_model', inputs: {}}); if (justEntered(e)) return; const lay = st.view.level === 'model' && e.target.closest('.lay[data-oid^="resid:"]'); if (lay) return enterLayer(parseId(lay.dataset.oid).layer); const n = e.target.closest('[data-oid]'); if (n) { holdTrace(layerOfOid(n.dataset.oid)); st.headHint = n.dataset.head != null ? {layer: +n.dataset.oid.split(':')[1], head: +n.dataset.head} : null; st.expertHint = n.dataset.expert != null ? +n.dataset.expert : null; const vp = parseId(n.dataset.oid); if (vp?.kind === 'vis') { pickedInScene = true; store.select(n.dataset.oid); pickedInScene = false; visClick(vp); visPanelFocus(vp.vl); } else store.select(n.dataset.oid); if (n.dataset.close) setLevel('layer'); } });
   labelsEl.addEventListener('dblclick', e => { const n = e.target.closest('[data-oid^="mod:"]'); if (n) setLevel('component'); });
 
   // wheel: smooth dolly towards / away from the point under the cursor (every view). Sideways (deltaX) scrolling is ignored, so a trackpad swipe never pans.

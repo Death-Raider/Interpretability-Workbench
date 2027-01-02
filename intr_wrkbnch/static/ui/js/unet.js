@@ -905,7 +905,8 @@ function createView(el) {
   const frames = new Map();
   let compare = 'x';                                                 // text UNets: with edits | plain | diff (the finished picture)
   const comparable = () => !!(state?.plain && state.edits);
-  const shown = () => comparable() && compare !== 'x' && which === 'x' && uview.step + 1 >= uview.n_steps ? compare : null;
+  const gone = () => comparable() && !!state.stale;                   // the Stack no longer matches the run: only the plain picture
+  const shown = () => comparable() && (compare !== 'x' || gone()) && which === 'x' && uview.step + 1 >= uview.n_steps ? gone() ? 'plain' : compare : null;
   function barHtml() {
     const S1 = uview.n_steps;
     row.hidden = !!tx && !state?.has_run;
@@ -921,9 +922,9 @@ function createView(el) {
       <input type="range" class="un-slider" min="0" max="${S1 - 1}" value="${uview.step}" aria-label="Denoising step">
       <span class="un-read num" aria-live="polite"></span>
       <span class="ov-seg" role="group" aria-label="What the right picture shows"><button type="button" data-b="x" title="The picture after this step (still noisy until the end)">noisy picture</button><button type="button" data-b="x0" title="The clean picture the model predicts at this step">predicted picture</button></span>
-      ${tx && comparable() ? '<span class="ov-seg dt-which" role="group" aria-label="Finished picture"><button type="button" data-w="x">with edits</button><button type="button" data-w="plain">plain</button><button type="button" data-w="diff" title="Where the two differ, 4 times stronger">difference</button></span>' : ''}
+      ${tx && comparable() && !gone() ? '<span class="ov-seg dt-which" role="group" aria-label="Finished picture"><button type="button" data-w="x">with edits</button><button type="button" data-w="plain">plain</button><button type="button" data-w="diff" title="Where the two differ, 4 times stronger">difference</button></span>' : ''}
       ${state.n > 1 ? `<label class="un-img">image <select>${[...Array(state.n).keys()].map(k => `<option value="${k}"${k === uview.i ? ' selected' : ''}>${k + 1}</option>`).join('')}</select></label>` : ''}
-      ${state.stale || busyText ? `<span class="un-stale">${esc(busyText || 'edits or LoRAs changed: run again')}${busyText ? '' : ' <button type="button" data-b="run">Run again</button>'}</span>` : ''}`;
+      ${state.stale || busyText ? `<span class="un-stale">${esc(busyText || (tx && gone() ? 'the edit this was compared with changed: plain picture' : 'edits or LoRAs changed: run again'))}${busyText ? '' : ' <button type="button" data-b="run">Run again</button>'}</span>` : ''}`;
     row.querySelector('.un-slider').oninput = e => { const k = +e.target.value; stopPlay(); goStep(k); };      // stopPlay rewrites the slider
     const sel = row.querySelector('select'); if (sel) sel.onchange = e => { uview.i = +e.target.value; showStep(); stepEvent(); };
     barRead();
@@ -961,6 +962,7 @@ function createView(el) {
     if (my !== stateTok || dead) return;
     const key = s.has_run ? [s.seed, s.n, s.scheduler, s.n_steps, s.use_stack, s.version, (s.timesteps || []).length, bump, ...(tx ? [s.edits, s.plain] : [])].join('.') : '';
     const made = !!tx && s.version !== state?.version;               // a new run: show its finished picture
+    const flipped = !!s.stale !== !!state?.stale;
     const fresh = key !== uview.key, first = !state?.has_run || uview.n_steps !== s.n_steps, changed = JSON.stringify(s) !== JSON.stringify(state);
     state = s;
     if (fresh) {
@@ -971,7 +973,7 @@ function createView(el) {
     if (tx && (fresh || changed)) { wordData.clear(); const was = tx.beside(); tx.set(s); if (tx.beside() !== was && !open && !kit.userMoved) frameHome(); }
     if (fresh || changed) { barHtml(); labelsDirty(); }
     if (s.has_run) parts?.refresh(key);
-    if (fresh) { showStep(); stepEvent(); }
+    if (fresh || flipped) { showStep(); stepEvent(); }
   }
   async function denoise() {
     if (tx) return tx.submit();
