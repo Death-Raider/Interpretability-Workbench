@@ -182,7 +182,7 @@ export function renderResult(r, el, labelAt) {
   if (r.run_id) h += `<p class="faint rx-meta">run #${esc(r.run_id)}${r.status ? ` · ${esc(r.status)}` : ''}</p>`;
   if (r.error) h += `<p class="err">${esc(r.error)}</p>` + (r.trace ? `<details><summary>trace</summary><pre>${esc(r.trace)}</pre></details>` : '');
   if (!r.error) h += lensLine(r.data);
-  if (r.text) h += `<pre class="rx-text">${esc(r.text)}</pre>`;
+  if (r.text) h += `<pre class="rx-text">${esc(r.text).replace(/max\|diff\| = [\d.]+(e[+-]\d+)?/, '<span class="hint" title="Self-check: the largest gap between the last layer read this way and the real output of the model (0 = they agree)">$&</span>')}</pre>`;
   const tabs = [r.table, r.table2, ...(r.tables || [])].filter(t => t?.columns), specs = tabs.map(t => patchSpec(t, r));
   tabs.forEach((t, ti) => { h += tableHtml(t, specs[ti], ti); });
   const plots = r.plots || [];
@@ -230,7 +230,7 @@ function field(name, p, dlId) {
   const list = p.choices ? ` data-pick autocomplete="off"` : '';
   let input;
   if (p.type === 'boolean') {
-    return `<div class="${row} tf-bool" data-tour="field:${esc(name)}"><label><input type="checkbox" name="${esc(name)}" ${def ? 'checked' : ''}> <span class="tf-name">${esc(name)}</span></label>${help}</div>`;
+    return `<div class="${row} tf-bool" data-tour="field:${esc(name)}"><label><input type="checkbox" name="${esc(name)}" ${def ? 'checked' : ''}> <span class="tf-name${name === 'use_stack' ? ' hint' : ''}"${name === 'use_stack' ? ` title="${esc(desc)}"` : ''}>${esc(name)}</span></label>${help}</div>`;
   }
   if (enumVals) input = `<select name="${esc(name)}">${enumVals.filter(v => store.state.model?.vlm || typeof v !== 'string' || !(v.startsWith('vis_') || v === 'proj_out')).map(v => `<option ${v === def ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
   else if (p.multiline) input = `<textarea name="${esc(name)}" rows="3">${esc(def)}</textarea>`;

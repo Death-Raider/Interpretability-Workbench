@@ -372,7 +372,7 @@ const KIND_ACTIONS = L => ({
           {tool: 'word_maps', inputs: {layers: String(L)}}, {tool: 'dit_block_scan'}],
   mlp: [{tool: 'neuron_attribution', inputs: {layers: String(L)}}, {tool: 'train_transcoder', inputs: {layer: L}}, trainVae({layer: L, in_site: 'mlp_out'}),
         {tool: 'stack_add', label: 'Stack: zero neurons', inputs: {kind: 'zero', layers: String(L), site: 'mlp_neurons'}},
-        {tool: 'stack_bypass', label: 'Stack: skip MLP / MoE', inputs: {layers: String(L), part: 'mlp'}}, {tool: 'dit_block_scan'}],
+        {tool: 'stack_bypass', label: st().structure?.layers?.some(l => l.modules.some(x => x.moe)) ? 'Stack: skip MLP / MoE' : 'Stack: skip MLP', inputs: {layers: String(L), part: 'mlp'}}, {tool: 'dit_block_scan'}],
 });
 
 // router scores (tokens x experts) for the MoE block of layer L: prompt, token picker, and the score matrix. Shown only in the router's / MoE block's own inspector.
@@ -432,6 +432,21 @@ function weightsOrOutput(w, m, full, L, outSite) {
   show(!tensorSecs.length ? 'o' : viewPref);
 }
 
+/** "Switch this MLP off" by the facts: the same prefilled Stack form as under Actions; once it is on the Stack, the way back. */
+function offSwitch(w, sec, L, part) {
+  const what = part === 'mlp' ? 'MLP' : 'attention', row = el('div', 'insp-actions'), pane = el('div', 'insp-pane');
+  sec.append(row, pane);
+  const draw = () => {
+    const iv = st().stack.find(i => i.kind === 'bypass' && i.enabled && +i.layer === L && i.params?.part === part);
+    const b = el('button', iv ? '' : 'primary', iv ? 'Switch it on again' : `Switch this ${what} off`); b.type = 'button';
+    b.onclick = iv ? () => toggleEdit(iv.id).catch(e => toast(e.message, 'err')) : () => openAction(w, pane, {tool: 'stack_bypass', inputs: {layers: String(L), part}});
+    row.replaceChildren(...(iv ? [el('span', '', `This ${what} is switched off (edit #${iv.id} on the Stack).`)] : []), b);
+    if (iv) pane.replaceChildren();
+  };
+  draw();
+  const off = store.on('stack', () => { if (!row.isConnected) return off(); draw(); });
+}
+
 function buildModel(w, p) {
   const s = st().structure, L = p.layer;
   let m = null, title = '';
@@ -458,6 +473,7 @@ function buildModel(w, p) {
   facts.insertAdjacentHTML('beforeend', kv([['module', `<code>${esc(full)}</code>`], ['type', esc(m.type)], ['kind', esc(m.kind)],
     ['ran in forward pass', m.ran === undefined ? undefined : m.ran ? 'yes' : 'no'], ...heads,
     ...Object.entries(m.params || {}).map(([k, v]) => [k, shapeOf(v)])]));
+  if (p.kind === 'mod' && !isDit(s) && !p.path.includes('.') && ['attn', 'mlp'].includes(m.kind) && st().tools.stack_bypass) offSwitch(w, facts, L, m.kind);
   if (m.children?.length) {
     const ch = el('div', 'insp-children');
     for (const c of m.children) {

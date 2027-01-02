@@ -161,6 +161,7 @@ export function initScene(el) {
       <button data-act="trace" aria-pressed="false" title="Playhead: sweep through the layers, with the logit-lens predictions of each layer (shown on its own when a logit-lens run is drawn)">Trace</button>
       <button data-act="legend" aria-pressed="false" title="What the colours, dots and lines mean, and the mouse and keys (?)">Legend</button>
       <button data-act="back" hidden aria-label="Back to layer view" title="Back (Escape)">← Back</button>
+      <span class="sc-lbl" aria-hidden="true">layer</span>
       <input type="range" min="0" max="0" value="0" aria-label="First layer in view" title="Slide along the layers">
       <span class="sc-read" aria-live="polite"></span>
     </div>
@@ -1230,7 +1231,7 @@ export function initScene(el) {
     const routing = md && ri && !ri.dense ? `<div class="sp-sub">router at this layer · token ${routeTok} ${esc(JSON.stringify(md.tokens[routeTok] ?? ''))}</div>` +
         [...ri.nodes].sort((a, b) => b.p - a.p).slice(0, 6).map(nd => `<div class="sp-bars"><span class="sp-tok" style="color:${EXPERT_COLORS[nd.e % 8]}">E${nd.e}${nd.chosen ? ' ✓' : ''}</span><i style="--w:${Math.max(2, nd.p * 100).toFixed(1)}%;background:${EXPERT_COLORS[nd.e % 8]};opacity:${nd.chosen ? 1 : .35}"></i><em>${(nd.p * 100).toFixed(nd.p < .1 ? 1 : 0)}%</em></div>`).join('') +
         `<div class="sp-sub" style="margin-top:6px">follow another token (the fibres redraw)</div><div class="sp-tks">${md.tokens.map((t, i) => `<button type="button" class="sp-tk${i === routeTok ? ' on' : ''}" data-tk="${i}">${esc(JSON.stringify(t).slice(1, -1) || '␣')}</button>`).join('')}</div>` : '';
-    spCard.innerHTML = `<div class="sp-h"><b>Layer ${L}</b><span class="sp-tag ${moe ? 'moe' : ''}" title="${moe ? 'Mixture of experts: a router sends each token to a few of several MLPs' : 'Dense: every token goes through the same MLP (no experts, no router)'}">${moe ? 'mixture of experts' : 'dense'}</span>${edits[L] ? '<span class="sp-tag ed">edited</span>' : ''}</div>` + (residInfo(L).length ? `<div class="sp-sub">residual stream · ${residInfo(L).join(' · ')}</div>` : '') + routing +
+    spCard.innerHTML = `<div class="sp-h"><b>Layer ${L}</b><span class="sp-tag hint ${moe ? 'moe' : ''}" title="${moe ? 'Mixture of experts: a router sends each token to a few of several MLPs' : 'Dense: every token goes through the same MLP (no experts, no router)'}">${moe ? 'mixture of experts' : 'dense'}</span>${edits[L] ? '<span class="sp-tag ed">edited</span>' : ''}</div>` + (residInfo(L).length ? `<div class="sp-sub hint" title="How much this layer changed the direction of the running state (0% = not at all); size = how large that state is here; a few huge dimensions are left out">residual stream · ${residInfo(L).join(' · ')}</div>` : '') + routing +
       (top ? `<div class="sp-sub">would predict next (logit lens${lens.name ? ' · “' + lens.name.replace(/</g, '&lt;') + '”' : ''})</div>` +
         top.map(([tk, p]) => `<div class="sp-bars"><span class="sp-tok">${JSON.stringify(tk).replace(/</g, '&lt;')}</span><i style="--w:${Math.max(2, p * 100).toFixed(1)}%"></i><em>${(p * 100).toFixed(p < .1 ? 1 : 0)}%</em></div>`).join('')
         : `<div class="sp-sub">${tags.replace(/</g, '&lt;') || 'layer'}</div>`);
@@ -1286,6 +1287,11 @@ export function initScene(el) {
     if (on && (reduced.matches || !nL())) on = false;
     if (on && !playing && preS == null && Math.round(playL) === 0 && playPre()) preS = 0;
     playing = on; playTouched = playTouched || on; playT = performance.now(); showPlay(false); cancelAnimationFrame(playRaf); playRaf = on ? requestAnimationFrame(playTick) : 0;
+  }
+  function holdTrace(L) {               // the user clicked somewhere while Trace was playing: it stops, the camera stays with the click, the card names layer L
+    if (!playing) return;
+    setPlaying(false); userCam();
+    if (L != null) { preS = null; playL = Math.max(0, Math.min(nL() - 1, L)); showPlay(false); }
   }
   playEl.addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return; const a = b.dataset.p, n = nL();
@@ -1857,7 +1863,7 @@ export function initScene(el) {
     const list = st.overlays, runs = list.filter(o => o.kind === 'run' && runCache[o.id]?.tool);
     overEl.hidden = !list.length;
     if (!list.length) { overEl.textContent = ''; return; }
-    overEl.innerHTML = `<div class="so-h"><b>Above the model</b>${runs.length > 1 ? '<button data-act="saveall" title="Copy all run lines into one saved trajectory set">save all as set</button>' : ''}</div>` +
+    overEl.innerHTML = `<div class="so-h"><b class="hint" title="Results drawn as lines over the 3D model; hide or remove each one here">Above the model</b>${runs.length > 1 ? '<button data-act="saveall" title="Copy all run lines into one saved trajectory set">save all as set</button>' : ''}</div>` +
       (lastItems.some(i => i.kind === 'traj' && i.data?.paths) ? '<div class="so-scale"><span>trajectory scale</span><span class="sc-seg" role="group" aria-label="Trajectory scale">' +
         [['one', 'one for all layers', 'true scale: early layers where the prompts are nearly the same lie together'],
          ['layer', 'each layer', 'each layer blown up to its own spread: shows the arrangement early on, not the size of the gap']]
@@ -2474,7 +2480,7 @@ export function initScene(el) {
     if (u?.gnode || u?.gedge) return graphClick(u);          // graph: trace paths instead of opening the inspector
     if (!o && (gsel || focusSel != null)) { gsel = null; focusSel = null; return build(); }          // empty space clears a graph highlight
     if (u?.rot) store.set('rotSel', u.rot);
-    if (u?.oid) { pickedInScene = true; st.headHint = u.head != null ? {layer: +u.oid.split(':')[1], head: u.head} : null; st.expertHint = u.expert ?? null; store.select(u.oid); pickedInScene = false;
+    if (u?.oid) { holdTrace(layerOfOid(u.oid)); pickedInScene = true; st.headHint = u.head != null ? {layer: +u.oid.split(':')[1], head: u.head} : null; st.expertHint = u.expert ?? null; store.select(u.oid); pickedInScene = false;
       const pp = parseId(u.oid);                                      // click a plate in model view: open that layer; click a component in layer view: open its flow
       if (pp?.kind === 'resid' && st.view.level === 'model') setView({level: 'layer', first: Math.max(0, pp.layer - 1)});
       else if (pp?.kind === 'mod' && st.view.level === 'layer' && (noRun() ? !pp.path.includes('.') && (isFile() || /attn|mlp/.test(pp.path)) : /self_attn|mlp|^per_layer_input$/.test(pp.path))) setLevel('component');
@@ -2505,7 +2511,7 @@ export function initScene(el) {
     else if (visOpenK != null && visOpenBox && performance.now() - visOpenAt < 900) frameBox(visOpenBox, DIRC.clone());
     else recentre(hitPoint(e));                // anything else (sphere, line, empty floor): orbit around that point
   });
-  labelsEl.addEventListener('click', e => { if (e.target.closest('[data-load]')) return store.emit('openTool', {name: 'load_model', inputs: {}}); const n = e.target.closest('[data-oid]'); if (n) { st.headHint = n.dataset.head != null ? {layer: +n.dataset.oid.split(':')[1], head: +n.dataset.head} : null; st.expertHint = n.dataset.expert != null ? +n.dataset.expert : null; const vp = parseId(n.dataset.oid); if (vp?.kind === 'vis') { pickedInScene = true; store.select(n.dataset.oid); pickedInScene = false; visClick(vp); visPanelFocus(vp.vl); } else store.select(n.dataset.oid); if (n.dataset.close) setLevel('layer'); } });
+  labelsEl.addEventListener('click', e => { if (e.target.closest('[data-load]')) return store.emit('openTool', {name: 'load_model', inputs: {}}); const n = e.target.closest('[data-oid]'); if (n) { holdTrace(layerOfOid(n.dataset.oid)); st.headHint = n.dataset.head != null ? {layer: +n.dataset.oid.split(':')[1], head: +n.dataset.head} : null; st.expertHint = n.dataset.expert != null ? +n.dataset.expert : null; const vp = parseId(n.dataset.oid); if (vp?.kind === 'vis') { pickedInScene = true; store.select(n.dataset.oid); pickedInScene = false; visClick(vp); visPanelFocus(vp.vl); } else store.select(n.dataset.oid); if (n.dataset.close) setLevel('layer'); } });
   labelsEl.addEventListener('dblclick', e => { const n = e.target.closest('[data-oid^="mod:"]'); if (n) setLevel('component'); });
 
   // wheel: smooth dolly towards / away from the point under the cursor (every view). Sideways (deltaX) scrolling is ignored, so a trackpad swipe never pans.
@@ -3045,7 +3051,12 @@ export function initScene(el) {
   // ---------- controls bar
   ctl.addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
-    if (b.dataset.lvl) setLevel(b.dataset.lvl);
+    if (b.dataset.lvl) {
+      const to = b.dataset.lvl, was = playing, part = to === 'component' ? modOfSel() ?? st.view.focus : st.view.level === 'component' ? st.view.focus : null;
+      if (was) holdTrace(to === 'model' ? null : part?.layer ?? (st.view.level === 'layer' ? clampFirst(lookedAt()) + (spanOf() >> 1) : null));
+      if (was && to === 'layer' && st.view.level === 'model') setView({level: 'layer', first: Math.round(playL) - (spanOf() >> 1)});   // the layers Trace had reached
+      else setLevel(to);
+    }
     else if (b.dataset.act === 'reset') reset();
     else if (b.dataset.act === 'back') setLevel('layer');
     else if (b.dataset.act === 'trace') {           // always toggles what you see, and opening it starts the sweep through the layers
@@ -3059,7 +3070,7 @@ export function initScene(el) {
     const f = st.view.focus, L = Math.max(0, Math.min(nL() - 1, l)); if (!f || L === f.layer) return;
     store.select(`mod:${L}:${f.mod}`); setView({focus: {...f, layer: L}});
   }
-  slider.addEventListener('input', () => st.view.level === 'component' ? goLayer(+slider.value) : setView({level: 'layer', first: +slider.value}));
+  slider.addEventListener('input', () => { holdTrace(+slider.value + (st.view.level === 'component' ? 0 : spanOf() >> 1)); st.view.level === 'component' ? goLayer(+slider.value) : setView({level: 'layer', first: +slider.value}); });
   function buildsAway(a, b) {
     const away = building().flatMap(jobLayers).filter(L => L < a || L > b);
     return away.length ? ` · building at ${[...new Set(away)].map(L => 'L' + L).join(', ')} (out of view)` : '';
@@ -3180,6 +3191,11 @@ export function initScene(el) {
     if (sa && OVERLAY_TYPES.includes(sa.type) && !store.isShown(sa)) store.overlayAdd('art', sa.id);
     if (sa && SHOWN_TYPES.includes(sa.type) && !st.shown.has(sa.id)) store.toggleShown(sa.id);   // selecting it = see it
     markSelection(); updateCtl();
+    const f = st.view.level === 'component' && st.view.focus;      // one part is opened and another one is picked: open that one
+    if (f && sp?.kind === 'mod' && layout[sp.layer]) {
+      const mod = itemName(sp.layer, sp.path.split('.')[0]);
+      if ((mod !== f.mod || sp.layer !== f.layer) && itemsOf(sp.layer).find(m => m.name === mod)?.children?.length) return setView({focus: {layer: sp.layer, mod}});
+    }
     if (pickedInScene) return;
     if (sp?.kind === 'vis' && sp.path && sp.vl < visBlocks()) {                                                    // a part of a vision block was picked elsewhere: open that block, and the module it belongs to
       const nm = sp.path.split('.')[0], sub = visCanOpen(nm) ? nm : null;
@@ -3224,7 +3240,7 @@ export function initScene(el) {
     keepHome();   // (also while a re-framing is still flying: panels resize in several steps)      // side panels opened / closed
   }).observe(stage);
   let cardOpen = !playEl.hidden;                          // the layer card opened / closed (its text changes height at every step: that alone does not move the camera)
-  new ResizeObserver(() => { if (cardOpen !== !playEl.hidden) { cardOpen = !playEl.hidden; keepHome(); } }).observe(playEl);
+  new ResizeObserver(() => { if (cardOpen !== !playEl.hidden) { cardOpen = !playEl.hidden; keepHome(); if (st.view.level === 'component' && camTouch <= framedAt) frameView(); } }).observe(playEl);
   let framed = false;
   const rebuild = () => { build(); if (!framed && nL()) { framed = true; frameView(homeDir()); } };
   // another model (or the same one reloaded): everything tied to the old one goes - heat map, image texture, opened vision block, cached weight / activation images, the camera's place
