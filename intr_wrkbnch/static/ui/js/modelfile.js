@@ -102,7 +102,37 @@ export function buildFileInfo(w, h) {
     }
     sec.append(list, box);
   }
+  runButton(w, h, m.source);
   h.actions(w, [{tool: 'file_report'}, {tool: 'load_model'}]);
+}
+// what can be run: a VAE of a known layout, or a text-to-image model whose other parts are found. Asked once per opened file.
+const RUN = {image_vae: ['Run this VAE', 'Load the file as an image VAE: encode a picture, look inside, edit the latent'],
+  dit: ['Run this model', 'Load the file as a text-to-image model: make pictures from a prompt, look inside, edit']};
+const asked = new Map();
+function canRun(source) {
+  if (!asked.has(source)) asked.set(source, api('/api/modelfile/can_run').catch(() => { asked.delete(source); return null; }));
+  return asked.get(source);
+}
+/** Set the button to what the file can do. -> the parts that are missing, in plain words ('' when none). */
+function dress(b, r) {
+  const [text, title] = RUN[r.kind], missing = r.missing?.length ? `Missing: ${r.missing.join('; ')}` : '';
+  b.textContent = text; b.title = missing || title; b.disabled = !!missing;
+  return missing;
+}
+/** The file's own window: the same button. A refusal is shown under it. */
+function runButton(w, h, source) {
+  const sec = h.section(w, 'Run it'), b = document.createElement('button'), out = document.createElement('p');
+  b.type = 'button'; b.className = 'primary'; out.setAttribute('role', 'status'); sec.hidden = true;
+  canRun(source).then(r => {
+    if (!RUN[r?.kind]) return;
+    sec.hidden = false; const missing = dress(b, r); out.className = 'muted'; out.textContent = missing;
+  });
+  b.onclick = async () => {
+    b.disabled = true; out.className = 'muted'; out.textContent = 'loading…';
+    try { await runTool('load_model', {source, run: true}); await poll(); }
+    catch (e) { out.className = 'err'; out.textContent = e.message; b.disabled = false; }
+  };
+  sec.append(b, out);
 }
 
 // ---------------------------------------------------------------- library section "Model files"
@@ -172,7 +202,27 @@ export function initFileLib(libEl, render) {
 // ---------------------------------------------------------------- shell: "view only", the Part menu, controls that need a model that can run
 export function initModelFile(sceneEl) {
   const badge = Object.assign(document.createElement('span'), {id: 'view-only', className: 'tag', textContent: 'view only', hidden: true, title: 'A model file: it can be looked at but not run'});
-  document.getElementById('model-name').after(badge);
+  const run = Object.assign(document.createElement('button'), {id: 'run-vae', type: 'button', className: 'primary', hidden: true});
+  const lack = Object.assign(document.createElement('span'), {id: 'run-missing', className: 'muted', hidden: true});
+  document.getElementById('model-name').after(badge, run, lack);
+  run.onclick = async () => {
+    const text = run.textContent;
+    run.disabled = true; run.textContent = 'loading…';
+    try { await runTool('load_model', {source: store.state.model.source, run: true}); await poll(); } catch (e) { toast(e.message, 'error'); }
+    run.disabled = false; run.textContent = text;
+  };
+  let open = '';                                       // the file the button was dressed for
+  async function offer(m) {
+    const source = m?.loaded && m.kind === 'file' ? m.source : '';
+    if (source === open) return;
+    open = source; run.hidden = lack.hidden = true;
+    if (!source) return asked.clear();                 // parts may have been added when the file is opened again
+    const r = await canRun(source);
+    if (open !== source) return;
+    if (!r) { open = ''; return; }                     // no answer: ask again at the next poll
+    if (!RUN[r.kind]) return;
+    lack.textContent = lack.title = dress(run, r); run.hidden = false; lack.hidden = !lack.textContent;
+  }
   const part = Object.assign(document.createElement('select'), {className: 'sc-part', hidden: true});
   part.setAttribute('aria-label', 'Part of the file'); part.title = 'Which list of blocks is shown';
   sceneEl.querySelector('.sc-seg').after(part);
@@ -198,7 +248,7 @@ export function initModelFile(sceneEl) {
   });
   store.on('model', m => {
     const on = !!m?.loaded && m.kind === 'file', b = document.getElementById('model-name');
-    badge.hidden = !on; b.classList.toggle('file', on);
+    badge.hidden = !on; b.classList.toggle('file', on); offer(m);
   });
 }
 export const modelTitle = m => m.kind === 'file' ? fileName(m.source) : shortModel(m.source);

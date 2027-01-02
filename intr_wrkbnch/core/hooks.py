@@ -12,6 +12,10 @@ Positions (absolute token indices, so they stay correct with a KV cache):
 
 Image UNets (docs/PLAN_1.2.md): a feature map (B, C, H, W) is edited as (B, H*W, C), positions are flat indices
 (row * W + col) or "all", and Intervention.steps limits an item to some denoising steps.
+Image VAEs (docs/PLAN_1.3.1.md) use the same, without steps; a one-frame map (B, C, 1, H, W) is treated as (B, C, H, W).
+Text-to-image transformers (docs/PLAN_1.4.md): tokens are [prompt | picture]; positions are "all", "text", "image" or
+numbers in the joined sequence of the cond call (in the uncond call a picture number means the same picture token and
+prompt numbers are skipped). Intervention.steps applies.
 
 Kinds and params:
   add        vector (d,), coef          h += coef * vector
@@ -44,6 +48,8 @@ Transcoder kinds (registered on the MLP block, they see its input AND output; la
 VAE kind (same hooks; layer / site = the point it writes):
   vae_replace tc (core.vae.VAE)          output point := VAE(input point), the same point or a later one. Position 0 (not on a UNet)
                                         and tokens whose input norm is above cfg outlier_norm are left as they are
+  vae_steer  tc (VAE, same point), direction (d_lat,), coef     h += decode(mu(h) + coef * direction) - decode(mu(h)). coef = 0
+                                        changes nothing; position 0 and the same large-norm tokens are left as they are
 
 A SPAN transcoder reads (layer, in_site) and writes (out_layer, out_site) (a later layer, or a later site of the same
 layer): its tc_* edits capture the input at the first point and edit the output at the second, in the same forward pass.
@@ -69,12 +75,16 @@ from typing import Any
 import torch
 
 from .session import SESSION, ModelSession
+from .stream import StreamLinear
 
 _ids = itertools.count(1)
-TC_KINDS = ("tc_replace", "tc_clamp", "tc_tap", "tc_edge", "vae_replace")
+TC_KINDS = ("tc_replace", "tc_clamp", "tc_tap", "tc_edge", "vae_replace", "vae_steer")
 CLT_KINDS = ("clt_replace", "clt_clamp")
 UNET_KINDS = ("add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "patch", "set_vec", "ablate_heads",
               "weight_edit", "weight_mask", "bypass", "vae_replace")
+# text-to-image transformers (docs/PLAN_1.4.md)
+DIT_KINDS = ("add", "set_proj", "ablate_dir", "scale", "zero", "set_dims", "set_vec", "ablate_heads", "weight_edit",
+             "weight_mask", "bypass")
 # where each site sits inside a layer (mlp_in = between attn_out and mlp_out)
 SITE_ORDER = {"resid_pre": 0, "attn_out": 2, "mlp_in": 3, "mlp_out": 4, "resid_post": 5}
 
@@ -138,6 +148,8 @@ class HookManager:
         self._offset = 0      # absolute index of the first token in the current forward call
         self._batch = 1       # rows of the current forward call
         self._sink = None     # (B,) absolute index of each row's first real token (left padding); None = 0
+        self._text = 0        # text-to-image transformers: prompt tokens of the current call
+        self._cond_len = None # and, in an uncond call, those of the cond call
         self._img = None      # (T0,) bool: which tokens of the prompt (first forward call) are image tokens; for positions "image"/"text"
 
     # ---------- stack management ----------
@@ -189,13 +201,15 @@ class HookManager:
 
     def _positions(self, spec, T: int, device, site: str = "resid_post") -> torch.Tensor:
         absolute = torch.arange(self._offset, self._offset + T, device=device)
-        if self.s.kind == "unet":
+        if self.s.has_units:
             if isinstance(spec, str):
                 if spec != "all":
-                    raise ValueError(f"positions {spec!r} is for language models: on an image UNet use all or flat "
+                    raise ValueError(f"positions {spec!r} is for language models: on an image UNet or VAE use all or flat "
                                      "positions (row * width + col)")
                 return torch.ones(T, dtype=torch.bool, device=device)
             return torch.isin(absolute, torch.tensor([p if p >= 0 else T + p for p in spec], device=device))
+        if self.s.kind == "dit":
+            return self._dit_positions(spec, T, device)
         if spec in ("image", "text"):
             return self._role_mask(spec, absolute, site)
         if spec == "all":
@@ -210,6 +224,20 @@ class HookManager:
             return absolute >= self._prompt_len
         idx = [p if p >= 0 else self._prompt_len + p for p in spec]
         return torch.isin(absolute, torch.tensor(idx, device=device))
+
+    def _dit_positions(self, spec, T: int, device) -> torch.Tensor:
+        text = self._text
+        if isinstance(spec, str):
+            if spec not in ("all", "text", "image"):
+                raise ValueError(f"positions {spec!r} is for language models: on a text-to-image transformer use all, "
+                                 "text, image or token numbers")
+            at = torch.arange(T, device=device)
+            return torch.ones(T, dtype=torch.bool, device=device) if spec == "all" else (at < text if spec == "text" else at >= text)
+        cond = text if self._cond_len is None else self._cond_len
+        idx = [p if p >= 0 else cond + (T - text) + p for p in spec]          # numbers of the cond call
+        if self._cond_len is not None:
+            idx = [text + p - cond for p in idx if p >= cond]
+        return torch.isin(torch.arange(T, device=device), torch.tensor(idx, device=device, dtype=torch.long))
 
     # ---------- the edit itself ----------
     def _apply(self, iv: Intervention, h: torch.Tensor) -> torch.Tensor:
@@ -316,6 +344,8 @@ class HookManager:
         if not mask.any():
             return h
         p, k = iv.params, iv.kind
+        if k == "vae_steer" and not float(p["coef"]):
+            return h
         tc = p["tc"]
         z = tc.encode(x_in[:, mask].float())
         if k == "tc_tap":
@@ -329,6 +359,12 @@ class HookManager:
             if lim:                                       # attention-sink tokens stay as they are
                 new = torch.where(x_in[:, mask].float().norm(dim=-1, keepdim=True).to(y.device) > lim, y, new)
             y = new
+        elif k == "vae_steer":                            # only what moving the latent changes: no reconstruction error is added
+            delta = (tc.decode(z + float(p["coef"]) * p["direction"].to(z.device, z.dtype)) - tc.decode(z)).to(y.device)
+            lim = tc.cfg.get("outlier_norm")
+            if lim:
+                delta = torch.where(x_in[:, mask].float().norm(dim=-1, keepdim=True).to(y.device) > lim, 0.0, delta)
+            y = y + delta
         elif k == "tc_replace":
             y = tc.decode(z, x_in[:, mask].float()).to(y.device)
         elif k == "tc_clamp":
@@ -343,7 +379,7 @@ class HookManager:
         else:
             raise ValueError(f"unknown transcoder kind {k!r}")
         h[:, mask] = y.to(h.dtype)
-        return self._restore_sink(iv, h, h_in, force=k == "vae_replace" and self.s.kind != "unet")
+        return self._restore_sink(iv, h, h_in, force=k in ("vae_replace", "vae_steer") and not self.s.has_units)
 
     def _register_mlp_io(self, layer: int, fn, site: str = "mlp_out") -> torch.utils.hooks.RemovableHandle:
         mod = self.s.module_for(layer, site)
@@ -356,6 +392,8 @@ class HookManager:
 
     def _register_tc(self, iv: Intervention) -> list:
         li, si, lo, so = tc_sites(iv.params["tc"])
+        if iv.kind == "vae_steer" and (li, si) != (lo, so):
+            raise ValueError("vae_steer needs a VAE that reads and writes the same point")
         if (li, si, lo, so) == (li, "mlp_in", li, "mlp_out") and self.s.module_for(li, si) is self.s.module_for(li, so):
             # same MLP block: one hook sees both (not so with a post-MLP norm, or OPT's fc1 -> fc2)
             return [self._register_mlp_io(iv.layer, lambda xi, h: self._apply_tc(iv, xi, h))]
@@ -454,9 +492,21 @@ class HookManager:
             fn = self._skip_part(fn, self.s.layers[layer].meta["skip_ch"])
         if site not in self.s.VIS_SITES and site not in self.s.PROJ_SITES:
             fn = self._batched(fn)
+        if self.s.has_units:
+            fn = self._one_frame(fn)
         if site in ("block_in", "res_neurons", "skip_in", "resid_pre", "attn_heads", "mlp_neurons", "mlp_in", "vis_resid_pre", "vis_mlp_in", "vis_mlp_neurons", "vis_attn_heads"):
             return mod.register_forward_pre_hook(self._pre_hook(fn), with_kwargs=True)
         return self._output_hook(mod, self._post_hook(fn))
+
+    @staticmethod
+    def _one_frame(fn):
+        """Qwen-Image's image VAE works on (B, C, 1, H, W): give fn (B, C, H, W) and put the frame back."""
+        def wrapped(h):
+            if h.dim() != 5:
+                return fn(h)
+            new = fn(h.squeeze(2))
+            return None if new is None else new.unsqueeze(2)
+        return wrapped
 
     @staticmethod
     def _skip_part(fn, k: int):
@@ -560,7 +610,7 @@ class HookManager:
         previous = masks_by_module.setdefault(mod, [])
         # Subtracting from an already rounded output can lose the entire retained signal.
         # For a standard low-precision Linear, apply all masks before rounding once.
-        if (mod.weight.dtype in (torch.bfloat16, torch.float16)
+        if isinstance(mod, StreamLinear) or (mod.weight.dtype in (torch.bfloat16, torch.float16)
                 and getattr(mod.forward, "__func__", None) is torch.nn.Linear.forward):
             previous.append((r0, r1, c0, c1, thr, inv))
             return self._masked_linear_hook(mod, previous) if len(previous) == 1 else None
@@ -603,7 +653,7 @@ class HookManager:
         """bypass: the whole decoder layer returns its own input (identity), or the attention / MLP-MoE block returns zeros (it adds
         nothing to the residual stream). The block still runs (KV cache, hooks upstream stay valid); only its output is replaced."""
         part = iv.params.get("part", "block")
-        if self.s.kind == "unet":
+        if self.s.has_units:
             return self._unet_bypass(iv.layer, part)
         mod = self.s.module_for(iv.layer, self.BYPASS_SITE[part])
 
@@ -619,11 +669,12 @@ class HookManager:
         """block = resnet and attention add nothing (the shortcut still runs); mlp = the resnet part; attn."""
         u = self.s.layers[layer]
         res = u.resnet.conv2 if hasattr(u, "resnet") else None
-        att = u.attn.to_out[0] if hasattr(u, "attn") else None
+        att = u.attn_proj if hasattr(u, "attn") else None
         mods = {"block": [res, att], "attn": [att], "mlp": [res]}[part]
         mods = [m for m in mods if m is not None]
         if not mods:
-            what = "a sampler cannot be skipped" if res is None else "it has no attention"
+            what = ("a sampler cannot be skipped" if hasattr(u, "sampler") else "only resnet and attention parts can be skipped"
+                    ) if res is None else "it has no attention"
             raise ValueError(f"cannot bypass {part} of unit {layer} ({u.meta['label']}): {what}")
         return [self._output_hook(m, self._post_hook(torch.zeros_like)) for m in mods]
 
@@ -706,7 +757,14 @@ class HookManager:
         return self._output_hook(experts_of(layer)[0], hook, with_kwargs=True)
 
     def _offset_hook(self):
-        if self.s.kind == "unet":                          # args[0] is the noisy picture, not token ids
+        if self.s.kind == "dit":                           # hidden_states are picture latents, not token ids
+            def dit_hook(module, args, kwargs):
+                emb = kwargs.get("encoder_hidden_states")
+                self._offset, self._batch, self._img = 0, 1, None
+                self._text = (emb if emb is not None else args[1]).shape[1]
+                return None
+            return dit_hook
+        if self.s.has_units:                               # args[0] is a picture or latent, not token ids
             def unet_hook(module, args, kwargs):
                 x = args[0] if args else kwargs["sample"]
                 self._offset, self._batch, self._img = 0, x.shape[0], None
@@ -743,21 +801,28 @@ class HookManager:
     @contextmanager
     def run(self, use_stack: bool = True, extra: list[Intervention] | None = None,
             capture: list[tuple[int, str]] | None = None, prompt_len: int | None = None,
-            capture_last_only: bool = False, sink=None, step: int | None = None):
+            capture_last_only: bool = False, sink=None, step: int | None = None, cond_len: int | None = None):
         """Apply the stack (+extra) and optionally capture activations.
 
         Yields a dict {(layer, site): [tensor per forward call]}; captures are taken
         AFTER the interventions at the same site (i.e. what the model actually saw).
         sink: (B,) index of each row's first real token, for left-padded batches (edits with keep_sink skip it).
         step: the denoising step; items limited to other steps are left out.
+        cond_len: this is the uncond call of a text-to-image transformer; the cond call had this many prompt tokens.
         """
         self.s.require()
         ivs = [i for i in (self.stack if use_stack else []) if i.enabled] + list(extra or [])
         ivs = [i for i in ivs if i.steps is None or step in i.steps]
-        if self.s.kind == "unet":
+        if self.s.has_units:
             other = sorted({i.kind for i in ivs if i.kind not in UNET_KINDS})
             if other:
-                raise ValueError(f"{', '.join(other)} works on language models; the loaded model is an image UNet")
+                what = "VAE" if self.s.kind == "image_vae" else "UNet"
+                raise ValueError(f"{', '.join(other)} works on language models; the loaded model is an image {what}")
+        if self.s.kind == "dit":
+            other = sorted({i.kind for i in ivs if i.kind not in DIT_KINDS})
+            if other:
+                raise ValueError(f"{', '.join(other)} does not work on a text-to-image transformer")
+        self._cond_len = cond_len
         handles = [self.s.model.register_forward_pre_hook(self._offset_hook(), with_kwargs=True)]
         self._prompt_len = prompt_len if prompt_len is not None else 10 ** 9
         self._auto_len = prompt_len is None
@@ -809,6 +874,7 @@ class HookManager:
             yield captured
         finally:
             self._sink = None
+            self._cond_len = None
             for h in handles:
                 h.remove()
                 self._own_hooks.discard(h.id)

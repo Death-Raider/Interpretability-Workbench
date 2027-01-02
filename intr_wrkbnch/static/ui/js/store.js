@@ -92,7 +92,11 @@ export function parseId(id) {
 /** Where a stack edit sits, as a short label: "L5" (language-model layer), "V5" (vision block), "proj" (the projector). Text-only models always get "L<n>". */
 export const modelKind = () => store.state.model?.kind || (store.state.model?.vlm ? 'vlm' : 'lm');
 /** Does this tool work on the loaded kind of model? ('lm' covers text and vision-language models) */
-export const kindOk = t => !t?.kinds || t.kinds.includes(['unet', 'file'].includes(modelKind()) ? modelKind() : 'lm');
+export const kindOk = t => !t?.kinds || t.kinds.includes(['unet', 'file', 'image_vae', 'dit'].includes(modelKind()) ? modelKind() : 'lm');
+/** The "layers" are named units (image UNet, image VAE). */
+export const hasUnits = s => ['unet', 'image_vae'].includes(s?.kind);
+/** A text-to-image transformer: drawn like a text model, but nothing in it reads or writes words. */
+export const isDit = s => (s?.kind ?? s?.model?.kind) === 'dit';
 export const unitOf = i => store.state.structure?.layers?.[i]?.unit;
 /** [0,1,2,5] -> '0-2,5' */
 export function stepsText(steps) {
@@ -102,7 +106,7 @@ export function stepsText(steps) {
 }
 export const stackSite = iv => iv.kind === 'expert_scale' && iv.params?.expert != null ? `expert ${iv.params.expert}` : iv.site;
 export function stackWhere(iv) {
-  if (store.state.structure?.kind === 'unet') {                              // a UNet's "layers" are named units: D1.0, M.0, U3.2
+  if (hasUnits(store.state.structure)) {                                     // a UNet's "layers" are named units: D1.0, M.0, U3.2
     const m = /^model\.layers\.(\d+)\./.exec(iv.params?.module || iv.params?.param || '');
     return (m ? [+m[1]] : [].concat(iv.layer ?? [])).map(i => unitOf(i)?.label ?? `unit ${i}`).join(',');
   }
@@ -179,7 +183,7 @@ let lastModelKey = null;
 export async function poll() {
   try {
     const s = await api('/api/status');
-    const key = s.model.loaded ? `${s.model.source}|${s.model.n_layers}${s.model.part ? `|${s.model.part}` : ''}` : 'none';
+    const key = s.model.loaded ? `${s.model.source}|${s.model.n_layers}${s.model.kind ? `|${s.model.kind}` : ''}${s.model.part ? `|${s.model.part}` : ''}` : 'none';
     store.set('model', s.model);
     if (s.restored) broughtBack(s.restored);
     if (JSON.stringify(s.stack) !== JSON.stringify(store.state.stack)) store.set('stack', s.stack);

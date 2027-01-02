@@ -5,6 +5,7 @@ import {store, poll, modelKind} from './store.js';
 import {esc, toast, confirmDialog} from './ui.js';
 import {labelPanel} from './label.js';
 import {patchSpec, showPatch} from './patchview.js';
+import {padResult} from './latentpad.js';
 
 /** Tiny markdown -> html (headings, bold, italics, code, fenced code, lists, tables, paragraphs). */
 export function md(src) {
@@ -110,6 +111,7 @@ function plotTools(div, idx, r) {
 
 /** Render a tool result ({text, table, table2, tables[], plots[], data, artifacts[], run_id, error, trace}) into el. */
 export function renderResult(r, el, labelAt) {
+  if (r.data?.kind === 'latent_map' && !r.error) return padResult(r, el);
   let h = '';
   if (r.run_id) h += `<p class="faint rx-meta">run #${esc(r.run_id)}${r.status ? ` · ${esc(r.status)}` : ''}</p>`;
   if (r.error) h += `<p class="err">${esc(r.error)}</p>` + (r.trace ? `<details><summary>trace</summary><pre>${esc(r.trace)}</pre></details>` : '');
@@ -130,7 +132,7 @@ export function renderResult(r, el, labelAt) {
   if (typeof Plotly !== 'undefined') {
     el.querySelectorAll('.rx-plot').forEach((div, i) => {
       // a plot that asks for a fixed height gets a box that tall, otherwise it spills over the plot below it
-      const h = plots[i].layout?.height; if (h) div.style.height = `${h}px`;
+      const h = plots[i].layout?.height; if (h) { div.style.height = `${h}px`; if (h < 340) div.style.minHeight = '0'; }
       const lay = darkLayout(plots[i].layout); if (!lay.colorway) lay.colorway = COLORWAY;
       Plotly.newPlot(div, plots[i].data, lay, {responsive: true, displaylogo: false});
       plotTools(div, i, r);
@@ -184,7 +186,15 @@ function carried(name, value, cls) {
  *  Any other model: the schema as it is. */
 function forKind(tool) {
   const props = tool.schema?.properties || {}, s = store.state.structure;
-  if (modelKind() !== 'unet' || s?.kind !== 'unet') return props;
+  if (modelKind() === 'dit' && tool.name === 'stack_add' && s?.sites) {       // its own sites, token positions and denoising steps
+    const out = {...props};
+    if (out.site) out.site = {...out.site, enum: Object.keys(s.sites), default: 'resid_post'};
+    if (out.layers) out.layers = {...out.layers, default: '0', description: `block 0-${s.layers.length - 1}, e.g. 14 | 20-27 | all`};
+    if (out.positions) out.positions = {...out.positions, description: 'all | text (prompt) | image (picture) | numbers: click a square of the picture to add its number'};
+    if (out.steps) out.steps = {...out.steps, only_kind: undefined, description: 'denoising steps, e.g. 6-11 (blank = all)'};
+    return out;
+  }
+  if (!['unet', 'image_vae'].includes(modelKind()) || s?.kind !== modelKind()) return props;
   if (tool.name === 'train_vae' || tool.name === 'vae_size_sweep') {
     const sites = k => ({...props[k], enum: props[k].unet_enum, default: props[k].unet_enum[0]});
     return {...props, in_site: sites('in_site'), out_site: sites('out_site')};
@@ -194,6 +204,7 @@ function forKind(tool) {
   if (out.site) out.site = {...out.site, enum: out.site.unet_enum || Object.keys(s.sites || {}), default: 'block_out', description: 'where in the unit'};
   if (out.kind?.enum) out.kind = {...out.kind, enum: out.kind.enum.filter(k => kinds.includes(k))};
   if (out.layers) out.layers = {...out.layers, default: '0', description: `unit index 0-${s.layers.length - 1}, as in the 3D view`};
+  if (out.steps && s.kind === 'image_vae') out.steps = {...out.steps, hidden: true};        // no denoising steps
   if (out.positions) out.positions = {...out.positions, description: 'all | pixels of the feature map, row × width + column, e.g. 0,1,33'};
   if (out.dims) out.dims = {...out.dims, description: 'channels, e.g. 5,99 (blank = all)'};
   return out;

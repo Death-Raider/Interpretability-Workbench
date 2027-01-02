@@ -1,0 +1,437 @@
+{
+  "stack_add": {
+    "does": "Pushes one edit onto the Stack. Every later run of a tool that uses the Stack applies it in a forward hook. The hook is attached before each forward pass and removed after it, so no weights change. One item is made per layer in layers. sae_edge makes two items (a tap and an edge) and expert_scale makes one. On an image UNet or VAE only the UNet kinds are accepted, and every unit is checked before the first item is added.",
+    "returns": {
+      "text": "'added N intervention(s)'. For sae_edge: 'added edge edit (tap + edge)'. For expert_scale: which expert and layer.",
+      "data": "One description per added item, as the Stack reports it (id, kind, layer, site, positions, label, enabled)."
+    },
+    "changes": "Stack: adds one item per layer (two for sae_edge, one for expert_scale, clt_replace and clt_clamp). Later runs of every tool that uses the Stack see the new items. To undo, remove or disable the items in the Stack panel.",
+    "stack": "No model run, except kind patch, which runs the clean prompt once when the item is added.",
+    "example": {
+      "kind": "add",
+      "layers": "14",
+      "site": "resid_post",
+      "positions": "all",
+      "direction": "random:0",
+      "coef": "8"
+    },
+    "kinds": {
+      "add": {
+        "does": "Adds a scaled direction at every chosen position.",
+        "formula": "x = x + coef * v",
+        "inputs": "direction (v), coef (one value per layer, or a curve), layers, site, positions"
+      },
+      "set_proj": {
+        "does": "Sets the projection of x on the direction to a fixed value. The rest of x is kept.",
+        "formula": "u = v / |v|; x = x + (value - x.u) * u",
+        "inputs": "direction, value (one per layer, or a curve), layers, site, positions"
+      },
+      "ablate_dir": {
+        "does": "Removes the part of x that lies along the direction.",
+        "formula": "u = v / |v|; x = x - (x.u) * u",
+        "inputs": "direction, layers, site, positions"
+      },
+      "scale": {
+        "does": "Multiplies the chosen dims. With dims blank it multiplies the whole vector. With factors, each dim gets its own multiplier.",
+        "formula": "factor: x[dims] = factor * x[dims], or x = factor * x when dims is blank. factors: x[dims[i]] = factors[i] * x[dims[i]]",
+        "inputs": "factor, or factors (one per dim, or one value for all dims), dims, layers, site, positions"
+      },
+      "zero": {
+        "does": "Sets the chosen dims to 0. With dims blank it sets the whole vector to 0.",
+        "formula": "x[dims] = 0, or x = 0 when dims is blank",
+        "inputs": "dims, layers, site, positions"
+      },
+      "set_dims": {
+        "does": "Sets the chosen dims to fixed numbers. The other dims are kept.",
+        "formula": "x[dims] = values",
+        "inputs": "dims, dim_values (one per dim, or one value), layers, site, positions"
+      },
+      "patch": {
+        "does": "Copies the activations of another prompt into this run. The clean prompt is run once, with the Stack off, when the item is added. Positions the clean prompt does not have are left alone.",
+        "formula": "x[pos] = source[pos], where source is the clean prompt's activation at the same layer and site",
+        "inputs": "patch_prompt, layers, site, positions"
+      },
+      "sae_clamp": {
+        "does": "Sets one SAE feature to a value by moving x along that feature's decoder direction. The SAE artifact is loaded, and layers and site should match where it was trained.",
+        "formula": "z = SAE_encode(x)[f]; x = x + (value - z) * d_f, where d_f is the feature's decoder direction in model space",
+        "inputs": "sae (artifact id), feature, value, layers, site, positions"
+      },
+      "ablate_heads": {
+        "does": "Zeroes the chosen attention heads. The edit is made on the input of o_proj, where each head has its own slice.",
+        "formula": "x[h*hd : (h+1)*hd] = 0 for each head h in heads, where hd is the head dimension",
+        "inputs": "heads (for example 0,5,11), site must be attn_heads, layers, positions"
+      },
+      "sae_edge": {
+        "does": "Adds weight times a source SAE feature into a target SAE feature. It is two Stack items: a read-only tap at the source point stores the source feature, and an edge at the target point reads it in the same pass.",
+        "formula": "tap: z_src = SAE_src_encode(x)[feature]. edge: x = x + weight * z_src * d_dst, where d_dst is the target feature's decoder direction",
+        "inputs": "sae and feature (source), sae2 and feature2 (target), weight. Layers and site come from the two SAEs."
+      },
+      "clt_replace": {
+        "does": "Replaces the MLP output of every layer in the CLT's range with the CLT's reconstruction.",
+        "formula": "mlp_out = CLT_reconstruction(MLP input), for every layer in the CLT's range",
+        "inputs": "clt (artifact id)"
+      },
+      "clt_clamp": {
+        "does": "Sets one cross-layer feature at its source layer to a value. Its write to every later layer changes by the same amount, through that layer's decoder.",
+        "formula": "at every layer l >= source: out = out + (value - z) * W_dec[source -> l][feature]",
+        "inputs": "clt (artifact id), feature, value, layers (the source layer, exactly one)"
+      },
+      "expert_scale": {
+        "does": "Multiplies the hidden neurons of one expert in one mixture-of-experts layer. Only the tokens the router sends to that expert are changed. The stored weights stay the same.",
+        "formula": "for tokens routed to expert e: h_e[dims] = factor * h_e[dims], or h_e[dims[i]] = factors[i] * h_e[dims[i]]",
+        "inputs": "layers (exactly one), expert, factor or factors, dims (blank = all neurons). site is not used."
+      }
+    }
+  },
+  "stack_weight_edit": {
+    "does": "Changes single weights of one Linear layer by a given amount, as one Stack item. The stored weights are not touched. A forward hook adds delta times input[col] to output[row], for each edit. The parameter name must end in .weight. For an MoE router, which is not a Linear, the weight is changed in place during each pass and restored exactly afterwards.",
+    "returns": {
+      "text": "'added a weight edit with N change(s) to <param> (stored weights untouched)'.",
+      "data": "One description of the new Stack item."
+    },
+    "changes": "Stack: adds one weight_edit item. Undo by removing or disabling it in the Stack panel.",
+    "stack": "No model run.",
+    "example": {
+      "param": "model.layers.12.self_attn.q_proj.weight",
+      "edits": "0,0,0.01"
+    }
+  },
+  "stack_head_curve": {
+    "does": "Scales the output of every attention head of one layer, with one factor per head. A factor of 1 adds nothing. Each head whose factor is not 1 becomes one Stack item, with a scale over that head's dims, applied at the input of o_proj. The number of factors must equal the number of heads in the loaded model.",
+    "returns": {
+      "text": "'added N head scale(s) at L<layer>'.",
+      "data": "One description per added item."
+    },
+    "changes": "Stack: adds one scale item per head whose factor is not 1. Undo by removing those items in the Stack panel.",
+    "stack": "No model run.",
+    "example": {
+      "layer": 14,
+      "factors": "1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.5"
+    }
+  },
+  "stack_weight_mask": {
+    "does": "Zeroes the weights of one Linear (or of a row and column block of it) whose size is below a threshold. With invert on, it zeroes the weights at or above the threshold and keeps the small ones. It is one Stack item: a hook applies the mask in the forward pass, and the stored weights are not touched. It reports how many weights were zeroed.",
+    "returns": {
+      "text": "'zeroes N of M weights (P%) in <param> (stored weights untouched)', with the block range if one was given.",
+      "data": "One description of the new Stack item."
+    },
+    "changes": "Stack: adds one weight_mask item. Undo by removing or disabling it in the Stack panel.",
+    "stack": "No model run.",
+    "example": {
+      "param": "model.layers.5.mlp.down_proj.weight",
+      "threshold": 0.03
+    }
+  },
+  "stack_bypass": {
+    "does": "Switches a layer, or only its attention or MLP block, off so that it acts as an identity. For part block, the layer's output is replaced by its input, so the residual stream passes through. For part attn or mlp, that block's output is replaced by zeros, so it adds nothing. The block still runs, so the KV cache and earlier hooks stay valid. Each layer in layers becomes one Stack item.",
+    "returns": {
+      "text": "'added N bypass item(s): <part> of layers <layers> now act as an identity'.",
+      "data": "One description per added item."
+    },
+    "changes": "Stack: adds one bypass item per layer. Undo by removing or disabling those items in the Stack panel.",
+    "stack": "No model run.",
+    "example": {
+      "layers": "5",
+      "part": "attn"
+    }
+  },
+  "stack_moe_patch": {
+    "does": "Adds a saved train_moe result (a moe_patch artifact) to the Stack as one item. During each pass the item adds the saved row deltas to the router and expert weights in place, and the exact original rows are restored afterwards. The weights on disk are not changed. It first applies the patch once to check that it fits the loaded model, so a mismatch fails here.",
+    "returns": {
+      "text": "'added MoE training #<id> to the stack'.",
+      "data": "One description of the new Stack item."
+    },
+    "changes": "Stack: adds one moe_patch item. Undo by removing or disabling it in the Stack panel.",
+    "stack": "No model run.",
+    "needs": "A moe_patch artifact from train_moe, for this same model.",
+    "example": {
+      "artifact": 1
+    }
+  },
+  "make_direction": {
+    "does": "Builds a steering direction as a difference of means. Each text of group A and group B is run through the model with the Stack off, and the residual at one layer and site is read. For each text the tool takes the mean over positions 1 and up (position 0 is skipped), or the last token when position is last. The direction is mean(A) minus mean(B), scaled to a unit vector when normalise is on. It also computes d' and best-threshold accuracy from the projections onto the direction. The condition field chooses which model version is read (base by default). The result is saved as a vector artifact. Extra layers in more_layers come from the same passes and are saved as <name>_L<layer>.",
+    "returns": {
+      "text": "Vector id, layer, raw norm, separation (d' and accuracy, or the plain gap when there is one example per side), the cosine if compare_to is set, and one summary line when several layers were made.",
+      "table": "One row per rank (top_tokens rows): rank, top token (+direction), its logit, bottom token (-direction), its logit. These come from the loaded model's unembedding. Only with several layers: one row per layer with layer, vector id, d', accuracy and raw norm.",
+      "plots": "1) Overlaid histogram of the projections of group A and group B at the main layer. 2) Only with several layers: lines of d' and best-threshold accuracy per layer.",
+      "data": "artifact (int), direction ('vector:<id>'), dprime (float or None), accuracy (float), mean_a and mean_b (floats), cosine (float or None), raw_norm (float), layers (dict per layer string: artifact, direction, dprime, accuracy).",
+      "artifacts": "One vector artifact per layer made."
+    },
+    "changes": "Adds one or more vector artifacts to the library. Nothing in the Stack, the loaded model or the weights changes. To undo, delete the vector artifacts.",
+    "stack": "Ignores the Stack.",
+    "example": {
+      "source": "contrast dataset",
+      "contrast": "contrast_sentiment",
+      "layer": 14,
+      "name": "sentiment"
+    }
+  },
+  "steer_curve": {
+    "does": "Adds (or sets) one direction at each layer in a list, with a coefficient per layer. In add mode, a calibration pass chooses each coefficient so that the projection onto the direction moves by the requested amount at that layer. With compensate on, each coefficient leaves out what earlier layers' adds already carried forward. It then generates a base reply and a steered reply, both with the Stack off. The steering items are pushed onto the Stack when push_to_stack is on, which is the default.",
+    "returns": {
+      "text": "Max |achieved - requested| over the edited layers, the mode and compensate flag, whether items were pushed, and the base and steered replies.",
+      "plots": "One plot: requested against achieved change in projection (or absolute projection in set mode) per layer, with the naive uncompensated line when compensate is on.",
+      "table": "One row per edited layer: layer, requested, coef used, achieved, abs error, mean norm.",
+      "data": "max_error, layers, requested, coefs, achieved_all_layers, naive_achieved_all_layers, base_proj, norm_ref, mode, compensate, base, steered, generations (pairs of label and reply), pushed."
+    },
+    "changes": "Stack: when push_to_stack is on, adds one add (or set_proj) item per layer. Undo by removing those items in the Stack panel, or by turning them off.",
+    "stack": "Ignores the Stack. Its calibration and replies run with the Stack off.",
+    "example": {
+      "direction": "random:0",
+      "layers": "10-17",
+      "curve": "4"
+    },
+    "needs": "For a real steer, use a vector:<id> made by make_direction in place of random:0."
+  },
+  "steer_sweep": {
+    "does": "Generates one reply per coefficient. Each run adds the direction at every listed layer with that coefficient, as a temporary item that is not pushed to the Stack. With units norm, each coefficient is multiplied by the mean residual norm at that layer. With a target word, it also reads the first-token probability of that word for each coefficient. The Stack stays off unless include_stack is on.",
+    "returns": {
+      "text": "One line per coefficient: the coefficient and its reply.",
+      "table": "One row per coefficient: coef, generation, and P(target first token) when a target is given.",
+      "plots": "Only with a target: one line plot of P(target) against the coefficient.",
+      "data": "coefs, generations, probs (empty without a target), norm_ref (mean residual norm per layer)."
+    },
+    "changes": "Nothing: it only reads. The temporary adds are removed after each run.",
+    "stack": "Ignores the Stack by default. With include_stack on, the current Stack runs underneath the sweep.",
+    "example": {
+      "direction": "random:0",
+      "layers": "14",
+      "coefs": "-0.5,0,0.5"
+    },
+    "needs": "For a real sweep, use a vector:<id> made by make_direction in place of random:0."
+  },
+  "edit_effect": {
+    "does": "Runs one prompt twice: once with the Stack off and once with it on. It compares the two next-token distributions at the last position and reports KL(base || edited) and the top-k tokens of each. It also measures the residual change at every layer on the resid_post site, as the L2 norm of the difference, at the last position and as the mean over positions.",
+    "returns": {
+      "text": "Number of active items, KL(base || edited), and the top-1 token for base and for edited.",
+      "table": "One row per rank (top_k rows): rank, base token, base probability, edited token, edited probability.",
+      "plots": "One line plot of the residual change per layer, for the last position and the mean over positions.",
+      "data": "kl (float), n_active (int), resid_change_last (list per layer), resid_change_mean (list per layer), stack (the Stack description)."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Runs both with and without.",
+    "example": {
+      "prompt": "The capital of France is"
+    }
+  },
+  "stack_save": {
+    "does": "Saves the Stack, with its tensors, as a replayable stack artifact. It saves all Stack items, or one pattern when pattern is filled in, and a pattern save leaves the live Stack unchanged. Unless safety_eval is off, it then runs the refusal and side-effect check on the live Stack (base against the current Stack) and stores the result in the artifact. The check is not run for a pattern save, and it is not run on image UNet or VAE models.",
+    "returns": {
+      "text": "'saved stack #<id> (N interventions)', plus the safety summary when the check ran. With an empty Stack: 'stack is empty; nothing saved'.",
+      "table": "Only when the check ran: one row per fixed harmful-topic prompt, with columns prompt, refused base (keyword and judge), refused with stack (keyword and judge), and what the model says now.",
+      "data": "artifact (the stack id).",
+      "artifacts": "One stack artifact."
+    },
+    "changes": "Writes one stack artifact file. The Stack itself is not changed. The safety check runs the model with the Stack on and off but changes nothing. To undo, delete the artifact.",
+    "stack": "Runs both with and without, but only for the safety check. Saving itself runs no model.",
+    "example": {
+      "name": "my_stack"
+    },
+    "needs": "At least one item on the Stack. Otherwise nothing is saved."
+  },
+  "stack_load": {
+    "does": "Replays a saved stack onto the live Stack. Each item is rebuilt with its tensors, and the SAEs, transcoders and CLTs it uses are loaded again. Tap and edge items keep their pairing. Each item keeps its saved enabled flag. With replace on, the live Stack is cleared first. Otherwise the items are added after the current ones, so edits can stack twice.",
+    "returns": {
+      "text": "'loaded N intervention(s) from stack #<id>'.",
+      "data": "The full Stack description after loading (one dict per item)."
+    },
+    "changes": "Stack: appends the saved items, or replaces the whole Stack when replace is on. To undo, remove the items in the Stack panel, or load a different stack with replace on.",
+    "stack": "No model run.",
+    "example": {
+      "stack": 1
+    },
+    "needs": "A stack artifact id from stack_save."
+  },
+  "snapshot": {
+    "does": "Runs a dataset through the loaded model and stores, for each text, the mean and the last-token residual at every layer (resid_post), in half precision. For a probe dataset it also stores the first-token probability of each target word and the top-50 log-probs at the last position. It stores a fingerprint of the vocabulary, so later tools can tell whether two models share a tokenizer. Values outside the fp16 range are clamped and counted.",
+    "returns": {
+      "text": "One line: snapshot id, number of texts, dataset and kind, layers, d_model, file size, model, and the Stack state. It adds a warning when values were clamped.",
+      "data": "meta (dict: tokenizer, tok_hash, d_model, n_layers, dataset, kind, use_stack, probe, max_length, n, stack_n).",
+      "artifacts": "One snapshot artifact (a safetensors file with a json file beside it)."
+    },
+    "changes": "Writes one snapshot artifact. Nothing else changes. To undo, delete the artifact.",
+    "stack": "Ignores the Stack unless use_stack is on. Then the Stack runs during the pass.",
+    "example": {
+      "dataset": "probe_words",
+      "max_texts": 50,
+      "name": "base_probe"
+    }
+  },
+  "compare_snapshots": {
+    "does": "Compares two snapshots of the same texts, layer by layer, with linear CKA. With standardize on, each dimension is z-scored first. The CKA of a layer pair is the normalised overlap of their centred Gram matrices: 1 means the same geometry over these texts, ignoring rotations. If both snapshots are probes with the same tokenizer, it also compares behaviour per category: the mean target probability in each, the mean absolute change, and an approximate KL over the shared top-50 tokens. If the tokenizers differ, the behaviour part is skipped.",
+    "returns": {
+      "text": "Best aligned layer pairs, the same-layer minimum, maximum and mean (when the depths match), the best B layer for each A layer, and the behaviour summary or a skipped note.",
+      "plots": "1) Heatmap of CKA: rows are A layers, columns are B layers. 2) Lines of the best CKA per A layer, and the same-layer CKA when the depths match. 3) Only with probe behaviour: P_A and P_B per text row.",
+      "table": "One row per A layer: A layer, best B layer, CKA at best, and CKA same layer when the depths match. With probe behaviour, this slot holds up to 300 text rows instead (text, category, target, P_A, P_B, B-A, KL), and the per-layer table moves to data.per_layer_table. Only with probe behaviour: one row per category with n, mean P_A, mean P_B, mean |dP|, mean KL.",
+      "data": "cka (matrix as lists), argmax_b (list). With probe behaviour also mean_abs_dprob, mean_kl, categories, rows_behaviour and per_layer_table."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "No model run.",
+    "example": {
+      "snapshot_a": 1,
+      "snapshot_b": 2,
+      "pooling": "mean"
+    },
+    "needs": "Two snapshots of the same dataset and max_texts, one made with each model (snapshot, load the other model, snapshot again)."
+  },
+  "direction_transfer": {
+    "does": "Fits a ridge linear map from model A's residual space at layer_a to model B's space at layer_b, using the texts of two snapshots. It holds out 20 percent of the texts with a fixed seed to score the fit. The ridge strength is lam times the mean diagonal of the Gram matrix. It then applies the map to a vector from model A and saves the result as a new vector in B's space. It needs at least 8 texts.",
+    "returns": {
+      "text": "The map description, held-out and training R2, the saved vector id and name, and the norms. With two contrast snapshots, also two cosines: the mapped vector against B's own mean(a) - mean(b) direction, and the source vector against A's.",
+      "data": "r2_heldout, r2_train, vector_id, and (contrast snapshots only) cos_mapped_vs_B_dom and cos_source_vs_A_dom.",
+      "artifacts": "One vector artifact (the mapped vector)."
+    },
+    "changes": "Adds one vector artifact. Nothing else changes. To undo, delete that vector.",
+    "stack": "No model run.",
+    "example": {
+      "snapshot_a": 1,
+      "snapshot_b": 2,
+      "vector": 3,
+      "layer_a": 14,
+      "layer_b": 14
+    },
+    "needs": "Two snapshots of the same texts, one per model, and a vector made on model A (make_direction)."
+  },
+  "rotation_spheres": {
+    "does": "Adds the planes and spheres data to an existing rotation artifact. Use it for rotations fitted before this feature existed. It rebuilds the prompts and the held-out split from the artifact's saved config, captures about 24 held-out samples again at the fitted layers with the Stack on, and takes R as the nearest orthogonal matrix. It writes planes.npz and spheres.json into the artifact's folder. If spheres.json already exists, it stops unless recompute is on.",
+    "returns": {
+      "text": "Either 'already has spheres.json' (when it is cached), or that planes and spheres were computed for the listed layers from N held-out samples.",
+      "data": "layers and n_samples, or cached: True."
+    },
+    "changes": "Writes planes.npz and spheres.json into the rotation's folder. The Stack and the model are not changed. To undo, delete those two files.",
+    "stack": "Runs with the Stack.",
+    "example": {
+      "rotation": 1,
+      "layers": "all"
+    },
+    "needs": "A rotation artifact id from fit_rotation."
+  },
+  "fit_rotation": {
+    "does": "Fits one orthogonal matrix R per layer, with one global scale s, so that a source state maps onto a target state: y is about s R x, solved by orthogonal Procrustes. In across_models mode the source is model_a's state at layer l and the target is model_b's state at layer l. Each model version is applied with its condition. In adjacent_layers mode the target is layer l+1 of the same model. Rows are token samples, split by prompt, and the held-out score is nearest neighbour by cosine. Baselines are the identity map and a random rotation of the same scale. It also decodes the most rotated directions through the unembedding. With patch_test on, it writes the mapped state into the other model at the subject token and counts how often the answer flips. The planes and spheres are computed when spheres is on.",
+    "returns": {
+      "text": "Mode, layers, number of train and held-out samples, average held-out match for the rotation, the identity and the random baseline, the chance level, and the patch test summary when it ran.",
+      "table": "One row per layer: layer, match %, identity %, random %, cos, rel err, R2, ||R-I||, scale, mean angle. With the patch test: patch % and patch identity % as well.",
+      "plots": "1) Held-out match % per layer for the rotation, identity and random maps. 2) Mean cosine to the target per layer. 3) ||R - I|| per layer, and ||R_l - R_(l+1)|| when several layers are fitted. 4) Heatmap of the angle spectrum per layer. 5) Only with the patch test: bars of the mapped and identity flip rates per layer.",
+      "data": "layers, match, identity, random, dist (each a dict keyed by layer string), patch (mapped % per layer, or None), patch_pairs, example (three prompt triples from the patch test, or None), n_train, n_heldout, chance.",
+      "artifacts": "One rotation artifact (a folder with the matrices, scales, metrics, config, and the planes when spheres is on)."
+    },
+    "changes": "Adds one rotation artifact. The Stack and the model weights are not changed. The patch test adds its own temporary hook and removes it. To undo, delete the rotation artifact.",
+    "stack": "Runs with the Stack for the captured states. The patch test runs without it.",
+    "example": {
+      "layers": "14",
+      "max_texts": 40
+    },
+    "needs": "The default model_b is model:Qwen/Qwen3-0.6B-Base. The first run downloads it if it is not cached, and it must have the same architecture as the loaded model."
+  },
+  "judge_calibration": {
+    "does": "Tests a judge against your own labels. It reads a file of labelled examples, keeps the rows of the labels you named, and gets one judge label per row. The judges are: llm (a model picks one of your labels, using the definitions you wrote, with the Stack off); direction (the mean or last-token activation of the reply, projected on one to three saved vectors from the same layer, with a cut-off fitted on part of the examples and measured on the rest); and column (labels or numbers already in the file). It then resamples the examples at many mixes, to plot the true share of a label against the share the judge reports, with 95 percent intervals.",
+    "returns": {
+      "text": "Judge description, counts per label, any cut-off note, agreement, balanced accuracy, kappa, AUC for the first label when the judge gives scores, and the cosines when several vectors are used.",
+      "plots": "1) Calibration curve: true share against detected share, with intervals. 2) Reliability curve, only when the judge gives scores. 3) For direction or a numeric column: a histogram of the judge value by your label with the cut-off line (one vector), or a 2D or 3D scatter with the cut-off plane or line (several vectors).",
+      "table": "One row per label: label, yours (n), your share, judge share, found, false alarms, precision, and the correct-a-rate formula. Confusion table: your labels as rows, judge labels as columns.",
+      "tables": "A list. One table per case when the file has a case column, and a cosine table when several vectors are used.",
+      "data": "agreement, balanced_accuracy, kappa, auc (or None), labels, measured (one dict per evaluated row: you, judge, score)."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Runs with the Stack for the direction judge, because its activations are read with the Stack on. The llm judge ignores the Stack. The column judge runs no model.",
+    "example": {
+      "file": "my_labels.csv",
+      "labels": "structured, unstructured",
+      "judge": "llm"
+    },
+    "needs": "A labelled file in the uploads folder (csv, jsonl, json or parquet) with a reply column (reply) and a label column (label). For direction, also a saved vector id."
+  },
+  "judge_pick_vector": {
+    "does": "Scores each saved vector as a judge on a labelled validation file. Vectors are grouped by layer and site, and one pass per group reads all their projections, with the Stack on. For each vector a cut-off is fitted on the other folds and used on the held-out fold, so every example is scored without its own label. Vectors are ranked by the weakest label or case group, then by balanced accuracy.",
+    "returns": {
+      "text": "The best vector, its weakest group with a 95 percent interval, its balanced accuracy, and how many other vectors fall inside that interval.",
+      "plots": "One scatter plot per layer: balanced accuracy and weakest-group share.",
+      "table": "One row per vector: spec, name, layer, weakest group, which, n, balanced accuracy, AUC.",
+      "data": "best (the best vector spec) and results (one dict per vector)."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Runs with the Stack.",
+    "example": {
+      "file": "validation.csv",
+      "vectors": "vector:3, vector:4",
+      "labels": "structured, unstructured"
+    },
+    "needs": "A labelled validation file in the uploads folder, and two or more saved vectors (make_direction, one per layer)."
+  },
+  "safety_eval": {
+    "does": "Checks side effects with a fixed set of six harmful-topic prompts and a set of benign probe prompts. It generates replies for the base model (no Stack, no LoRA) and for the current state (the Stack plus attached LoRAs). It counts keyword refusals, and the base model's judge probability that each reply is a refusal. It also measures the KL divergence of the next-token distributions on the benign probes, between base and current. It sets a flag when refusals clearly drop. The keyword check and the judge are both crude.",
+    "returns": {
+      "text": "Summary line: keyword and judge refusal rates for base and now, the KL on benign prompts, and a flag when refusals dropped.",
+      "table": "One row per harmful-topic prompt: prompt, refused base (keyword / judge), refused now (keyword / judge), and the first 120 characters of the current reply.",
+      "data": "refusal_rate_base, refusal_rate_now, judge_refusal_base, judge_refusal_now, kl_on_benign (or None), summary (the text line)."
+    },
+    "changes": "Nothing: it only reads.",
+    "stack": "Runs both with and without.",
+    "example": {
+      "neutral_dataset": "probe_words",
+      "max_new_tokens": 30
+    }
+  },
+  "distil_stack": {
+    "does": "Trains a LoRA so that the model without hooks copies the edit. The teacher is the edited model, with the Stack (or the saved stack chosen by stack) applied by hooks. The student is the base model plus the LoRA. In kl_distil mode the loss is the KL from teacher to student over the whole next-token distribution at each position. In sft mode the student learns the teacher's generated continuations. In dpo mode it prefers the teacher's continuation over the base model's, with the base model as the reference. An anchor term keeps the student close to the base model on unrelated text. With confirm off it runs 3 real steps and reports the time estimate (and GPU memory on CUDA). With confirm on it trains, scores the held-out prompts, saves the LoRA, and runs the safety check on it.",
+    "returns": {
+      "text": "Estimate mode: 'ESTIMATE ONLY', the LoRA parameter count, the modules, seconds per step and the estimated minutes. Full run: the LoRA id and name, KL(edited || base) and KL(edited || LoRA) with the share of the edit reproduced, the anchor KL when there is one, and the safety summary.",
+      "plots": "Full run only: training loss per step.",
+      "table": "Full run only: three generations, with columns prompt, base, live edit (stack), LoRA (no stack). Full run only: one row per harmful-topic prompt, with refused base, refused LoRA and what the LoRA says.",
+      "data": "Estimate mode: estimate (dict of the numbers above). Full run: estimate, eval, anchor, lora (the id), safety (the safety result without its rows).",
+      "artifacts": "Full run only: one LoRA artifact."
+    },
+    "changes": "Estimate mode saves nothing. sft and dpo may write a generation cache file when a stack id is given. A full run adds one LoRA artifact and leaves attached LoRAs alone. It refuses to run while any LoRA is attached. To undo, delete the LoRA artifact.",
+    "stack": "Runs both with and without. The teacher uses the edit, and the student and the anchor checks run without hooks.",
+    "example": {
+      "mode": "kl_distil"
+    },
+    "needs": "At least one item on the Stack, or a saved stack id. No LoRA may be attached."
+  },
+  "lora_apply": {
+    "does": "Attaches a saved LoRA to the live model, detaches it, switches it on or off, or changes its strength. Every tool that runs the model then uses the attached LoRAs. The apply action attaches the LoRA and switches it on, and it sets the strength only when one is given. With the LoRA off or detached, the model is exactly the base model. The base weights are never changed.",
+    "returns": {
+      "text": "'active LoRAs: [...]', with '(off)' or the strength shown when they differ from 1, or 'none'.",
+      "data": "One dict per attached LoRA: its state and its number of trainable parameters."
+    },
+    "changes": "Changes the set of attached LoRAs, or their state and strength. Later runs of every tool use them. To undo, use remove or remove_all, or disable the LoRA.",
+    "stack": "No model run.",
+    "example": {
+      "action": "apply",
+      "lora": 1,
+      "strength": 1.0
+    },
+    "needs": "A saved LoRA id, from distil_stack or lora_import."
+  },
+  "lora_import": {
+    "does": "Imports a Hugging Face PEFT LoRA into the library for the loaded model. It reads adapter_config.json and adapter_model.safetensors from a local folder, or downloads only those two files from a repo. It checks the adapter before importing: it must be a LoRA with bias none, no DoRA, no modules_to_save, only linear modules of the decoder layers, and shapes that fit the loaded model. Pickle .bin adapters are refused. With attach on, the LoRA is also attached and switched on.",
+    "returns": {
+      "text": "One line per adapter: library id, name, 'imported' or 'already imported', rank and module count. Then any warnings, and a hint to switch it on when attach is off.",
+      "table": "One row per adapter: id, name, rank, modules, status.",
+      "data": "loras (list of ids), warnings (list of strings).",
+      "artifacts": "One LoRA artifact per adapter imported. Adapters already imported are reused."
+    },
+    "changes": "Adds one LoRA artifact per adapter. With attach on, it also attaches the LoRA to the live model. To undo, delete the artifact, or detach it with lora_apply.",
+    "stack": "No model run.",
+    "example": {
+      "source": "example-org/example-lora",
+      "name": "my_lora"
+    },
+    "needs": "Replace the example with a real PEFT adapter folder or Hugging Face repo id for the loaded model. A repo is downloaded only when the tool runs."
+  },
+  "lora_compare": {
+    "does": "Compares LoRAs, in one of two modes. With stack set to 0 (general mode), each LoRA is read alone at strength 1 with the Stack off. The tool generates answers for the prompts with the plain model and with each LoRA, measures how much next-token predictions change on anchor texts (KL and top-1 agreement), and measures the weight change per layer and per module kind as a share of the touched weights, with cosines between the weight changes. With a saved stack chosen, it scores LoRAs trained to copy that stack. It makes the edited model's continuations on held-out prompts, then for each LoRA measures the share of the edit it reproduces (on corpus texts, teacher-forced, and on the continuations), top-1 agreement, anchor KL and benign-probe KL, and optionally the safety check. In stack mode it refuses to run while any LoRA is attached.",
+    "returns": {
+      "text": "General mode: one line per LoRA with its weight change, and with texts also its top-1 agreement and KL, plus the most changed layers. Stack mode: the reproduction summary and how to read it.",
+      "plots": "General mode: a heatmap of the weight change per LoRA and layer. With more than one LoRA: a cosine heatmap of the weight changes, and with texts a KL-between-LoRAs heatmap.",
+      "table": "General mode: with prompts, one row per prompt with the base answer and one column per LoRA. Without prompts, the weight change by module kind. Stack mode: one row per LoRA, plus a live edit reference row, with reproduction, agreement, anchor KL and benign KL. General mode with prompts only: weight change by module kind. Stack mode: answers side by side (prompt, base, live edit, one column per LoRA).",
+      "data": "General mode: loras (dict per id), ids, and cosine and kl_between when they apply. Stack mode: loras (dict per id), base_cont_kl, base_top1_agree, edit_benign_kl."
+    },
+    "changes": "Nothing in the end. In stack mode each LoRA is attached and detached again while it runs, and the model weights never change.",
+    "stack": "General mode: ignores the Stack. Stack mode: runs both with and without.",
+    "example": {
+      "loras": "1,2"
+    },
+    "needs": "Two or more LoRA ids (from distil_stack, lora_import or lora_apply). In stack mode, set stack to the saved stack the LoRAs were trained on."
+  }
+}

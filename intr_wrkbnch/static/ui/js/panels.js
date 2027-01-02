@@ -150,6 +150,10 @@ function modelBody(m) {
   if (!m?.loaded) return '<p class="empty">no model loaded</p>';
   const kv = m.kind === 'file' ? [['file', fileName(m.source)], ['kind', m.file_kind], ['arch', m.arch], ['blocks', m.n_layers], ['size', m.size_gb != null ? `${m.size_gb} GB` : null],
     ['format', formatList(m.formats).join(', ')], ['run', 'view only']]
+    : m.kind === 'dit' ? [['source', shortModel(m.source)], ['kind', 'text to image'], ['blocks', m.n_layers], ['d_model', m.d_model], ['heads', m.n_heads], ['on the GPU', m.blocks_on_gpu == null ? null : `${m.blocks_on_gpu} blocks`],
+    ['text encoder', m.text_encoder], ['VAE', m.vae], ['params', m.params_M != null ? `${m.params_M} M` : null], ['device', m.device], ['dtype', m.dtype]]
+    : m.kind === 'image_vae' ? [['source', shortModel(m.source)], ['class', m.class], ['kind', 'image VAE'], ['blocks', m.n_layers], ['latent', `${m.latent_channels} channels`], ['channels', `up to ${m.d_model}`],
+    ['params', m.params_M != null ? `${m.params_M} M` : null], ['device', m.device], ['dtype', m.dtype]]
     : m.kind === 'unet' ? [['source', shortModel(m.source)], ['class', m.class], ['units', m.n_layers], ['channels', `up to ${m.d_model}`], ['picture', `${[m.sample_size].flat()[0]} px · ${m.in_channels} ch`],
     ['scheduler', m.scheduler], ['params', m.params_M != null ? `${m.params_M} M` : null], ['device', m.device], ['dtype', m.dtype]]
     : [['source', shortModel(m.source)], ['class', m.class], ['layers', m.n_layers], ['d_model', m.d_model], ['heads', `${m.n_heads} (${m.n_kv_heads} kv)`],

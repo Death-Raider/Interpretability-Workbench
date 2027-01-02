@@ -4,6 +4,59 @@ All notable changes to this project are written here. The format follows [Keep a
 
 ## [Unreleased]
 
+## [1.4.0] - 2027-01-02
+
+Run a text-to-image transformer, Qwen-Image 2.1, from single model files, and look inside it while it paints. Other models behave as before. See `docs/TEXT_TO_IMAGE.md`.
+
+### Added
+
+- `load_model` with `run` loads a Qwen-Image 2.1 file (GGUF or safetensors) and finds its text encoder and VAE. Weights stay compressed in RAM and are unpacked on the GPU when used, so it fits in 4 GB.
+- New tools: `text_to_image`, `dit_step_lens`, `word_maps`, `dit_block_scan`.
+- A 3D view with the prompt's words, the picture at every step, the picture the model is heading for, and a map of what each block adds.
+- Stack edits, weight edits and masks, bypass, and saved Stacks work on the blocks, in all steps or some. Positions `text` and `image` choose the prompt or the picture.
+- With edits in the Stack, the picture without them is made too.
+- The button on an opened file says "Run this model" and names a part that is missing.
+
+### Not yet
+
+Training SAEs, VAEs and transcoders on these blocks, patching between runs, and sizes above 512 px.
+
+## [1.3.2] - 2027-01-01
+
+Steering through the latent of a VAE, always next to a plain steering vector, and a comparison of VAE, PCA, SAE and transcoder. See `docs/VAE.md`.
+
+### Added
+
+- **Latent pad** (`latent_map`, `latent_pick`): a map to steer through a VAE latent, with the next word at every spot, next to plain steering of the same size of change. On vision-language models the picture can be part of the prompt.
+- `vae_steer`: steer along a contrast inside the latent, next to a plain steering vector of the same size of change. Stack edit `vae_steer`.
+- `compare_coders`: put a VAE, PCA, an SAE and a transcoder at the same point and compare what the model loses.
+
+### Fixed
+
+- Scrolling a form with the mouse wheel no longer changes the number in the focused box.
+
+## [1.3.1] - 2027-01-01
+
+Run the VAE of an image model: picture, latent, picture. Other models behave as before. See `docs/IMAGE_VAE.md`.
+
+### Added
+
+- `load_model` runs `AutoencoderKL`, Flux2 and Qwen-Image 2.1 VAEs from a `diffusers` folder or repo, or from one `.safetensors` file with the new option `run`. Without it a file still opens view-only.
+- New tools: `encode_picture`, `latent_edit`, `latent_blend`, `latent_channels`, `image_vae_scan`.
+- Stack edits, weight edits and masks, bypass, and saved Stacks work on the blocks of an image VAE.
+- A 3D view of the whole path, with one tile per latent channel.
+- A "Run this VAE" button next to "view only" when the opened file is an image VAE.
+- `docs/TOOLS.md`: every tool with its inputs, outputs, effect on other tools, and how to run it in the app and in code.
+
+### Fixed
+
+- Small result pictures no longer leave a tall empty box under them.
+- Mistakes in the in-app help of several tools, for example `distil_stack`, `occlusion_scan` and `crosscoder_features`.
+
+### Not yet
+
+Video and audio VAEs, and training an SAE or a VAE on the blocks of an image VAE.
+
 ## [1.3.0] - 2027-01-01
 
 A small variational autoencoder trained on any one point of the model, to see how few numbers that point needs. It is not an SAE: its latents are not readable features. See `docs/VAE.md`.
@@ -169,7 +222,10 @@ First release, on PyPI as `interpretability-workbench`.
 - Verification against TransformerLens on Qwen3-0.6B: 48 of 48 comparisons within tolerance ([docs/VERIFICATION.md](docs/VERIFICATION.md)).
 - The in-app Learning tab with lessons, and guides for every tool.
 
-[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.3.2...v1.4.0
+[1.3.2]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.3.1...v1.3.2
+[1.3.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/Death-Raider/Interpretability-Workbench/compare/v1.1.1...v1.2.0

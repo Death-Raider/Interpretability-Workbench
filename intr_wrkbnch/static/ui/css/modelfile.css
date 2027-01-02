@@ -1,7 +1,10 @@
 /* Model files opened view-only (js/modelfile.js): the top bar mark, the Part menu, the library section and inspector lists. */
 .model-btn.file { max-width: 30ch; min-width: 0; }
 #view-only { white-space: nowrap; color: var(--text-2); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; font-size: var(--fs-xs); }
-#view-only[hidden] { display: none; }
+#view-only[hidden], #run-vae[hidden], #run-missing[hidden] { display: none; }
+#run-missing:not([hidden]) ~ #status-line { display: none; }      /* what is missing matters more than the file's facts */
+#run-missing { min-width: 0; max-width: 80ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); }
+#run-vae { white-space: nowrap; font-size: var(--fs-xs); padding: 3px 10px; }
 #app.view-only .sc-over { display: none; }      /* lines of old runs belong to models that can run */
 #app.view-only #status-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sc-part { max-width: 220px; }
@@ -20,6 +23,7 @@
 .wv-failed .vk-side, .wv-failed .wv-ctl, .wv-failed .wv-frame, .wv-failed .vk-key, .wv-failed .wv-read, .wv-failed .insp-ro { display: none !important; }
 @media (max-width: 760px) {
   #view-only { order: 0; }
+  #run-missing { order: 2; flex: 1 1 100%; max-width: none; white-space: normal; }
   .model-btn.file { direction: ltr; max-width: none; }
   .sc-part { max-width: 140px; }
 }

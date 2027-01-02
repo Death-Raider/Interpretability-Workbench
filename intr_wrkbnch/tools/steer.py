@@ -108,22 +108,24 @@ class DirIn(BaseModel):
                            "model:<hf id> (e.g. model:Qwen/Qwen3-0.6B-Base) ...")
 
 
+def contrast_sides(inp) -> tuple[list[str], list[str], list[str]]:
+    """(texts A, texts B, dataset names) of a contrast dataset, two datasets or two prompts."""
+    if inp.source == "contrast dataset":
+        rows = D.rows(inp.contrast, inp.max_rows)
+        return [r["a"] for r in rows], [r["b"] for r in rows], [inp.contrast]
+    if inp.source == "two datasets":
+        if not (inp.dataset_a and inp.dataset_b):
+            raise ValueError("pick dataset_a and dataset_b")
+        return D.texts(inp.dataset_a, inp.max_rows), D.texts(inp.dataset_b, inp.max_rows), [inp.dataset_a, inp.dataset_b]
+    return [inp.prompt_a], [inp.prompt_b], []
+
+
 @tool("make_direction", "Steer", "Make direction",
       "Difference-of-means direction (A - B) from a contrast dataset, two datasets or two prompts; saved as a vector.",
       DirIn, long=True)
 def make_direction(inp: DirIn, ctx):
     site = _site(inp.site)
-    if inp.source == "contrast dataset":
-        rows = D.rows(inp.contrast, inp.max_rows)
-        A, B = [r["a"] for r in rows], [r["b"] for r in rows]
-        ds = [inp.contrast]
-    elif inp.source == "two datasets":
-        if not (inp.dataset_a and inp.dataset_b):
-            raise ValueError("pick dataset_a and dataset_b")
-        A, B = D.texts(inp.dataset_a, inp.max_rows), D.texts(inp.dataset_b, inp.max_rows)
-        ds = [inp.dataset_a, inp.dataset_b]
-    else:
-        A, B, ds = [inp.prompt_a], [inp.prompt_b], []
+    A, B, ds = contrast_sides(inp)
     layers = sorted({inp.layer} | (set(parse_layers(inp.more_layers)) if inp.more_layers.strip() else set()))
     import random
     KEEP = 2000                      # rows per side kept for d' / accuracy; the direction itself uses every row (running sums)
@@ -445,7 +447,7 @@ def _pattern_item(text: str, name: str) -> Intervention:
 
 
 @tool("stack_save", "Steer", "Save stack", "Save the current intervention stack (with tensors) as a replayable artifact.", SaveIn,
-      kinds=("lm", "unet"))
+      kinds=("lm", "unet", "image_vae", "dit"))
 def stack_save(inp: SaveIn, ctx):
     only = bool(inp.pattern.strip())
     ivs = [_pattern_item(inp.pattern, inp.name)] if only else list(STACK.stack)
@@ -458,7 +460,7 @@ def stack_save(inp: SaveIn, ctx):
     torch.save(items, str(path))
     db.q("UPDATE artifacts SET path=? WHERE id=?", (str(path), aid))
     out = {"text": f"saved stack #{aid} ({len(items)} interventions)", "artifacts": [aid], "data": {"artifact": aid}}
-    if inp.safety_eval and not only and SESSION.kind != "unet":        # the check measures the live Stack, not a saved pattern
+    if inp.safety_eval and not only and not SESSION.has_units and SESSION.kind != "dit":         # the check measures the live Stack, not a saved pattern
         from .train import run_safety
         saf = run_safety(use_stack=True)
         out["text"] += "\n" + saf["summary"]
@@ -473,7 +475,7 @@ class LoadIn(BaseModel):
     replace: bool = Field(False, description="clear the current stack first")
 
 
-@tool("stack_load", "Steer", "Load stack", "Replay a saved stack onto the current stack.", LoadIn, kinds=("lm", "unet"))
+@tool("stack_load", "Steer", "Load stack", "Replay a saved stack onto the current stack.", LoadIn, kinds=("lm", "unet", "image_vae", "dit"))
 def stack_load(inp: LoadIn, ctx):
     a = db.get_artifact(inp.stack, "stack")
     items = torch.load(a["path"], weights_only=False)

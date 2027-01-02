@@ -14,6 +14,10 @@ Train one to see how few numbers that point needs, and to follow generations as 
 | `vae_trajectory` | paths of several generations in the latent and in the raw activations |
 | `stack_vae` | replaces the point by the VAE's reconstruction in every later run |
 | `load_vae` | adds a saved VAE (folder or zip) to the library, no model needed |
+| `vae_steer` | steers through the latent, next to a plain steering vector of the same size of change |
+| `compare_coders` | VAE, PCA, SAE and transcoder as replacements of one point |
+| `latent_map` | the Latent pad: a map of one prompt's next word while its latent is moved |
+| `latent_pick` | writes at one spot of that map, or adds the edit to the Stack |
 
 Run a trainer with `confirm` off first: it only estimates time and GPU memory.
 
@@ -54,6 +58,65 @@ error of the final picture (activations and pictures come from 20-step DDIM runs
 
 Position 0 and tokens with a norm above 8 times the median (attention sinks) are not trained on, and a replacement leaves them as they are.
 
+## Steering through the latent (`vae_steer`)
+
+Take two sets of texts A and B, and let `d` be the difference of their mean latents. The edit is
+
+    h' = h + decode(mu(h) + a*d) - decode(mu(h))
+
+so `a` = 0 changes nothing and the VAE's reconstruction error is never added. Position 0 and very large norms are left alone, as with
+the replacement. The VAE must read and write the same point of a text layer.
+
+At every strength it is set against a plain steering vector (difference of means of the raw activations at that point), scaled so that
+both change `h` by the same mean amount. For each the tool reports next-token KL from the unedited model (damage), the effect (log
+probability of a target word against a foil, or the projection on the raw difference a few layers later) and a short generation.
+A method is called better only when it is ahead by 10% at every damage level. There is no reason to expect the latent to win.
+`add_to_stack` puts the latent edit on the Stack as `vae_steer`.
+
+```python
+iwb.run("vae_steer", vae=aid, contrast="contrast_sentiment", strengths="1,2,4")
+```
+
+## The Latent pad (`latent_map`)
+
+A square you steer in. **x** goes from text set B to text set A in the latent, in multiples of the difference of their means. **y** is a
+second direction at right angles to it: another contrast dataset, or by default the direction in which the latents of real tokens vary
+most, in standard deviations. The centre is no change. Every cell is the `vae_steer` edit with direction `x*dx + y*dy`, computed once for
+your prompt, so hovering asks nothing of the model.
+
+Open it with **Latent pad** on a VAE's window or in its own 3D view, or run the tool (the result is the pad, also from History).
+
+- **Hover**: the next words with the change against no edit, the damage (next-token KL), the target's score, and below the pad how the
+  latent moves there (also as tiles on the 3D VAE).
+- **Click or drag**: pins the spot and writes a short continuation next to the unedited one. **Add to Stack**, **Clear**. Keys: arrows move
+  by one cell, Enter writes, Esc returns to the centre. On a phone, drag to look and lift the finger to pin.
+- **Dots** are the latents of real tokens from the texts of the axes, placed relative to your prompt's last token (the ring at the centre).
+  They are a flat shadow of a space with many more directions.
+- **VAE latent / Plain vector**: the same map with plain steering, its axes built the same way from the raw activations and every cell
+  scaled to change the activation by the same mean amount as the latent cell. Neither is better by nature: switch and see.
+
+```python
+m = iwb.run("latent_map", vae=aid, prompt="I think the weather today is", target="good", foil="bad")
+iwb.run("latent_pick", run=m.run_id, x=2.4, y=-1.6)              # or what="add to Stack", method="plain"
+```
+
+Text layers only, on a VAE that reads and writes the same point. The map is computed without the Stack.
+
+Vision-language models: put `<image>` in the prompt. The pad starts with positions `text`, so only the words are moved. That fits a VAE
+trained on text, and the picture is read once for the whole map. `image` moves the picture's tokens and `all` both; these read the
+picture again for every cell, which takes several times longer.
+
+## Comparing with PCA, SAE and transcoder (`compare_coders`)
+
+Give any of a VAE, an SAE and a transcoder that sit on the same pair of points (a transcoder reads `mlp_in` and writes `mlp_out`).
+PCA of the VAE's latent size is fitted on the spot. Each replaces the point on held-out texts, all with the same rules.
+
+- **Explained variance** and next-token **KL**; **relative KL** is 0 for no change and 1 for a zeroed point.
+- **Numbers per token** (latent size, or mean active features) and **parameters**. An SAE or transcoder also needs the index of each
+  active feature. VAE and PCA latents are not readable features.
+
+Text layers only.
+
 ## Limits
 
-No image VAEs, no steering through the latent, and `vae_trajectory` works on text only.
+No image VAEs, and `vae_trajectory` works on text only.

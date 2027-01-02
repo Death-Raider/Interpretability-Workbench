@@ -126,6 +126,17 @@ def _needs_run(fn):
     return wrapper
 
 
+def _text_only(fn):
+    """Endpoints that feed a prompt or read the unembedding."""
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        if SESSION.kind == "dit":
+            raise HTTPException(400, "this is for language models: the loaded model is a text-to-image transformer "
+                                     "(see /api/dit/...)")
+        return fn(*args, **kwargs)
+    return wrapper
+
+
 def _model_state():
     """What a cached forward pass depends on, besides its own arguments."""
     return (SESSION.source, id(SESSION.model), _lora.state_key(), str(STACK.describe()))
@@ -220,7 +231,9 @@ class _FileView:
 
 def _pid(p):
     """What tells one tensor's cached numbers from another's."""
-    return (SESSION.source, SESSION.image_version) if isinstance(p, _FileView) else id(p)
+    if isinstance(p, _FileView):
+        return (SESSION.source, SESSION.image_version)
+    return getattr(p, "cache_id", None) or id(p)
 
 
 def _param(name: str):
@@ -230,9 +243,23 @@ def _param(name: str):
     p = params.get(name)
     if p is None:
         p = params.get(SESSION.real_name(name))
+    if p is None and SESSION.kind == "dit":
+        p = _stream_weight(SESSION.real_name(name))
     if p is None:
         raise ValueError(f"no parameter {name!r}")
     return p
+
+
+def _stream_weight(name: str):
+    """A compressed weight of a text-to-image transformer, unpacked for the weight views."""
+    from intr_wrkbnch.core.stream import StreamLinear
+    mod_path, _, leaf = name.rpartition(".")
+    mod = dict(SESSION.model.named_modules()).get(mod_path)
+    if leaf != "weight" or not isinstance(mod, StreamLinear):
+        return None
+    w = mod.weight
+    w.cache_id = (mod_path, SESSION.source, SESSION.image_version)      # every call unpacks a new tensor
+    return w
 
 
 @app.get("/api/model/tensor")
@@ -244,7 +271,7 @@ def model_tensor(name: str, r0: int = 0, c0: int = 0, rows: int = 16, cols: int 
         return _file_slice(name, r0, c0, max(1, min(rows, 64)), max(1, min(cols, 64)))
     p = _param(name)
     t = p.detach()
-    t2 = t if t.dim() == 2 else t.reshape(t.shape[0], -1) if t.dim() == 4 and SESSION.kind == "unet" else t.reshape(1, -1)
+    t2 = t if t.dim() == 2 else t.reshape(t.shape[0], -1) if t.dim() == 4 and SESSION.has_units else t.reshape(1, -1)
     rows, cols = max(1, min(rows, 64)), max(1, min(cols, 64))
     sl = t2[r0:r0 + rows, c0:c0 + cols].float().cpu()
     f = t.float()
@@ -383,7 +410,7 @@ def _view2d(name: str, expert: int):
         t = t[e]
     if t.dim() == 2:
         return p, t, t
-    if t.dim() == 4 and SESSION.kind == "unet":     # a conv weight: out x (in*kh*kw)
+    if t.dim() == 4 and SESSION.has_units:          # a conv weight: out x (in*kh*kw)
         return p, t, t.reshape(t.shape[0], -1)
     n = t.numel()                                   # a vector (norm weight, bias) is shown as the squarest A x B grid
     A = max(d for d in range(1, int(_math.isqrt(n)) + 1) if n % d == 0)
@@ -516,6 +543,7 @@ def _pool_abs(v, k: int = 2048):
 @app.get("/api/model/act_img")
 @_locked
 @_needs_run
+@_text_only
 def model_act_img(prompt: str = "The capital of France is", use_stack: bool = True):
     """Neuron activations of every layer at the LAST token of one prompt, for the scene's "see through" view. Per layer: attention heads (input of
     o_proj) and MLP neurons (input of down_proj), each pooled to <= 2048 values (largest |value| per block), float16 base64. One forward pass; cached."""
@@ -555,6 +583,7 @@ _SITE_CACHE: dict = {}
 @app.get("/api/model/site_out")
 @_locked
 @_needs_run
+@_text_only
 def model_site_out(layer: int, site: str = "mlp_neurons", prompt: str = "The capital of France is", use_stack: bool = True, chat: bool = False):
     """What one component produced for a prompt, NOT pooled: every token x every unit (float16 base64, row-major T x n). Sites: mlp_neurons (input of
     down_proj, d_mlp units), attn_heads (input of o_proj, n_heads x head_dim units), attn_out / mlp_out (d_model). The weight inspector's "output" view
@@ -590,6 +619,7 @@ _UNIT_CACHE: dict = {}
 @app.get("/api/model/unit_tokens")
 @_locked
 @_needs_run
+@_text_only
 def model_unit_tokens(layer: int, unit: int, site: str = "mlp_neurons", k: int = 8):
     """The tokens one MLP neuron writes toward / against: its column of the MLP down projection (times the weight of the norm applied to the MLP
     output before it is added, where the model has one), read through the unembedding the way direction_tokens does it. Stored weights only."""
@@ -647,6 +677,7 @@ _RES_CACHE: dict = {}
 @app.get("/api/model/resid_img")
 @_locked
 @_needs_run
+@_text_only
 def model_resid_img(prompt: str = "The capital of France is", pos: int = -1, use_stack: bool = True, chat: bool = False):
     """The residual stream (resid_post) after every layer at ONE token position of a prompt, each as a 2048-vector for the scene's matrix tiles."""
     import base64
@@ -675,6 +706,7 @@ _SEQ_CACHE: dict = {}
 @app.get("/api/model/resid_seq")
 @_locked
 @_needs_run
+@_text_only
 def model_resid_seq(prompt: str = "The capital of France is", cont: str = "", chat: bool = False, use_stack: bool = True, max_steps: int = 64):
     """Residual stream after every layer at the last prompt token and at every token of the continuation `cont` (what generate wrote),
     from ONE teacher-forced pass over prompt + continuation: the state the model had at each generation step."""
@@ -963,6 +995,7 @@ _MOE_CACHE: dict = {}
 @app.get("/api/model/moe_routing")
 @_locked
 @_needs_run
+@_text_only
 def model_moe_routing(prompt: str = "The capital of France is", chat: bool = False, use_stack: bool = True):
     """For every mixture-of-experts layer: which experts each prompt token was routed to, and with what weight.
     Read from the routers' own outputs during one real forward pass (so stack edits are included)."""
@@ -1019,6 +1052,7 @@ _EXACT_CACHE: dict = {}
 @app.get("/api/model/moe_expert_act")
 @_locked
 @_needs_run
+@_text_only
 def model_moe_expert_act(layer: int, prompt: str = "The capital of France is", token: int = -1, use_stack: bool = True, expert: int = -1):
     """Every expert's hidden ("neuron") activations in one MoE layer for ONE token: act(gate(x)) * up(x), where x is the block's real
     input captured during a forward pass. Includes experts the router did not pick (what they WOULD compute). Matrix (experts, hidden), float16.
@@ -1137,6 +1171,7 @@ _NORM_TEXTS = ["The weather today is", "I went to the market and bought some bre
 @app.get("/api/resid_norm")
 @_locked
 @_needs_run
+@_text_only
 def resid_norm(layer: int, site: str = "resid_post"):
     """Typical activation size at (layer, site): mean L2 norm over the tokens of a few neutral sentences (token 0 skipped,
     it is an attention sink with a huge norm), plain model, no stack. Used to turn 'coef' into 'x typical size' in forms.
@@ -1212,12 +1247,7 @@ def diffusion_maps(step: int = 0, i: int = 0):
     from intr_wrkbnch.core import diffusion
     _need_unet()
     pairs = [(l, "block_out") for l in range(SESSION.n_layers)]
-    maps = diffusion.features(step, pairs, i=i)
-    units = []
-    for l, site in pairs:
-        a = maps[(l, site)].pow(2).mean(0).sqrt()
-        lo, hi = float(a.min()), float(a.max())
-        units.append({"index": l, "h": a.shape[0], "w": a.shape[1], "lo": lo, "hi": hi, "data": _u8(a, lo, hi)})
+    units = _unit_maps(diffusion.features(step, pairs, i=i), pairs)
     return {"step": step, "t": diffusion.LAST.timesteps[step], "units": units}
 
 
@@ -1229,12 +1259,156 @@ def diffusion_site_out(layer: int, site: str = "block_out", step: int = 0, k: in
     _need_unet()
     if not 0 <= layer < SESSION.n_layers:
         raise HTTPException(400, f"layer {layer} out of range (0-{SESSION.n_layers - 1})")
-    a = diffusion.features(step, [(layer, site)], i=i)[(layer, site)].float()
+    return _site_channels(diffusion.features(step, [(layer, site)], i=i)[(layer, site)], k)
+
+
+def _unit_maps(maps: dict, pairs: list) -> list:
+    """RMS over channels of every unit's output, per position, as 8-bit."""
+    units = []
+    for l, site in pairs:
+        a = maps[(l, site)].pow(2).mean(0).sqrt()
+        lo, hi = float(a.min()), float(a.max())
+        units.append({"index": l, "h": a.shape[0], "w": a.shape[1], "lo": lo, "hi": hi, "data": _u8(a, lo, hi)})
+    return units
+
+
+def _site_channels(a, k: int) -> dict:
+    """The k strongest channels of one (C, H, W) map."""
+    a = a.float()
     rms = a.flatten(1).pow(2).mean(1).sqrt()
     top = rms.topk(max(1, min(k, len(rms)))).indices.tolist()
     return {"h": a.shape[1], "w": a.shape[2], "n_channels": a.shape[0], "rms": rms.tolist(),
             "channels": [{"c": c, "rms": float(rms[c]), "lo": float(a[c].min()), "hi": float(a[c].max()),
                           "data": _b64(a[c].contiguous(), "float32")} for c in top]}
+
+
+# ---------- text-to-image transformers (core/dit.py) ----------
+def _need_dit(run: bool = True):
+    from intr_wrkbnch.core import dit
+    if SESSION.kind != "dit":
+        raise HTTPException(404, "the loaded model is not a text-to-image transformer")
+    if run and dit.LAST is None:
+        raise HTTPException(404, "no picture yet: run Text to image first")
+    return dit
+
+
+@app.get("/api/dit/state")
+@_needs_run
+def dit_state():
+    return _need_dit(run=False).state()
+
+
+@app.get("/api/dit/frame")
+@_locked
+@_needs_run
+def dit_frame(step: int = -1, which: str = "x"):
+    from fastapi.responses import Response
+    png = _need_dit().frame(step, which)
+    if png is None:
+        raise HTTPException(404, "no picture without the Stack was made for this run")
+    return Response(png, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/dit/maps")
+@_locked
+@_needs_run
+def dit_maps(step: int = 0):
+    """RMS of what each block adds to the stream: per picture token as 8-bit, per prompt token as numbers."""
+    added, text = _need_dit().maps(step)
+    blocks = _unit_maps({(l, ""): a[None] for l, a in enumerate(added)}, [(l, "") for l in range(len(added))])
+    return {"step": step, "blocks": blocks, "text": text.tolist()}
+
+
+@app.get("/api/dit/words")
+@_locked
+@_needs_run
+def dit_words(step: int = 0, layers: str = ""):
+    """How much each picture token looks at each prompt token, mean over heads and the blocks `layers` ("a-b", "" = all)."""
+    dit = _need_dit()
+    m = re.fullmatch(r"\s*(\d+)(?:\s*-\s*(\d+))?\s*", layers) if layers.strip() else None
+    if layers.strip() and not m:
+        raise HTTPException(400, f"layers must look like 3 or 8-20, got {layers!r}")
+    chosen = list(range(int(m[1]), int(m[2] or m[1]) + 1)) if m else list(range(SESSION.n_layers))
+    got = dit.attention(step, chosen)
+    maps = []
+    for t, a in enumerate(got["maps"]):
+        lo, hi = float(a.min()), float(a.flatten().quantile(.98))      # a single hot patch would hide the rest
+        maps.append({"token": t, "lo": lo, "hi": hi, "data": _u8(a, lo, hi)})
+    return {"tokens": got["tokens"], "h": got["h"], "w": got["w"], "maps": maps}
+
+
+@app.get("/api/modelfile/can_run")
+@_locked
+def modelfile_can_run():
+    """Whether the open model file can be run, and what it still needs."""
+    out = {"kind": None, "missing": [], "parts": {}}
+    if SESSION.kind != "file":
+        return out
+    from intr_wrkbnch.core import dit
+    mf = SESSION.model
+    if dit.is_dit(mf):
+        parts = dit.find_parts(mf.path)
+        out.update(kind="dit", missing=parts.pop("missing"), parts={k: Path(v).name if v else None for k, v in parts.items()})
+    elif mf.file_kind == "vae" and mf.path.lower().endswith(".safetensors"):
+        out["kind"] = "image_vae"
+    return out
+
+
+# ---------- image VAEs: the current picture (core/image_vae.py) ----------
+def _need_image_vae(run: bool = True):
+    from intr_wrkbnch.core import image_vae
+    if SESSION.kind != "image_vae":
+        raise HTTPException(404, "the loaded model is not an image VAE")
+    if run and image_vae.LAST is None:
+        raise HTTPException(404, "no picture yet: run Encode picture first")
+    return image_vae
+
+
+@app.get("/api/imgvae/state")
+@_needs_run
+def imgvae_state():
+    return _need_image_vae(run=False).state()
+
+
+@app.get("/api/imgvae/picture")
+@_needs_run
+def imgvae_picture(which: str = "edited"):
+    from fastapi.responses import Response
+    from intr_wrkbnch.core.diffusion import png_bytes
+    image_vae = _need_image_vae()
+    if which not in ("input", "plain", "edited", "diff"):
+        raise HTTPException(400, "which must be input, plain, edited or diff")
+    return Response(png_bytes(image_vae.picture(which)), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/imgvae/latent")
+@_needs_run
+def imgvae_latent(which: str = "edited"):
+    run = _need_image_vae().LAST
+    if which not in ("mean", "std", "edited"):
+        raise HTTPException(400, "which must be mean, std or edited")
+    z = {"mean": run.mean, "std": run.std, "edited": run.z}[which][0]
+    return {"c": z.shape[0], "h": z.shape[1], "w": z.shape[2], "dtype": "f32", "data": _b64(z.contiguous(), "float32"),
+            "rms": z.flatten(1).pow(2).mean(1).sqrt().tolist(), "lo": float(z.min()), "hi": float(z.max())}
+
+
+@app.get("/api/imgvae/maps")
+@_locked
+@_needs_run
+def imgvae_maps():
+    image_vae = _need_image_vae()
+    pairs = [(l, "block_out") for l in range(SESSION.n_layers)]
+    return {"units": _unit_maps(image_vae.features(pairs), pairs)}
+
+
+@app.get("/api/imgvae/site_out")
+@_locked
+@_needs_run
+def imgvae_site_out(layer: int, site: str = "block_out", k: int = 24):
+    image_vae = _need_image_vae()
+    if not 0 <= layer < SESSION.n_layers:
+        raise HTTPException(400, f"layer {layer} out of range (0-{SESSION.n_layers - 1})")
+    return _site_channels(image_vae.features([(layer, site)])[(layer, site)], k)
 
 
 @app.get("/api/tools")
@@ -1379,7 +1553,7 @@ def choices(kind: str):
     if kind == "parts":
         return [{"value": p["id"], "label": f"{p['title']} ({p['n']})"} for p in SESSION.info().get("parts", [])]
     if kind == "layers":
-        if SESSION.kind == "unet":
+        if SESSION.has_units:
             return [{"value": i, "label": f"{i} {u['label']}"} for i, u in enumerate(SESSION.unet_units())]
         return [{"value": i, "label": str(i)} for i in range(SESSION.n_layers)] if SESSION.model else []
     if kind == "wdirs":
@@ -1389,6 +1563,8 @@ def choices(kind: str):
         out += [{"value": f"wdir:{a['id']}", "label": f"wdir #{a['id']} {a['name']}"} for a in db.list_artifacts("wdir")]
         return out
     if kind == "sites":
+        if SESSION.kind == "image_vae":                  # no skip connections
+            return [{"value": s, "label": s} for s in UNET_SITES if s != "skip_in"]
         sites = UNET_SITES if SESSION.kind == "unet" else ("resid_post", "resid_pre", "attn_out", "mlp_out", "attn_heads", "mlp_neurons")
         return [{"value": s, "label": s} for s in sites]
     if kind == "sites:transcoder":
